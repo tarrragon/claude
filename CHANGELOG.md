@@ -1,3 +1,16 @@
+## [3.6.1] - 2026-12-03
+
+3.6.0 發版後回饋的修補。
+
+### 對 consumer 的影響
+
+#### 修正
+- **settings 範本不再產生 Claude Code 判為無效的 hooks 鍵**（tarrragon/claude#146）：`templates/settings-local-template.json` 原本把說明文字寫成 `hooks` 底下的 `_COMMENT_HOOKS` 鍵，依 README〈首次安裝〉第 4 步建立的 `settings.local.json` 會保留它，Claude Code 回報 `hooks._COMMENT_HOOKS: Unknown hook event`。範本刪除整個 `hooks` 區塊，說明併入 `_INSTRUCTIONS` 第 5 條。README 第 4 步的刪除範圍原本只列 `_README`、`_INSTRUCTIONS` 與 `permissions.allow` 內的 `_COMMENT` 字串，比範本自己的說明窄，改為「所有以 `_` 開頭的鍵，以及 `permissions.allow` 內以 `_COMMENT` 開頭的字串」。
+
+### 遷移步驟
+
+已依舊範本建立 `settings.local.json` 的專案：刪除其中的 `hooks._COMMENT_HOOKS`；`hooks` 區塊因此變成空物件時，連同 `hooks` 一起刪除。最上層若還留著 `_COMMENT_MCP_SERVERS` 也一併刪除。
+
 ## [3.6.0] - 2026-11-27
 
 本版主題「代理人設計」：代理人知識的歸屬（定義檔、skill、error-pattern 的 carrier）、代理人工具（tools 欄位、Bash 改檔範圍）、名冊索引，以及 consumer 的 error-pattern 回到上游的通道。

@@ -2,9 +2,10 @@
   "_README": "settings.local.json 模板 - 新專案請依標記調整",
   "_INSTRUCTIONS": [
     "1. 複製此檔案為 .claude/settings.local.json",
-    "2. 移除所有 _README, _INSTRUCTIONS, _COMMENT 開頭的 key",
+    "2. 移除所有 _ 開頭的 key（_README、_INSTRUCTIONS、_COMMENT_MCP_SERVERS），以及 permissions.allow 內以 _COMMENT 開頭的字串",
     "3. 依 [FLUTTER] 和 [語言特定] 標記調整或移除不適用的項目",
-    "4. 驗證 JSON 格式: python3 -c \"import json; json.load(open('.claude/settings.local.json'))\""
+    "4. 驗證 JSON 格式: python3 -c \"import json; json.load(open('.claude/settings.local.json'))\"",
+    "5. Hook 由 settings.json 註冊，路徑以 $CLAUDE_PROJECT_DIR 自動解析，本檔不需要 hooks 區塊；可停用的 Hook 見 .claude/config/hook-language-classification.yaml"
   ],
 
   "permissions": {
@@ -112,10 +113,6 @@
   "enabledMcpjsonServers": [
     "_FLUTTER: dart"
   ],
-
-  "hooks": {
-    "_COMMENT_HOOKS": "Hook 配置使用 $CLAUDE_PROJECT_DIR 自動解析路徑，通常不需修改。參考 .claude/config/hook-language-classification.yaml 了解哪些 Hook 可停用。"
-  },
 
   "outputStyle": "5W1H Structured Response",
   "spinnerTipsEnabled": false
