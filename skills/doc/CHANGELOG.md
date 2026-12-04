@@ -2,6 +2,8 @@
 
 新到舊。版號權威為 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `version`、`doc_system/__init__.py` 的 `__version__`，四處須相等。規則見 `.claude/skills/skill-design-guide/references/writing-the-body.md`〈版號規則：合併時才取號〉。
 
+**Version**: 1.27.5（2026-12-05）— `references/external-workspace-spec.md` E2 列加 `skill-residue-exempt` 標記：`lib/command_lifecycle_messages.py` 相對於 ticket skill 的 ticket_system 目錄、檔案存在，推送前殘留檢查以專案根解析而誤判。內容不變。
+
 **Version**: 1.27.4（2026-12-04）— 文件：SKILL.md 由約 5586 tokens 收斂到第 2 層 5000 tokens 預算內。saas-tech-selection 銜接（接手表、前置檢查、domain map 調和、Spec→ticket 三方比對、CLAUDE.md 瘦身）與設計決策備註、審查記錄逐字外移到 `references/command-reference.md`，SKILL.md 留路由。CLI 行為不變。
 
 **Version**: 1.27.3（2026-12-04）— 修正 domain-map 範本原樣複製後 `doc validate` 找不到文件（exit 2）：範本開頭的說明註解移到 frontmatter 之後，frontmatter 回到檔首。`test_validate_wiring.py` 的 `test_domain_bundle_from_template` 移除 xfail。CLI 結束碼與報錯集合不變。

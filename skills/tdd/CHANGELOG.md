@@ -2,6 +2,8 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 2.17.3（2026-12-05）— `references/phase3/flutter-phase3b-flow.md` 的 `mcp__dart__run_tests` 範例行加 `skill-residue-exempt` 標記：測試檔路徑為示意，指 consumer 專案自己的測試檔。內容不變。
+
 **Version**: 2.17.2（2026-12-04）— `references/phase3/flutter-phase3b-flow.md` 四行 `run-with-timeout.py` 命令的行尾加 `skill-residue-exempt` 標記。2.17.1 為了通過可攜性閘門把這四行改成只寫檔名，推送前的殘留引用閘門因此判定檔案不存在，擋下推送。兩道閘門對同一行的要求相反，這一版先以標記放行；內容與判斷標準沒有改。
 
 **Version**: 2.17.1（2026-12-04）— 修正 2.17.0 新增的 `references/phase3/flutter-phase3b-flow.md` 與 `references/phase3-implementation.md` 的可攜性違規（`skill-sync push` 可攜性閘門回報 19 處）。讀者要讀的資料改以身分指名（`worktree` skill、`dart-domain-modeling` skill、元件庫雙向約束方法論、專案的 Ticket ID 規範等）；本 skill 內的 reference 以檔名指名；`run-with-timeout.py` 保留檔名不寫全路徑；工作日誌命名範例的專案票號改為 `<ticket-id>` 佔位。判斷標準與處置沒有改。

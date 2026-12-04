@@ -1,3 +1,20 @@
+## [3.8.0] - 2026-12-05
+
+本版主題「UI 先行開發流程」：新增編排 skill，把「已有原型、先定畫面再推 spec」的新專案流程串起來，並補上規格完成後與草圖的對照檢查。
+
+### 對 consumer 的影響
+
+#### 新增
+- **`ui-first-development` skill 1.2.0**：新專案已有原型、產品主體是畫面時，依序走產品背景、頁面清單與形態因素提案、WRAP 決策、視覺世界、逐頁版型、各頁狀態草圖、回饋回寫、token、UX 審查、元件契約、規格對照檢查、其餘技術選型、設計定稿，再以 `doc` 建提案交回 `version-bootstrap`。內含〈規格完成後的對照檢查〉（數值出處、估值不當定值、形態差異、世界規則對草圖、決策記錄對草圖、草圖沒畫到）與〈下游發現問題時的回退〉表。附實證案例 `references/case-study.md`。
+- **error-pattern PC-GTR-002**：缺席型審查 finding 只查被點名的檔案就判定，揭露其實在同一變更的另一個檔案。`_project-registry.yaml` 登錄代號 GTR。
+
+#### 調整
+- **`version-bootstrap` 1.7.12**：開頭新增〈入口分流〉一句，新專案已有原型、產品主體是畫面者先走 `ui-first-development`。
+- **`saas-tech-selection` 1.15.2**：Stage 0 交付形態 gate 段末加反向分流句。
+- **`component-contract-design` 3.36.1**：路徑 B〈輸入形態〉新增 HTML 草圖加 surface brief 一列，並補 flex／grid 版面與 brief 未涵蓋草圖的處置。
+- **`multi-round-review` 2.63.0**：產出契約新增「缺席型 finding 附查過的範圍」。
+- **`doc` 1.27.5、`skill-design-guide` 1.30.1、`tdd` 2.17.3**：各一行加 `skill-residue-exempt` 標記。推送前殘留檢查以專案根解析 skill 內的相對路徑，把兩處存在的檔案與一處示意路徑誤判為不存在；內容不變。
+
 ## [3.7.0] - 2026-12-04
 
 本版主題「規則條文與 skill 體系」：自動載入的規則量收斂到 45k tokens 預算內、規則條文與 hook 的雙向同步檢查、dart-* skill 重組為通用判準加語言包、15 支 SKILL.md 收斂到 5k tokens 以內，以及多 session 分線時線的義務與停擺訊號。

@@ -401,7 +401,7 @@ Phase 3a (pepper) 重新規劃
 python3 run-with-timeout.py 600 -- fvm flutter test test/unit/core/errors/common_errors_test.dart --reporter compact  # skill-residue-exempt: 框架自帶的逾時包裝腳本，可攜性閘門要求只寫檔名
 
 # 使用 Dart MCP 工具執行（必帶 paths）
-mcp__dart__run_tests(roots: [{"root": "file:///path", "paths": ["test/unit/core/errors/common_errors_test.dart"]}])
+mcp__dart__run_tests(roots: [{"root": "file:///path", "paths": ["test/unit/core/errors/common_errors_test.dart"]}])  # skill-residue-exempt: 示意路徑，指 consumer 專案自己的測試檔
 ```
 
 > 全套件由 `merge` 的合併閘門在合併前依改動範圍執行，紅燈不合併，以閘門讀取的結束碼為依據（`worktree` skill〈合併前全套件〉）。回報只寫本票相關測試檔的結果，並明寫「局部執行」與檔案清單。

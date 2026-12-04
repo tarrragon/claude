@@ -886,6 +886,7 @@ Claude Code 內建原生的 memory 系統（`~/.claude/projects/{project}/memory
 | PC-SCLK-010 | 代理人以非預期手段達成被拒的動作，結束回報未揭露該手段 | 高 | v1.4.0 |
 | PC-V1-015 | 角色指定雙載體矛盾：CLAUDE.md 與 agent 定義檔職責記載相反 | 高 | 未記載 |
 | PC-V1-016 | 代理人敘述聲稱已執行副作用型 CLI，實際未執行（spawn request 空章節） | 中 | 未記載 |
+| PC-GTR-002 | 審查只讀被點名檔的 diff 就判定「未揭露」，揭露寫在同一變更的另一個檔案 | 中 | v0.0.1 |
 
 ---
 

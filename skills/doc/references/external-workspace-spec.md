@@ -403,7 +403,7 @@ G1 至 G4 機械可查（查事實、查欄位、數份數、查票）；**G5 �
 | C2 | doc `core/uc_registry.py` `EXEMPT_PATH_PREFIXES` | 豁免清單的成員分屬兩個根 | 3.5.0 已處理（拆為 doc root 與 code root 兩份清單，外接模式依檔案所在根只比對所屬清單；`tarrragon/claude#109`） |
 | C4 | doc `core/tracking_schema.py` `GRAPH_NODE_TYPES` 的 carrier 字面 | schema 對外宣告的載體位置寫死 docs/ | 不在 3.5.0：schema 字面改寫，排入後續維護版本（`tarrragon/claude#109`） |
 | D1 | `.claude/hooks/uc-reference-validation-hook.py` | 白名單在 doc root，hook 取不到位置參數 | 不在 3.5.0：hook 取位置的方式，排入後續維護版本（`tarrragon/claude#109`） |
-| E2 | ticket skill `lib/command_lifecycle_messages.py` SPEC 登錄簿缺席指引 | 指引把外接使用者導向錯誤位置 | 不在 3.5.0：訊息文字修正，排入後續維護版本（`tarrragon/claude#109`） |
+| E2 | ticket skill `lib/command_lifecycle_messages.py` SPEC 登錄簿缺席指引 | 指引把外接使用者導向錯誤位置 | 不在 3.5.0：訊息文字修正，排入後續維護版本（`tarrragon/claude#109`）<!-- skill-residue-exempt: 路徑相對於 ticket skill 的 ticket_system 目錄，檔案存在 --> |
 | E3 | spec `check_domain_coverage.py` `locate_domain_map()` | docs/ 相對 cwd 解析 | 3.5.0 已處理（改以 `CLAUDE_PROJECT_DIR` 解析；`tarrragon/claude#109`） |
 | F4 | doc `templates/legacy-assessment-report-template.md` 產出物索引表 | 欄位語意要改成外接資料夾內的相對位置 | 不在 3.5.0：範本改寫，排入後續維護版本（`tarrragon/claude#109`） |
 | F5 | doc `references/legacy-code-workflow.md` 評估報告與 spec 落點 | 報告寫進被操作 repo 的 docs/ | 不在 3.5.0：流程文件改寫，排入後續維護版本（`tarrragon/claude#109`） |

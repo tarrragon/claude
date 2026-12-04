@@ -2,7 +2,7 @@
 name: version-bootstrap
 description: "版本規劃波 orchestrator：把版本提案展開成可執行的 ticket，中間不漏教學比對。依序走提案清單與依賴檢查、spec、domain map、資料契約、教學比對、UC、地基波（僅 UI 版本）、紅燈測試、匯總建票；每步有 checkpoint，PM 確認才前進。觸發詞：規劃波、版本啟動、bootstrap、提案展開、建票、地基波。Do NOT use for 決定票屬於哪一版（用 version-sequencing）或地基逐維度盤點（用 foundation-design）。"
 metadata:
-  version: 1.7.10
+  version: 1.7.12
   category: engineering-workflow
 ---
 
@@ -10,11 +10,13 @@ metadata:
 
 把版本提案展開成可執行的 ticket，中間不漏教學比對。
 
+**入口分流**：新專案已有原型、產品主體是畫面者，先走 `ui-first-development` 定畫面，再回本 skill。
+
 ---
 
 ## 全程
 
-九步，由上而下。編號帶小數的是後來插入既有序列之間的步驟，**不是選配**——除了標「僅 UI」者之外每一步都要跑。
+九步，由上而下。小數編號是後插的步驟，**不是選配**：除標「僅 UI」者外每步都要跑。
 
 | 步 | 做什麼 | 產出 | 適用 |
 |---|---|---|---|
@@ -28,16 +30,16 @@ metadata:
 | 5 | 紅燈測試設計（5a 外圈、5b 內圈） | 紅燈測試規格 | 全部 |
 | 6 | 匯總建票 | W2／W3 實作票、W4 驗收票 | 全部 |
 
-**一條分支不在上表**：決定把某個提案移到別的版本時，走〈按需讀取〉的移版 SOP，跑完回到原本那一步。
+**表外分支**：提案移到別的版本時走〈按需讀取〉的移版 SOP，跑完回到原本那一步。
 
 ## 按需讀取
 
-正文走得完九步。下表是走到特定情況才需要的依據。
+下表是特定情況才需要的依據。
 
 | 什麼時候讀 | 檔案 | 涵蓋 |
 |---|---|---|
 | 決定把某個提案移到別的版本（不論理由，含 Step 1 依賴檢查報 `[WARNING]`） | `references/version-shift-sop.md` | 契約掃描、契約鎖定點確認、硬耦合分級、定形票建立、教學比對、交叉標記六步；契約檔案界定三問；硬耦合三類判斷準則 |
-| Step 2／4.5／5／6 的判準允許分歧、需要具體範例校準（UI 類判別、三項前置的「存在」判準、地基波依賴編排、兩軸測試交集去重、GREEN 票粒度、並行安全的共用檔案） | `examples/v02-walkthrough.md` | 對應步驟段落的三段鏈式範例（【輸入】【產出】【驗證】），全篇亦可作為九步流程的假想演練 |
+| Step 2／4.5／5／6 的判準允許分歧、需要具體範例校準（UI 類判別、三項前置的「存在」判準、地基波依賴編排、兩軸測試交集去重、GREEN 票粒度、並行安全的共用檔案） | `examples/v02-walkthrough.md` | 對應步驟的三段鏈式範例（【輸入】【產出】【驗證】），亦可作九步流程的假想演練 |
 | 不確定某件事該由本 skill 還是相鄰資產（`foundation-design`／`version-sequencing`／`ux-design-evaluation`／`component-contract-design`／`dart-style-guardian`）處理 | `references/adjacent-assets-boundary.md` | 被本 skill 呼叫的工具清單；與本 skill 對接的規劃層 skill 交界表 |
 | 規劃波過程中發生非 pipeline 內工作（既有測試回歸／Spec 約束邊界發現／流程改善發現） | `references/reactive-work.md` | 三類反應式工作的處理方式對照表 |
 

@@ -199,7 +199,7 @@ description: [...]
 | `.claude-plugin/plugin.json` 的 `version` | skills 目錄 plugin |
 
 - **Why**：住址各自維護時，只改其中一處就會分歧，而且分歧讀起來都像合法版號。讀不同住址的工具會對同一個 skill 顯示不同版號，「內容變了、版號沒升」的推送警告也會讀到錯的那一份。
-- **Consequence**：分歧或讀不出版號（缺 CHANGELOG、首條不是行首 `**Version**:`、檔案無法解析）都會讓框架測試 `lib/tests/test_skill_version_diff.py` 的真實目錄一致性檢查紅燈，合併閘門擋下。
+- **Consequence**：分歧或讀不出版號（缺 CHANGELOG、首條不是行首 `**Version**:`、檔案無法解析）都會讓框架測試 `lib/tests/test_skill_version_diff.py` 的真實目錄一致性檢查紅燈，合併閘門擋下。<!-- skill-residue-exempt: 路徑相對於 .claude/，檔案存在 -->
 - **Action**：進版號時，權威與所有衍生住址在同一次變更中一起改。紅燈時以 `metadata.version` 為準補齊衍生住址。sync-pull 自動解版號衝突後只改 `metadata.version`，也會出現這種分歧，處置相同。
 
 **外部格式：只有頂層 `version:` 的 skill。** 發佈庫裡由第三方維護的 skill（例如 impeccable）沿用來源專案的 frontmatter，版號寫在頂層 `version:`，沒有 `metadata.version`，也沒有 CHANGELOG。這種 skill 以頂層 `version:` 為權威，版號一致性檢查不比對衍生住址、不要求 CHANGELOG。

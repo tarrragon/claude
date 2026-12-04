@@ -12,6 +12,8 @@
 前三次的同型缺陷。**這一項檢查是壓縮專用的**：既有的「同一件事寫了幾種形式」對展開有鑑別力，
 對壓縮沒有——壓縮的產物只有一種形式，它只是錯的。
 
+**Version**: 1.30.1（2026-12-05）— `references/writing-the-body.md` 引用 `lib/tests/test_skill_version_diff.py` 的那一行加 `skill-residue-exempt` 標記：路徑相對於 `.claude/`、檔案存在，推送前殘留檢查以專案根解析而誤判。內容不變。
+
 **Version**: 1.30.0 — `writing-the-body.md`〈版號規則：合併時才取號〉補外部格式一段：只有頂層 `version:`、沒有 `metadata.version` 的 skill（發佈庫裡第三方維護者，例如 impeccable）以頂層欄位為權威，版號一致性檢查不比對衍生住址、不要求 CHANGELOG；兩者皆無仍算缺權威，有 `metadata.version` 而缺 CHANGELOG 仍紅燈；不要為消紅燈在這種 skill 補 `metadata.version` 或 CHANGELOG。
 
 **Version**: 1.29.0 — `writing-the-body.md` 新增〈語言包目錄規範〉：語言專屬知識放在 `<主題 skill>/references/<語言>.md`，`SKILL.md` 只放跨語言的通用核心並列〈語言包〉表；寫明語言名與子題拆分的命名、與通用核心的關係、送達條件（子代理人的 `tools` 需含 Skill 或以 `skills:` 預載，附實測次數），以及 Go、Python、Dart、Flutter 各語言包的位置。檔頭章節列與 `SKILL.md`〈按需讀取〉該列同步補上。

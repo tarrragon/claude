@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 3.36.1（2026-12-05）— `references/step-2-path-b-canvas-decomposition.md`〈輸入形態〉第四列補兩個處置：草圖用 flex／grid 版面、讀不出間距確定值時，比照第一列另附間距實測清單；brief 未涵蓋的草圖與 brief 或 token 衝突時，列入本規格票的待決項交決策者裁定。
+
+**Version**: 3.36.0 — `references/step-2-path-b-canvas-decomposition.md`〈輸入形態〉表新增第四種交付物：`impeccable` 版型回合產出的 HTML 草圖加對應 surface brief。草圖以 inline CSS 絕對定位時間距可直接從原始碼讀出，brief 的 FIRST VIEWPORT 提供命名候選；兩者不一致時以 brief 為準。流程來源 `ui-first-development` skill。
+
 **Version**: 3.35.1 — SKILL.md 收斂到 5k token 預算內（約 5786 → 4808）：表格分隔列縮短；〈與相鄰資產的交界〉的對照表逐字搬到 `references/adjacent-assets-boundary.md`，SKILL.md 保留該節標題與何時查的說明並列出七項相鄰資產名稱，外部引用〈與相鄰資產的交界〉的位置不變。
 
 **Version**: 3.35.0 — SKILL.md〈與相鄰資產的交界〉的 `ux-design-evaluation` 那一列：括號裡逐項抄的候選列值（三個關係值、空間不足時不隱藏、同名候選的測試資料）改成照 ux 那份〈交給元件契約的值〉表引用，只列類別（區分屬性的 slot、關係標示或各屬性的比對標示、空間不足與字級放大時的處置、測試資料與斷言）。ux 1.24.0 補了沒有單一識別碼時的比對標示與字級放大時不截斷，逐項抄的括號跟著過期，照表引用之後 ux 再改時這一列不必跟著改。

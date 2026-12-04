@@ -2,6 +2,8 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 2.63.0 — 產出契約新增「缺席型 finding 附查過的範圍」：`references/reviewer-prompt.md`〈每個 frame 的產出契約〉新增一條，`SKILL.md`〈每個 reviewer 的 prompt 都要指定的事〉新增精簡版。缺席型 finding（沒寫、未揭露、缺少）要附查過的位置清單；審查對象是一次變更時，清單涵蓋該 commit 的全部檔案與 commit message；查不完就寫成疑問。主 session 自己跑的 frame 同樣適用。來源：一次審查只讀被點名檔的 diff 就判定「未揭露」，揭露其實寫在同一 commit 的 CHANGELOG，見 error-pattern `PC-GTR-002`。
+
 **Version**: 2.62.1 — SKILL.md 收斂到 5k token 預算內（約 6635 → 4484）：表格去掉欄位對齊空白（內容不變）；〈這一批要跑哪些 frame〉的逐列判定表連同表前一句逐字搬到 `references/frame-table.md`，SKILL.md 保留該節標題、判定規則與分組摘要，外部引用〈這一批要跑哪些 frame〉的位置不變。
 
 **Version**: 2.62.0 — `integrating-findings.md`〈整合 finding 跟 fix 工作流〉底下的〈宣告 finding 已解決之前，逐條核對現行內容〉外移成新檔 `references/declaring-findings-resolved.md`，正文搬移，改動列於後；原檔的何時讀、本輪結束的判定與〈修法生效要另外量測〉改成指向新檔，新檔裡指回原檔步驟與段落的引用都寫出 `integrating-findings.md`，SKILL.md 的路由表拆成兩列。新檔的段落標籤「跟本檔其他驗收的分工」改成「逐條核對跟 `integrating-findings.md` 各項驗收的分工」，何時讀的「複核者」照 2.61.0 的統一寫成核對者；`principles/fix-the-class-not-the-cited-instances.md` 與 `ask-for-the-object-not-the-verdict.md` 的角色段補上新檔；`integrating-findings.md` 本輪結束的判定裡只寫「第 2 步」的引用補上步驟名。新檔另有一個派發前的觸發：其中「沒有自動檢查的 finding 依檔案分工修」在把修正交給其他執行者時就要用，新檔的何時讀、`integrating-findings.md` 的何時讀與 SKILL.md 路由第一欄都寫進這個時點；路由第三欄改成列出全檔各段。新檔「擋合併等級」改寫成「必修的條目（審查對象是程式時，含擋下合併的條目）」：嚴重度量尺只有必修與可改。description 補觸發詞（把修正分派給其他 agent 之前、依檔案分工派修正、宣告已修、逐條核對、修正回報說已同步）。`integrating-findings.md` 第 3 步「跟用戶確認修法範圍」補一句：修正要交給其他執行者時，派之前照新檔的依檔案分工那一段派；`planning-and-stopping.md`〈收尾清單〉「整體通讀」的「finding 修完」補上修正交給別人時照新檔判定。新檔的術語區補必修與可改的定義位置，以及程式審查等級怎麼對到必修（blocker 與 major 算必修，minor 照量尺判）；「依檔案分工修」補審查對象沒有程式時負責人交出什麼；何時讀指稱粗體段改用「」。拆檔的依據是這一節在 2.59.0 到 2.61.0 改了三次，每次都只改這一節，而 `integrating-findings.md` 何時讀列的其他情境（修完驗證、跨 batch 復發、異源複核、隔離實驗）都用不到這一節。

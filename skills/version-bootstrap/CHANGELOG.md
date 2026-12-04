@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.7.12（2026-12-05）— 〈入口分流〉條件收窄為與 `ui-first-development`〈適用起點〉一致：新專案、已有原型、產品主體是畫面；並寫明定稿後回本 skill（原條件「已有原型或功能清單」過寬，幾乎每份提案都有功能清單）。
+
+**Version**: 1.7.11（2026-12-05）— 開頭新增〈入口分流〉一句：已有可用原型或明確功能清單、要先定畫面再推導 spec 時改走 `ui-first-development`；九步流程本身不變。為留在 5k 預算內，〈全程〉開頭說明、表外分支句、〈按需讀取〉引言與範例列說明改寫精簡（4994 → 4993 tokens），語意不變。
+
 **Version**: 1.7.10（2026-12-04）— token 收斂：`SKILL.md` 5034 -> 4994 tokens（去表格對齊空白 5034 -> 5020；內容外移 5020 -> 4994）。Step 2.5〈產出或更新語意〉末句的由來說明逐字搬到 `references/step-rationale.md`〈Step 2.5：Domain 規劃〉，正文該節已有路由。行為無變更。
 
 **Version**: 1.7.9（2026-11-19）— 測試輔助：`tests/conftest.py` 新增逐測試還原 cwd 與環境變數的 fixture（載入框架 lib 的 `process_state_restore`）。腳本與 skill 指令內容不變。

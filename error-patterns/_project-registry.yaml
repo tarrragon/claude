@@ -44,6 +44,9 @@ projects:
   - code: PM
     dir: personal-manager
     note: 個人 ERP（Go 後端 + Flutter 用戶端，Tailscale 連回家用主機）
+  - code: GTR
+    dir: guitar_practice
+    note: 吉他練習 App（Flutter，六線譜與節拍器）
 
 # 新專案代號規則：
 #   1. 短大寫英數（2-5 字元），語意可辨識專案。

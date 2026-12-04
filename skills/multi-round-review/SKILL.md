@@ -4,7 +4,7 @@ description: "寫多篇章節後做多輪 agent reviewer audit 的標準流程�
 license: MIT
 metadata:
   portable: true
-  version: 2.62.1
+  version: 2.63.0
   category: writing-methodology
 ---
 
@@ -108,6 +108,7 @@ Round 1-3 是硬底線，但每一輪裡的 frame 不是全部都跑。主 sessi
 - **產出形態**：表或清單，欄位是什麼
 - **窮盡還是抽樣**：抽樣要寫抽了幾處、怎麼選
 - **每個 finding 註明它那一類的全部命中位置**，或註明是抽樣
+- **缺席型 finding（沒寫、未揭露、缺少）附查過的位置清單**：審查對象是一次變更時，涵蓋該 commit 全部檔案與 commit message；查不完寫成疑問
 - **產出排在報告最前面，材料與推導附在後面**——截斷從尾端切
 - **零 finding 分三格**：掃過有候選判合規／判斷標準對此對象結構上不適用／沒掃
 - **自評欄與比對欄分開**：自報「我掃了」與比對「掃到了什麼」是兩欄
