@@ -41,11 +41,10 @@
 
 ## track stale-list 子命令
 
-> 來源：W17-200 <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
 
 列舉 pending 且建立日期超過閾值的 ticket 明細，補 `list` 命令僅顯示彙總計數而無法定位個別 stale ticket 的缺口。
 
-**stale in-progress 章節**（1.5.0-W5-005.7）：table 格式在 pending 表格後追加 stale in_progress 明細——依 frontmatter `started_at` 單平面判定（閾值 `STALE_IN_PROGRESS_HOURS` = 24h，與 runqueue `[STALE]` tag 同源 `is_stale_in_progress`），附 `ticket track release <id>` 釋放提示。`ids` / `yaml` 格式維持 pending-only（pipe 消費者如 `xargs close` 預期 pending 集合，混入 in_progress 會誤傷）。與 `subagent-stop-dispatch-cleanup-hook` 職責分離：hook 在 SubagentStop 事件清理 dispatch-active.json 記錄平面；本命令於查詢時呈現 ticket 世界平面滯留狀態，兩者互不重疊、皆不自動 release。 <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+**stale in-progress 章節**：table 格式在 pending 表格後追加 stale in_progress 明細——依 frontmatter `started_at` 單平面判定（閾值 `STALE_IN_PROGRESS_HOURS` = 24h，與 runqueue `[STALE]` tag 同源 `is_stale_in_progress`），附 `ticket track release <id>` 釋放提示。`ids` / `yaml` 格式維持 pending-only（pipe 消費者如 `xargs close` 預期 pending 集合，混入 in_progress 會誤傷）。與 `subagent-stop-dispatch-cleanup-hook` 職責分離：hook 在 SubagentStop 事件清理 dispatch-active.json 記錄平面；本命令於查詢時呈現 ticket 世界平面滯留狀態，兩者互不重疊、皆不自動 release。
 
 ### 用法
 
@@ -123,7 +122,6 @@ ticket track stale-list --threshold critical --format ids | xargs -I{} ticket tr
 
 ## track stuck-anas 子命令
 
-> 來源：W17-008.15 方案 D 第 1 項 <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
 
 掃描 `type=ANA` 且 `status=in_progress` 且**全部** `spawned_tickets` 已 terminal（completed 等）的 ticket，協助 PM 識別「衍生子任務全完成但 source ANA 未 complete」的卡住情境——ANA 分析已產出結論並拆出後續 ticket，但 ANA 本身忘記 complete，會使依賴其 completed 狀態的下游判定（如 runqueue 排序加權、Wave 完成判定）誤判。
 
@@ -173,7 +171,6 @@ ticket track stuck-anas [--wave N] [--version V] [--all]
 
 ## track dashboard 子命令
 
-> 來源：W10-114 / W10-113 M1+M4' <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
 
 PM 接手新 session 的聚合視圖。一次回傳 `[In Progress]` / `[Handoff Target]` / `[Ready Top N]` / `[Stale Warning]` 四區塊，Ready 區塊含可直接 claim 的編號（`[1]` `[2]` `[3]`），免拼 ID 即可 claim。
 
@@ -224,7 +221,7 @@ Hint: ticket track claim <id>
 
 ### 設計目的
 
-Dashboard 將裸 `/ticket` 流程的 tool call 數降至 3 次（dashboard + claim by number + 後續動作），符合 `/ticket` 與 resume 系統「加速 PM 接手」的原始設計目的；量測細節（W10-113 ANA：原流程 7 個 tool call）見 `CHANGELOG.md`。 <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+Dashboard 將裸 `/ticket` 流程的 tool call 數降至 3 次（dashboard + claim by number + 後續動作），符合 `/ticket` 與 resume 系統「加速 PM 接手」的原始設計目的；量測細節（原流程 7 個 tool call）見 `CHANGELOG.md`。
 
 ### 與其他視圖的差異
 

@@ -117,6 +117,9 @@ SKILL_CLI_REGISTRY = [
     },
 ]
 
+# 反向對照監看的條文目錄前綴（SKILL.md 另以檔名判定）
+REVERSE_WATCH_PREFIXES = (".claude/rules/", ".claude/pm-rules/")
+
 # 本 hook 自身路徑（meta 自我引用豁免，PC-099 教訓）
 META_SELF_PATH = ".claude/hooks/skill-cli-sync-check-hook.py"  # 由 skills/ticket/hooks/ 搬遷並泛化
 
@@ -249,6 +252,56 @@ def find_unsynced_skills(files: List[str]) -> Dict[str, List[str]]:
     }
 
 
+def is_reverse_watched_doc(path: str) -> bool:
+    """規則、pm-rules 或 SKILL.md 屬反向對照的監看對象"""
+    if path.startswith(REVERSE_WATCH_PREFIXES) and path.endswith(".md"):
+        return True
+    return path.startswith(".claude/skills/") and path.endswith("/SKILL.md")
+
+
+def find_hooks_referencing_docs(files: List[str], hooks_dir: Path) -> Dict[str, List[str]]:
+    """反向對照：被改動的規則 / SKILL.md 路徑 -> 原始碼含該路徑字面的 hook。
+
+    只掃 hooks_dir 頂層 *.py（不含 tests/），排除本 hook 自身。
+    Returns: {doc_path: [hook 檔名, ...]}，僅含有被引用者。
+    """
+    watched = [f for f in files if is_reverse_watched_doc(f)]
+    if not watched or not hooks_dir.is_dir():
+        return {}
+    result: Dict[str, List[str]] = {}
+    for hook_path in sorted(hooks_dir.glob("*.py")):
+        if hook_path.name == Path(META_SELF_PATH).name:
+            continue
+        try:
+            text = hook_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            # 無法讀取的 hook 不納入對照；INFO 提示類不因此中斷
+            continue
+        for doc in watched:
+            if doc in text:
+                result.setdefault(doc, []).append(hook_path.name)
+    return result
+
+
+def build_reverse_reminder(referencing: Dict[str, List[str]]) -> str:
+    """組裝反向對照 INFO 提示"""
+    lines = [
+        "=" * 60,
+        "[INFO] 規則 / SKILL.md 改動：以下 hook 原始碼引用該檔路徑",
+        "=" * 60,
+        "",
+        "條文改動後，hook 的訊息文字與判定邏輯可能過期，請逐一確認是否仍與新條文一致。",
+        "",
+    ]
+    for doc in sorted(referencing):
+        lines.append(f"[{doc}]")
+        for name in referencing[doc]:
+            lines.append(f"    - .claude/hooks/{name}")
+        lines.append("")
+    lines.append("=" * 60)
+    return "\n".join(lines)
+
+
 def _caller_hint_lines(skill_name: str) -> List[str]:
     """子程序呼叫點提示：其他 skill／hook／scripts 以子程序呼叫本 CLI 時，
     結束碼語意變更不會出現在 SKILL.md 或 pm-rules，只能從呼叫端的非 0 分支看出影響。
@@ -331,11 +384,6 @@ def main() -> int:
         return EXIT_SUCCESS
 
     commit_type = extract_commit_type(command)
-    if commit_type not in TRIGGER_COMMIT_TYPES:
-        logger.debug("commit type=%s 不觸發（僅 feat/refactor 觸發）", commit_type or "unknown")
-        print(json.dumps(DEFAULT_OUTPUT, ensure_ascii=False))
-        return EXIT_SUCCESS
-
     project_root = get_project_root()
     files = get_commit_files(project_root, logger)
     if not files:
@@ -343,27 +391,35 @@ def main() -> int:
         print(json.dumps(DEFAULT_OUTPUT, ensure_ascii=False))
         return EXIT_SUCCESS
 
-    # meta 自我引用豁免
-    if is_meta_self_only(files):
-        logger.info("meta 自我引用豁免：commit 含本 hook 自身路徑改動")
+    sections: List[str] = []
+
+    # 正向：skill src 行為變更 -> 決策層文件（僅 feat/refactor；meta 自我引用豁免）
+    if commit_type in TRIGGER_COMMIT_TYPES and not is_meta_self_only(files):
+        unsynced = find_unsynced_skills(files)
+        if unsynced:
+            logger.info(
+                "觸發提醒：commit type=%s + %d 個 skill 未同步 (%s)",
+                commit_type, len(unsynced), ", ".join(sorted(unsynced.keys())),
+            )
+            sections.append(build_reminder(unsynced))
+    else:
+        logger.debug("正向檢查跳過：commit type=%s 或 meta 自我引用", commit_type or "unknown")
+
+    # 反向：規則 / SKILL.md 改動 -> 原始碼引用該檔路徑的 hook（不分 commit type）
+    referencing = find_hooks_referencing_docs(files, project_root / ".claude" / "hooks")
+    if referencing:
+        logger.info("反向對照命中 %d 個文件被 hook 引用", len(referencing))
+        sections.append(build_reverse_reminder(referencing))
+
+    if not sections:
+        logger.debug("無正向或反向提示，跳過")
         print(json.dumps(DEFAULT_OUTPUT, ensure_ascii=False))
         return EXIT_SUCCESS
 
-    unsynced = find_unsynced_skills(files)
-    if not unsynced:
-        logger.debug("commit 不含未同步的 skill CLI src 改動，跳過")
-        print(json.dumps(DEFAULT_OUTPUT, ensure_ascii=False))
-        return EXIT_SUCCESS
-
-    logger.info(
-        "觸發提醒：commit type=%s + %d 個 skill 未同步 (%s)",
-        commit_type, len(unsynced), ", ".join(sorted(unsynced.keys())),
-    )
-    reminder = build_reminder(unsynced)
     output = {
         "hookSpecificOutput": {
             "hookEventName": "PostToolUse",
-            "additionalContext": reminder,
+            "additionalContext": "\n\n".join(sections),
         }
     }
     print(json.dumps(output, ensure_ascii=False))

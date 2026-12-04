@@ -143,7 +143,7 @@
 | 語言 | 規則檔 | 目標版本 | 版本規範完整度 |
 |------|-------|---------|--------------|
 | Dart/Flutter | quality-dart.md | Flutter 3.41+ | 部分（缺少版本特有語法表格） |
-| Go | quality-go.md | Go 1.21+ | 完整（標杆） |
+| Go | `code-quality` skill 的 Go 語言包 | Go 1.21+ | 完整（標杆） |
 | Python | quality-python.md | Python 3.11+ | 部分（缺少版本特有語法表格） |
 
 > **待補強項目**（另建 Ticket 追蹤）：

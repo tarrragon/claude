@@ -28,7 +28,7 @@ Action: 孤兒清理改用 `python3 .claude/scripts/orphan-test-procs.py`；
 references/pm-rules/rules/methodologies/agents）:
   - 可執行程式碼中無任何 pkill / killall 呼叫，無須放行例外。
   - hooks/tests/test_post_test_hook.py: 斷言輸出不含 pkill 字樣，非呼叫。
-  - skills/dart-test-async-guardian/SKILL.md、references/agent-dispatch-
+  - skills/test-assertion-design/references/dart.md、references/agent-dispatch-
     template.md: 文件中「禁用」敘述，非呼叫。
 
 範疇邊界（刻意不做）:

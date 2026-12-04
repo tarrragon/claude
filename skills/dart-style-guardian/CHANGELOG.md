@@ -1,6 +1,8 @@
 # dart-style-guardian 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.15.0（2026-12-04）— `SKILL.md` 外移內容以低於 5k token 預算（外移前 5424 tokens、387 行）。依 `skill-design-guide` 〈拆分既有 skill〉程序：〈Common Violations and Fixes〉（六則違規，原 `###` 各升為 `##`）整體移至 `references/common-violations.md`，〈Quick Reference Card〉（兩張表）移至 `references/quick-reference-card.md`，內容逐字保留，僅 Violation 5 的「上方 Internationalization 節」改為指名 `SKILL.md`〈Internationalization (i18n)〉。`SKILL.md` 兩節各留一段指標；〈全程〉步 3、示意類別名段、〈Related Documentation〉的 Reference Files 列同步指名新檔。skill 本身保留、名稱不變（主體是掃描工具與 hook）。對應表：`SKILL.md`〈Common Violations and Fixes〉-> `references/common-violations.md`；`SKILL.md`〈Quick Reference Card〉-> `references/quick-reference-card.md`。
 
 **Version**: 1.14.0（2026-11-26）— 顏色規則從單一專案的主張改為跨專案通用的原則。起因：Book Overview APP 的 UI 改版（色票對齊擴充功能、錯誤紅與警告分開、全部直角、暗色主題），舊正文的「Flat Design 2.0／三色系統／專案不用紅色」與 `#2196F3` 色票表會把新寫法報成違規、把錯誤導向橘色。`SKILL.md`〈Core Principles〉改為〈Design Principles〉（單一來源、語意 token 優先於 primitive、顏色跟著主題、錯誤與警告分開、WCAG AA 對比），〈Color System〉改為依用途挑語意 token 的表，〈Border Radius System〉補直角設計用 `BorderRadius.zero`，〈Violation 1〉補從主題取語意 token 的寫法，〈Quick Reference Card〉的成功／錯誤／警告改指 `success`／`error`／`warning`，移除 Flat Design 外部連結。`references/color-system.md` 移除專案色票（primary／positive／negative 色階、藍色派生陰影與分隔色），改為〈兩層 token〉〈依用途挑 token〉〈規則〉〈Migration Guide〉；〈顏色歸類判準〉由 primary／positive／negative 改為 error／warning／success，判準仍是「元件本身傳達的狀態，不是業務後果」，三段範例與驗證問句同步改寫；〈Theme 與 Token 判準〉保留，附註的範例由 `positive` 改為 `warning`。掃描腳本與 hook 不變。
 

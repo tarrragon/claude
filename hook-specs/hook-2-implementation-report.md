@@ -249,8 +249,8 @@ Task(
 # 執行完整測試套件（現行為 pytest，./.claude/hooks/test-task-dispatch-readiness.sh 已刪除，2026-08-22 文件複查更正）
 uv run --directory .claude/hooks pytest tests/test_task_dispatch_readiness_check.py -q
 
-# 測試特定輸入
-cat <<'EOF' | python3 ./.claude/hooks/task-dispatch-readiness-check.py
+# 測試特定輸入（hook 宣告 PEP 723 依賴 pyyaml，以 uv run 執行才會安裝；python3 直接執行會 ModuleNotFoundError）
+cat <<'EOF' | uv run --quiet ./.claude/hooks/task-dispatch-readiness-check.py
 {
   "hook_event_name": "PreToolUse",
   "tool_name": "Task",

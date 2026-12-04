@@ -22,6 +22,7 @@ import {
   COORDINATION_HOWTO,
   COORDINATION_NONE,
   GROUP_INDENT,
+  IDLE_NO_PROGRESS_DEFAULT_MINUTES,
   OTHER_LANE_LABEL,
   boardStateColor,
   dispatchStageState,
@@ -36,6 +37,7 @@ import {
   isQueueWithoutTicket,
   laneContextLabel,
   laneGroups,
+  laneIdleNoProgress,
   laneSessionStatus,
   queueRowSegments,
 } from './parse'
@@ -67,6 +69,9 @@ export const QUEUE_NO_TICKET_LABEL = '［佇列無票號］'
  * 用語與 line_status 的過期項「收線寫法」相同：同一條線在兩個畫面歸為同一類。
  */
 export const QUEUE_ENDED_WITH_NOTE_LABEL = '［收線寫法］'
+
+/** 閒置無進度標示的用語：與 line_status 的過期項「閒置無進度」相同，同一條線在兩個畫面歸為同一類。 */
+export const IDLE_NO_PROGRESS_LABEL = '閒置無進度'
 
 /** 群組標題 Box 的 key：內含標題列與其下的目標、活動計數各行。 */
 export function groupTitleKey(id: string): string {
@@ -211,8 +216,8 @@ function renderLaneGroup(
 }
 
 /**
- * 線群組的標題三行：標題列為線號、session 名稱與狀態，佇列無票號時接 QUEUE_NO_TICKET_LABEL，其後接 context 用量的標記與恢復開工徽章
- * （`L<n> <session>［狀態］［佇列無票號］［待 compact］［/compact 後已恢復 HH:MM］`，contextJudge.ts laneContextLabel），
+ * 線群組的標題三行：標題列為線號、session 名稱與狀態，佇列無票號時接 QUEUE_NO_TICKET_LABEL，閒置無進度時接其標示，其後接 context 用量的標記與恢復開工徽章
+ * （`L<n> <session>［狀態］［佇列無票號］［閒置無進度 <n> 分］［待 compact］［/compact 後已恢復 HH:MM］`，contextJudge.ts laneContextLabel），
  * 其下為目標、活動計數各一行；「其他」群組的標題列只有名稱，其下為活動計數。缺目標或活動計數時該行為空字串，由 renderGroup 略過。
  */
 function groupTitle(board: ReadyBoard, group: LaneGroup): Pick<GroupFrame, 'title' | 'details'> {
@@ -229,8 +234,24 @@ function groupTitle(board: ReadyBoard, group: LaneGroup): Pick<GroupFrame, 'titl
     nowMs: readAtMs,
   })
   const queueMark = queueMarkOf(ended, tokens)
-  const title = `L${lane} ${session ?? '（未標 session）'}${laneStatusLabel(sessions, session)}${queueMark}${context}`
+  const idle = laneIdleLabel(board, group.lane)
+  const title = `L${lane} ${session ?? '（未標 session）'}${laneStatusLabel(sessions, session)}${queueMark}${idle}${context}`
   return { title, details: [laneGoalLabel(goal), activity] }
+}
+
+/**
+ * 標題列的閒置無進度標示 `［閒置無進度 <n> 分］`：判定取 line_status 過期項同一個函式（waiting.ts laneIdleNoProgress），
+ * 門檻取與協調票同一輪讀到的值；不成立或 session 讀取失敗時為空字串。
+ */
+function laneIdleLabel(board: ReadyBoard, lane: Lane): string {
+  if (board.sessions.kind !== 'ok' || board.lanes.kind !== 'ok') return ''
+  const idle = laneIdleNoProgress(lane, {
+    tickets: board.tickets,
+    sessions: board.sessions.sessions,
+    nowMs: board.readAtMs,
+    thresholdMinutes: board.lanes.idleThresholdMinutes ?? IDLE_NO_PROGRESS_DEFAULT_MINUTES,
+  })
+  return idle === null ? '' : `［${IDLE_NO_PROGRESS_LABEL} ${idle.idleMinutes} 分］`
 }
 
 /** 標題列的佇列標示：附說明的收線寫法優先標［收線寫法］，其次不含票號標［佇列無票號］，其餘不標。 */

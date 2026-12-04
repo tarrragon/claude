@@ -296,16 +296,16 @@ test('layout golden path: form → scope → results', async ({ page }) => {
 跳過 step 1 的 retrospective 補救（修完才補測試）：
 
 ```bash
-# Stash 修復、checkout 修前 commit
-git stash && git checkout <pre-fix-commit>
+# 在另一個目錄開修前 commit 的 worktree（主 checkout 不換 HEAD）
+git worktree add --detach ../verify-red <pre-fix-commit>
 
-# Cherry-pick 測試 commit、build、跑
-git cherry-pick <test-commit>
-make site && npm test
+# 帶入測試 commit、build、跑
+git -C ../verify-red cherry-pick --no-commit <test-commit>
+(cd ../verify-red && make site && npm test)
 # 預期：RED
 
-# 切回修後版本
-git checkout main && git stash pop
+# 移除驗證用 worktree，在主 checkout（修後版本）跑
+git worktree remove --force ../verify-red
 npm test
 # 預期：GREEN
 ```

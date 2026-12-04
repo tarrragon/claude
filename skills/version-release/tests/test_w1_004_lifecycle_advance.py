@@ -303,6 +303,9 @@ class TestCmdStartVersionActivatePath:
         monkeypatch.setattr(
             vr, "resolve_version_source", lambda root, config: (None, "git-tag")
         )
+        # start 的殘留檢查（Step 0）另有 test_start_residue_check.py 覆蓋；
+        # 本測試只驗啟動路徑，且下方假 subprocess 不帶 returncode，故停用該步。
+        monkeypatch.setattr(vr, "run_start_residue_check", lambda root, dry_run, base="main": None)
 
         class _DummyResult:
             stdout = "v0.19.0\n"

@@ -372,11 +372,14 @@ post-git-commit-hook 解析 commit message 前綴，依下表決定是否觸發 
 
 **選項**：
 
+選項依本票內容判斷，不預設推薦：機械式改寫票（只改出處、版本、欄位）歸屬正確也會觸發本場景，預設推薦「建立改進 Ticket」等於假設每次都有教訓。
+
 | 選項 | 說明 |
 |------|------|
-| 建立改進 Ticket（Recommended） | 為新增的 error-pattern 建立修復/防護 Ticket |
+| 建立改進 Ticket | 新增或修改的 error-pattern 帶有待落地的教訓，為其建立修復/防護 Ticket |
 | 已有對應 Ticket | error-pattern 相關修復已在現有 Ticket 中 |
 | 延後處理 | 記錄到 todolist.yaml，後續版本排程 |
+| 機械式改寫，無教訓，不建票 | 本票只改 error-pattern 的出處、版本、欄位等，沒有新的教訓要落地 |
 
 **選擇「建立改進 Ticket」後的流程**：
 
@@ -399,5 +402,6 @@ post-git-commit-hook 解析 commit message 前綴，依下表決定是否觸發 
 
 ---
 
-**Last Updated**: 2026-03-13
+**Last Updated**: 2026-12-04
+**Version**: 1.3.0 - 場景 17 新增「機械式改寫，無教訓，不建票」選項，「建立改進 Ticket」不再預設推薦
 **Version**: 1.2.0 - 同步規則：#8 Hook 覆蓋、D2 自動豁免、Phase 1-3 自治 commit 相容性

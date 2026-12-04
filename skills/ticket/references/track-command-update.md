@@ -53,6 +53,11 @@
 /ticket track set-scope-blocker <id> --clear
 # --reason 與 --clear 互斥；空字串理由視同未給，同樣拒絕
 
+# 事後設定或清除血緣欄位 source_ticket／discovered_during／dispatch_reason
+/ticket track set-lineage <id> --source-ticket <ticket-id> --discovered-during <ticket-id> --dispatch-reason "<text>"
+/ticket track set-lineage <id> --clear-source-ticket --clear-discovered-during --clear-dispatch-reason
+# 設定旗標與對應 --clear-* 互斥；至少給一個旗標；前兩欄的值須指向存在的票
+
 # 追加執行日誌
 # 有效 section: 見 constants.CANONICAL_BODY_SECTIONS（Task Summary / Problem Analysis /
 #   重現實驗結果 / Solution / Test Results / Context Bundle / NeedsContext / Exit Status /
@@ -136,6 +141,7 @@
 # 批量操作
 /ticket track batch-claim "id1,id2,id3"
 /ticket track batch-complete "id1,id2,id3"
+# batch-complete：父票有未完成 children 時，該張失敗，其餘照常處理；批次不提供 --force
 
 # 追加 spawned_tickets（支援單 ID / 多 ID，對齊 Unix 慣例如 rm a b c）
 /ticket track add-spawned <id> <spawned-id>                    # 單一 ID
@@ -390,7 +396,7 @@ dispatch-plan 的觸發條件、欄位定義與範本見 `.claude/references/age
 
 ### 5 常見錯誤組合警示
 
-> **實測來源**（W17-008.16 補完）：以下症狀欄為實際 CLI 輸出觀察結果。 <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+> **實測來源**：以下症狀欄為實際 CLI 輸出觀察結果。
 
 | 錯誤用法                                       | 實際症狀（CLI 輸出）                                              | 正確用法                              |
 | ---------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------- |
@@ -422,7 +428,9 @@ dispatch-plan 的觸發條件、欄位定義與範本見 `.claude/references/age
 | priority                    | `set-priority <id> <value>`                     | value 限 `PRIORITY_LEVELS`（P0-P3）                  |
 | closed_by                   | `set-closed-by <id> --value <值>`               | 僅 `status=closed` 適用，值域依 close_reason 限定     |
 | scope_blocker                | `set-scope-blocker <id> --reason <text>\|--clear` | 建票時可用 `--scope-blocker` 一併寫入；事後補標或清除用本命令，`--reason`/`--clear` 互斥，空理由視同未給 |
-| dispatch_reason             | 無 CLI 命令                                     | 依上方「其餘 frontmatter 欄位若無對應命令，不要手動編輯」處置：不可手動編輯，應建 ticket 回報補上命令 |
+| source_ticket               | `set-lineage <id> --source-ticket <ticket-id>\|--clear-source-ticket` | 值須指向存在的票，不存在即拒絕且不寫入；與 `--clear-*` 互斥 |
+| discovered_during           | `set-lineage <id> --discovered-during <ticket-id>\|--clear-discovered-during` | 同 source_ticket：值須指向存在的票 |
+| dispatch_reason             | `set-lineage <id> --dispatch-reason <text>\|--clear-dispatch-reason` | 非空自由文字；空字串拒絕，清除寫回空字串。三欄可在同一次呼叫併用，全部驗證通過才寫入 |
 
 **不存在的操作**（禁止嘗試）：
 

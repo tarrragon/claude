@@ -1,0 +1,76 @@
+# add 步驟 7、8 的細節
+
+> 何時讀：在自己的 worktree 執行 `/error-pattern add`、與其他 session 並行配號時（〈多線並行〉）；README 索引已寫入佔位符、要用 `--refresh` 補值時（〈既有列的刷新路徑〉）；要從 `.py` 程式呼叫 README 索引 sync 時（〈步驟 8 的 Python API〉）；要確認步驟 7 產出的檔名與步驟 8 的執行順序時（〈輸出與步驟 8 的相容性〉）。
+>
+> 同目錄：`severity-inventory.md`（severity 存量現況與補值口徑）、`upstream-status.md`（sync-pull 結束摘要的上游狀態比對）、`synonym-map.md`（`query` 的同義詞家族）。
+>
+> 溯源：自 `SKILL.md`〈`/error-pattern add`〉逐字搬移（2026-12-04）；縮排沿用原本在步驟清單內的層級。步驟編號指 `SKILL.md`〈`/error-pattern add`〉的執行流程。
+
+## 多線並行
+
+   - **多線並行（多個 session 各在自己的 worktree 工作）**：
+     - **寫入位置**：在自己的 worktree 執行上方命令，佔位檔、內容與步驟 8 的 README
+       sync 都留在 worktree，經 `worktree merge` 合入。不在主 checkout 建檔或提交：
+       主 checkout 的非票面提交會讓正在閘門驗證中的合併 CAS 失敗、套件全部重跑
+       （`multi-session-orchestration` 的 `references/shared-resources.md`〈4. 主 checkout 的本地 main〉）。
+     - **配號後立刻登記**：拿到編號後，下一個動作就是把 pattern ID 寫進自己的票
+       （`ticket track append-log <票號> --section "Solution" "配號 <ID>"`）。allocator 的鎖與
+       pattern 檔掃描只看自己的 checkout；其他 worktree 的佔位檔看不到，只能靠主 checkout
+       票檔裡的文字引用得知。票檔會自動提交到 main，屬閘門重試的豁免路徑，不會讓
+       他線的合併重跑套件。
+     - **票要等 pattern 合入後才 complete**：allocator 只把非終態票的引用算作預留
+       （終態為 completed／closed／abandoned／cancelled；沒有 status 的票保守計入）。
+       票先結束、pattern 檔還沒合入 main 的空窗內，這個編號會被別人再配一次。
+     - **預留號不可超前**：票面引用的號碼大於「目錄最大號 + 50」時，allocator 視為
+       異常大號，不計入並在 stderr 警告。登記的必須是 allocator 實際配給的號碼，
+       不要手寫預估號。
+     - **殘留風險**：兩條線在「配號」到「登記」之間同時配號，仍可能撞號。撞號會由
+       SessionStart 的 `error-patterns-index-consistency-check-hook.py`（同一 ID 對應多個檔案）報出；
+       看到時，後合入的一方改用新編號。
+     - **README 索引**：新列在 worktree 內 sync 即可。README 設有 `merge=union`，
+       兩線同期各新增列不會衝突（見 `.claude/error-patterns/README.md`〈新增錯誤模式流程〉）。
+
+「上方命令」指 `SKILL.md` 步驟 7 的配號命令（`allocate_and_reserve_pattern_id`）。
+
+## 既有列的刷新路徑
+
+   - **既有列的刷新路徑**（`SKILL.md` 步驟 8 的 `sync --write --refresh`）：
+     `--refresh` 只改兩類格，其餘逐字保留：
+     - 等於佔位符的格，以檔案內文的值補上（已有實值的格不動）
+     - 來源版本格正規化為 `v` 前綴（`0.2.1` → `v0.2.1`）
+     一個 ID 對應多個檔案、且該列沒有 slug 可區分時，不刷新該列。先 `--dry-run --refresh`
+     看 diff 再寫入。
+
+## 步驟 8 的 Python API
+
+   - 需在程式中呼叫時，等效的 Python API 如下。**此片段只能放進 `.py` 檔執行，
+     不能以 heredoc 或 `python -c` 執行**：`bash-write-boundary-guard` 會解析
+     命令文字中的 python 程式碼，`open(readme_path, "w")` 的目標落在 `.claude/`
+     下，會被擋下。
+     ```python
+     import sys; sys.path.insert(0, ".claude/skills/error-pattern/lib")
+     from readme_index import find_incomplete_new_rows, format_incomplete_warning, sync
+
+     incomplete = find_incomplete_new_rows(".claude")
+     if incomplete:
+         sys.stderr.write(format_incomplete_warning(incomplete) + "\n")
+         raise SystemExit("先補齊「基本資訊」風險等級／來源版本再執行 sync")
+
+     _original, _updated, diff = sync(".claude")
+     if diff:
+         readme_path = ".claude/error-patterns/README.md"
+         with open(readme_path, "w", encoding="utf-8") as f:
+             f.write(_updated)
+     ```
+
+## 輸出與步驟 8 的相容性
+
+**輸出**：
+- 步驟 7 已建立分類檔案（檔名 `<CATEGORY>-<PROJ>-NNN.md`，即最終檔名），步驟 7 接續動作
+  以 Edit 填入實際內容
+- README.md 索引由步驟 8 的 `readme_index.sync` 自動同步，不需人工步驟。**與步驟
+  8 的相容性**：`readme_index.scan_category_rows` 依檔名前綴掃描分類目錄下所有
+  `.md` 檔，**不檢查 `status` frontmatter**——若佔位檔仍處於 reserved（內容未填）
+  狀態時執行步驟 8，`(reserved - 內容待補)` 的佔位標題會被同步進 README 產生
+  空殼列。正確順序：先完成步驟 7 接續動作（Edit 填入實際內容）再執行步驟 8，
+  確保 sync 讀到的是完整內容而非佔位符

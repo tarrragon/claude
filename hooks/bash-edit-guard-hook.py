@@ -92,8 +92,9 @@ def _managed_write_targets(command: str, cwd: str, logger):
     """
     ticket_pattern = _ticket_md_pattern()
     ticket_hits, managed_hits = [], []
+    opaque: list = []
     try:
-        for _raw, rel, _why in iter_checkout_write_targets(command, cwd):
+        for _raw, rel, _why in iter_checkout_write_targets(command, cwd, opaque):
             if not rel:
                 continue
             if ticket_pattern is not None and ticket_pattern.match(rel):
@@ -104,7 +105,31 @@ def _managed_write_targets(command: str, cwd: str, logger):
         logger.error("共用寫入目標抽取不可用（解析異常: %s），退回現行行為", e)
         sys.stderr.write("[bash-edit-guard] 寫入目標解析異常: %s\n" % e)
         return None
+    # 目標不可常數化的 python 寫入：命令內含 ticket md 目錄字面即視為寫 ticket md
+    # （觸發條件：opaque 非空 + 字面命中；讀取模式不計入 opaque，不受影響）
+    if opaque and not ticket_hits:
+        pattern = _ticket_dir_literal_pattern()
+        if pattern is not None and pattern.search(command):
+            ticket_hits.append("<不可常數化的 python 寫入目標，命令含 ticket md 目錄>")
+            logger.info("opaque_ticket_md_write cmd=%s", command)
     return list(dict.fromkeys(ticket_hits)), list(dict.fromkeys(managed_hits))
+
+
+def _ticket_dir_literal_pattern():
+    """命令文字中 ticket md 目錄字面（docs/work-logs/.../tickets/）的樣式；取不到回傳 None。"""
+    if "ticket_dir" in _boundary_guard_cache:
+        return _boundary_guard_cache["ticket_dir"]
+    pattern = None
+    try:
+        if str(_TICKET_SKILL_DIR) not in sys.path:
+            sys.path.insert(0, str(_TICKET_SKILL_DIR))
+        from ticket_system.constants import WORK_LOGS_DIR, TICKETS_DIR
+        pattern = re.compile(r"%s/(?:[^\s'\"]+/)?%s/" % (
+            re.escape(WORK_LOGS_DIR.strip("/")), re.escape(TICKETS_DIR.strip("/"))))
+    except Exception as e:
+        sys.stderr.write("[bash-edit-guard] 讀取 ticket 目錄常數失敗: %s\n" % e)
+    _boundary_guard_cache["ticket_dir"] = pattern
+    return pattern
 
 
 def _ticket_md_deny_reason(paths) -> str:

@@ -1,6 +1,8 @@
 # 5w1h-decision 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.3.6（2026-12-04）— 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
 
 **Version**: 1.3.5（2026-11-19）— 可攜性修正：scripts 用法說明與本檔不再寫死 consumer 專案路徑，使 skill-sync push 的可攜性閘門通過。腳本行為與 skill 指令內容不變。
 

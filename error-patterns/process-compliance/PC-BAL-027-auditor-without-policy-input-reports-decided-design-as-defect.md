@@ -66,6 +66,6 @@ created: 2026-08-09
 ## 關聯
 
 - `.claude/rules/core/quality-baseline.md` 規則 1 — 一次誤判即讓維護者繞過防護使守衛失效（本 pattern 的危害依據）
-- `.claude/rules/core/opinionated-default-design.md` — 稽核器預設行為決定使用者是否信任它
+- `.claude/pm-rules/opinionated-default-design.md` — 稽核器預設行為決定使用者是否信任它
 - `.claude/error-patterns/implementation/IMP-V1-006-case-insensitive-fs-edit-vs-git-pathspec.md`「二次觸發擴充」第 6 條 — 同族的反向命題：計數型未比對樣本等同未驗證（該條講分母漏樣本，本 pattern 講分子混入政策項）
 - `.claude/error-patterns/process-compliance/PC-SCLK-004-inferred-attribution-without-verbatim-evidence-poisons-followup-ticket.md` — 同族：未經查證的判讀寫入票面後被後續當作既定事實

@@ -47,6 +47,4 @@ grep -E "^## (允許產出|禁止行為|適用情境)" .claude/agents/<agent>.md
 
 ---
 
-**Last Updated**: 2026-10-14 | **Version**: 1.8.0 — 補一行收尾界線速查：worktree 隔離派發時 complete 由 PM 於合併後執行，路由 details〈隔離派發的收尾界線〉（用戶裁決，2026-10-14）。
-**Last Updated**: 2026-08-23 | **Version**: 1.7.0 — 跨 ticket 物件操作禁令一行速查補邊界：建立自身衍生票不在禁止範圍，撰寫禁令時須明寫（否則「包括 ... 等」會被讀成禁止建票）。完整論證與三明示在 references 詳細版同名小節。
-**Version**: 1.6.0 — 觸發表補內容規範路由（結構權威與內容權威互通，W8 multi-round-review R3）。**Version**: 1.5.0 — 主文 substance 外移至 `.claude/references/agent-definition-standard-details.md`，本檔保留速查 stub。**Source**: 派發越界根因 A + PC-110。
+**Last Updated**: 2026-10-14 | **Version**: 1.8.0（版本歷史：`.claude/references/auto-load-version-history.md`）

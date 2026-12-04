@@ -74,7 +74,7 @@ BAL 專案，用戶要求為尚未啟動的 v0.0.2 建立需求訪談 ticket。
 - 載體語意分工：`.claude/skills/wrap-decision/SKILL.md`「提案系統對接」段（安全停放區 / 承諾清單 / 核心優先事項）
 - 規劃 pipeline：`.claude/skills/version-bootstrap/SKILL.md` 六步流程（提案 → spec → 教學比對 → UC → 紅燈測試 → 建票）
 - 載體選擇閘門落地：`.claude/pm-rules/plan-to-ticket-flow.md`「前置閘門：載體選擇」章節
-- 工具預設優於文件規範：`.claude/rules/core/opinionated-default-design.md` 主張 1
+- 工具預設優於文件規範：`.claude/pm-rules/opinionated-default-design.md` 主張 1
 
 ---
 

@@ -47,5 +47,4 @@ ToolSearch 是 Claude Code runtime 的**通用 deferred tools 發現入口**。�
 
 ---
 
-**Last Updated**: 2026-04-16
-**Version**: 1.1.0 — 瘦身執行層到 search-tools-guide skill
+**Last Updated**: 2026-04-16 | **Version**: 1.1.0（版本歷史：`.claude/references/auto-load-version-history.md`）

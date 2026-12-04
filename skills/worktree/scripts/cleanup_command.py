@@ -113,7 +113,6 @@ def _cleanup_check_level2(branch: str, base: str = DEFAULT_BASE_BRANCH) -> tuple
     併入 base 後 commit 已由 base 保存，刪分支不會遺失。兩者皆否才警告。
 
     Args:
-        rule8-exempt: relocation:自 .claude/skills/worktree/scripts/worktree_manager.py 逐字搬移
         branch: 分支名稱（如 "feat/<ticket-id>"）
 
     Returns:
@@ -137,7 +136,6 @@ def _cleanup_check_level3(branch: str, base: str = DEFAULT_BASE_BRANCH) -> tuple
     透過 git branch --merged 判斷分支是否已被合併。
 
     Args:
-        rule8-exempt: relocation:自 .claude/skills/worktree/scripts/worktree_manager.py 逐字搬移
         branch: 分支名稱（如 "feat/<ticket-id>"）
         base: 基礎分支，預設 "main"
 

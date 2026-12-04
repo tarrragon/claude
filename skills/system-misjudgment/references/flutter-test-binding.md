@@ -1,6 +1,6 @@
 # Flutter 測試 binding（widget test／integration_test 的幀與時鐘）
 
-測試設計規範見 `dart-test-async-guardian` skill；本檔只收「讀測試結果」的誤判。
+測試設計規範見 `test-assertion-design` skill 的 Dart 語言包；本檔只收「讀測試結果」的誤判。
 
 ## FTB-1 on-device 測試 finder 找不到元件，被讀成元件改名或 finder 過時
 

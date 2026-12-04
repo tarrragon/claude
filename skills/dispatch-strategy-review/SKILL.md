@@ -2,7 +2,7 @@
 name: dispatch-strategy-review
 description: "派發策略檢討工具. Use for: (1) 失敗數超預期 30% 時的策略檢討, (2) 重複分派失敗的分析, (3) 代理人選擇錯誤的修正"
 metadata:
-  version: 1.1.0
+  version: 1.1.1
 ---
 
 # 派發策略檢討 (Dispatch Strategy Review) SKILL

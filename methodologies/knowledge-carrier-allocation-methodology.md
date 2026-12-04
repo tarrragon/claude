@@ -66,15 +66,16 @@
 - `.claude/methodologies/framework-meta-methodology.md` — skill / methodology / rule 三分決策樹 + 方法論判斷標準定位（形態軸的細分）
 - `.claude/references/framework-asset-separation.md` — 框架資產 vs 專案產物、專案設定 vs 代理人知識、Skill Hook 雙層
 - `.claude/references/auto-load-stub-conventions.md` — 自動載入層 stub 構成 + 外移 SOP + 預算驗證
-- `.claude/rules/core/agent-definition-standard.md` — 代理人三區塊結構標準
+- `.claude/pm-rules/agent-definition-standard.md` — 代理人三區塊結構標準
 - `.claude/rules/README.md` — 自動載入預算原則（每回合必要性自問）
 - `.claude/pm-rules/pm-quality-baseline.md` 規則 7 — 知識捕獲時分流判準（框架相關／專案相關／兩者皆非）+ 升級目的地預算閘門
-- `.claude/README.md`「同步機制」章 — 寫作類 skill（compositional-writing / multi-round-review）主要在 blog repo 維護，llm-dev 也可能調整；兩邊經發佈庫交換內容，框架端的改動推送後通知 blog repo 收入。依地圖判定「寫作方法 → skills/」後，內容修改以 blog repo 為主要位置
+- `.claude/references/sync-mechanism-guide.md`〈框架外維護的 skill〉 — 寫作類 skill（compositional-writing / multi-round-review）主要在 blog repo 維護，llm-dev 也可能調整；兩邊經發佈庫交換內容，框架端的改動推送後通知 blog repo 收入。依地圖判定「寫作方法 → skills/」後，內容修改以 blog repo 為主要位置
 - `.claude/skills/skill-design-guide/SKILL.md` — skills 載體的細部規範（官方規格、frontmatter、漸進揭露結構）
 
 ---
 
-**Last Updated**: 2026-08-17
+**Last Updated**: 2026-12-04
+**Version**: 1.12.1 — 〈相關文件〉寫作類 skill 上游位置一列：原引用 `.claude/README.md`「同步機制」章不含所述內容，改指 `.claude/references/sync-mechanism-guide.md`〈框架外維護的 skill〉
 **Version**: 1.12.0 — 修正 `agents/AGENT_PRELOAD.md` 列的「載入時機」欄：三探針實測證實 `.claude/agents/*.md` 主文的 `@-import` 不展開為內容，「派發時 @ 注入」為失效宣告；改述為需代理人主動 Read 才生效，需保證全體送達的行為禁令應改放 `rules/core/` 或直接寫入各 agent 定義主文
 **Version**: 1.11.0 — 移除 memory（專案層）載體列：memory 不再是本框架的知識載體，跨專案內容全數改落 `error-patterns/` 或 `rules/` `methodologies/` `references/`，專案特定內容落 `docs/` 或 `CLAUDE.md`（依 `pm-quality-baseline.md` 規則 7 三分流）；核心概念句「困在專案 memory」改為「框架相關內容誤落專案層文件」；Scope 句移除 memory 受眾軸說明；rules/core 列 MEMORY.md 註記為 Claude Code 原生機制、非本框架載體；Reference 規則 7 描述同步（承接用戶裁示）
 **Version**: 1.10.0 — memory 載體條目更新為捕獲時分流語意（規則 7 前移同步，裝什麼補 deferred 項、不裝什麼改「成熟跨專案錯誤學習直寫 error-patterns」）；補 user-level（`~/CLAUDE.md` @import）載體條目（原地圖對機器層無條目的系統性盲區）；Reference 規則 7 描述同步

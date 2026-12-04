@@ -74,6 +74,13 @@ from ticket_system.lib.topic_assignments import (
 # migrated_from 是撞號改號前的原目標；本欄位是票自己走過的 ID，長度即遷移（前移）次數。
 PREVIOUS_IDS_FIELD = "previous_ids"
 
+# scope_blocker 有值代表該票是凍結範圍內的必要票，搬出版本須明示旗標
+SCOPE_BLOCKER_REFUSED = (
+    "拒絕搬移 {ticket_id}：帶 scope_blocker（{reason}）。"
+    "確認要搬出凍結範圍時加 --allow-scope-blocker"
+)
+ARG_ALLOW_SCOPE_BLOCKER = "明示放行帶 scope_blocker 的票搬移（預設拒絕）"
+
 
 @dataclass
 class _MigrationRecord:
@@ -941,6 +948,7 @@ def _migrate_ticket_files(
     backup: bool = True,
     force_overwrite: bool = False,
     reserved: Optional[Set[str]] = None,
+    allow_scope_blocker: bool = False,
 ) -> tuple:
     """
     遷移單一 Ticket 的檔案（寫入工作區，不提交）
@@ -984,6 +992,13 @@ def _migrate_ticket_files(
     ticket, error = load_and_validate_ticket(source_version, source_id)
     if error:
         return 2, None
+
+    # scope_blocker 守衛：dry-run 同樣擋並列出
+    scope_blocker = ticket.get("scope_blocker")
+    if scope_blocker and not allow_scope_blocker:
+        print(format_error(SCOPE_BLOCKER_REFUSED.format(
+            ticket_id=source_id, reason=scope_blocker)))
+        return 1, None
 
     # 有子孫的票：連帶遷移整個子樹（同 ID 改名不涉及子孫，沿用單票路徑）
     if source_id != target_id:
@@ -1189,6 +1204,7 @@ def _migrate_single_ticket(
     backup: bool = True,
     force_overwrite: bool = False,
     reserved: Optional[Set[str]] = None,
+    allow_scope_blocker: bool = False,
 ) -> int:
     """遷移單一 Ticket 並以單一 commit 入庫。
 
@@ -1197,7 +1213,8 @@ def _migrate_single_ticket(
         EXIT_AUTO_COMMIT_FAILED 檔案已寫入但提交最終失敗)
     """
     rc, record = _migrate_ticket_files(
-        version, source_id, target_id, dry_run, backup, force_overwrite, reserved
+        version, source_id, target_id, dry_run, backup, force_overwrite, reserved,
+        allow_scope_blocker,
     )
     commit_failed = rc == 0 and record and _commit_migrations([record])
     if rc == 0:
@@ -1264,6 +1281,7 @@ def _batch_migrate(
     backup: bool = True,
     force_overwrite: bool = False,
     reserved: Optional[Set[str]] = None,
+    allow_scope_blocker: bool = False,
 ) -> int:
     """
     批量遷移 Tickets
@@ -1313,7 +1331,8 @@ def _batch_migrate(
 
         print()
         result, record = _migrate_ticket_files(
-            version, source_id, target_id, dry_run, backup, force_overwrite, reserved
+            version, source_id, target_id, dry_run, backup, force_overwrite, reserved,
+            allow_scope_blocker,
         )
 
         if result == 0:
@@ -1361,7 +1380,8 @@ def execute(args: argparse.Namespace) -> int:
         force_overwrite = getattr(args, "force_overwrite", False)
         return _batch_migrate(
             version, args.config, dry_run, backup, force_overwrite,
-            set(getattr(args, "reserve_id", None) or ()))
+            set(getattr(args, "reserve_id", None) or ()),
+            getattr(args, "allow_scope_blocker", False))
 
     # 單一 Ticket 遷移
     source_id = getattr(args, "source_id", None)
@@ -1378,6 +1398,7 @@ def execute(args: argparse.Namespace) -> int:
     return _migrate_single_ticket(
         version, source_id, target_id, dry_run, backup, force_overwrite,
         set(getattr(args, "reserve_id", None) or ()),
+        getattr(args, "allow_scope_blocker", False),
     )
 
 
@@ -1431,6 +1452,13 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         default=False,
         help=MigrateMessages.ARG_FORCE_OVERWRITE
+    )
+
+    parser.add_argument(
+        "--allow-scope-blocker",
+        action="store_true",
+        default=False,
+        help=ARG_ALLOW_SCOPE_BLOCKER
     )
 
     parser.add_argument(

@@ -105,7 +105,7 @@ severity: medium
 ## 相關文件
 
 - `.claude/pm-rules/askuserquestion-rules.md` — 通用觸發原則與 18 個場景
-- `.claude/rules/core/pm-role.md` + `.claude/pm-rules/behavior-loop-details.md` — 行為循環章節（列選項觸發條件）
+- `.claude/pm-rules/pm-role.md` + `.claude/pm-rules/behavior-loop-details.md` — 行為循環章節（列選項觸發條件）
 - `.claude/rules/core/tool-discovery.md` — ToolSearch 載入 deferred tool 通用機制
 - `.claude/error-patterns/process-compliance/PC-014-askuserquestion-rationalization-skip.md` — 姊妹模式（合理化跳過）
 - `.claude/methodologies/friction-management-methodology.md` — 摩擦力管理方法論（C 象限）

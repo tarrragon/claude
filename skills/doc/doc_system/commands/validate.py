@@ -617,7 +617,9 @@ def _find_flow_order_problems(steps: list) -> list[str]:
         expected = [str(mainline[index + 1].get("id"))] if index + 1 < len(mainline) else []
         actual = _as_name_list(step.get("next"))
         if actual != expected:
-            problems.append(f"flow[{step.get('id')}].next 為 {actual}，依清單順序應為 {expected}")
+            unfilled = [v for v in actual if "{" in v and "}" in v]
+            hint = f"；含未填的佔位符 {unfilled}，請填入實際步驟 id" if unfilled else ""
+            problems.append(f"flow[{step.get('id')}].next 為 {actual}，依清單順序應為 {expected}{hint}")
     return problems
 
 

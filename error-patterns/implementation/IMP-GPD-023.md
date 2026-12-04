@@ -47,6 +47,9 @@ bash 對未加引號的 `$VAR` 依 IFS 做字詞拆分，所以 `grep pat $FILES
 
 ## 解決方案
 
+掃描計數改呼叫 helper（零命中與沒掃到以結束碼區分）：`python .claude/lib/scan_count.py PATTERN FILE...`
+結束碼：0 = 全部檔案讀到（stdout 印命中數，可為 0）；3 = 有檔不存在或讀不到（stderr 列出該檔）；2 = 參數錯誤。
+
 把清單交給位置參數，再以 `"$@"` 展開，每個路徑各自成為一個參數：
 
 ```bash

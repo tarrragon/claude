@@ -26,6 +26,7 @@
 |------|--------------|
 | PM 或代理人修改任一表列 skill 的 src prefix 下檔案 | 是 |
 | 修改對應的 `SKILL.md`、`.claude/rules/`、`.claude/pm-rules/` | 否（反向同步：若內容涉及該 skill CLI 行為，須人工確認與 src 一致） |
+| 修改任一規則或 SKILL 條文的行為（放寬、改寫判準、改步驟），不限 CLI skill | 是，走規則 5（條文改動回查 hook） |
 
 ---
 
@@ -85,7 +86,7 @@
 
 **Consequence**：缺案例參考時，操作者易誤判某次修改為純修復而跳過掃描，事後補償成本高。
 
-**Action**：歷史案例已併入「行為變更定義表」第 1-4 列範例欄位。看到類似性質改動時，依規則 1 觸發同步掃描。
+**Action**：CLI 改動的歷史案例已併入「行為變更定義表」第 1-4 列範例欄位。看到類似性質改動時，依規則 1 觸發同步掃描。條文改動方向（規則或 SKILL 改了、hook 沒跟上）的歷史案例見規則 5〈歷史案例〉表。
 
 ### 規則 3：純修復型豁免
 
@@ -109,6 +110,54 @@
 **Consequence**：registry 與實際 CLI skill 清單脫節時，防護語意雖成立但實作不覆蓋，重演盤點 ANA 發現的落差。
 
 **Action**：新增 skill 的 `pyproject.toml` 含 `[project.scripts]` 入口點且 `SKILL.md` 含命令行為描述時，同步在 `.claude/hooks/skill-cli-sync-check-hook.py` 的 `SKILL_CLI_REGISTRY` 新增一條（name / src_prefix / sync_targets），並同步更新本文件「適用範圍」表。
+
+### 規則 5：條文改動回查 hook
+
+規則 1 管「CLI 改了 → 回查文件」。本規則管反方向：規則或 SKILL 的條文改了，hook 的訊息與判定沒跟上。
+
+**Why**：hook 的提醒文字與守衛判準，都是依某一版條文寫成的。條文放寬、改寫判準或改步驟後，hook 仍照舊版運作，會出現兩種情形：守衛擋下新條文要求的操作，或提醒文字指向已不存在的要求。
+
+**Consequence**：照文件操作的人被守衛擋下，或被過期的提醒帶偏。兩種情形在 commit 當下都沒有訊號，要等下一個照做的人撞上才發現。
+
+**觸發條件**（commit 前，任一成立即執行）：
+
+| 改動 | 範例 |
+|------|------|
+| 放寬或收緊規則條文 | 原本禁用的工具改為在某範圍內可用 |
+| 改寫判準或欄位值域 | 改寫落地方式的判準、改格式要求 |
+| 改 SKILL 步驟要求的操作 | 步驟改成要求改名、批次 stage、刪檔 |
+
+只改措辭、排版、引用路徑，且操作與判準不變者不觸發。
+
+**Action**：
+
+1. 以兩組關鍵字 grep hook 原始碼。只 grep 規則檔路徑不夠：多數 hook 的原始碼不引用依據的規則路徑，只出現操作的命令或欄位名。
+   ```bash
+   # A. 條文檔名（去掉副檔名）
+   grep -rln "<條文檔名>" .claude/hooks .claude/skills/*/hooks --include='*.py'
+   # B. 條文要求或禁止的操作：命令、旗標、欄位名
+   grep -rlnE "<命令或旗標 1>|<命令或旗標 2>" .claude/hooks .claude/skills/*/hooks --include='*.py'
+   ```
+   兩組都要跑；命中檔排除 `tests/` 後逐一處理。
+
+2. 對每個命中的 hook 讀提醒文字與判定條件，依下表處理：
+
+   | hook 狀態 | 動作 |
+   |----------|------|
+   | 判定與訊息仍符合新條文 | 無需改動 |
+   | 守衛擋下新條文要求的操作，或訊息引用舊要求 | 修改 hook 並納入同一 commit；hook 修改體量大時建 Ticket 追蹤 |
+
+3. 修改 hook 的訊息時，依 `.claude/references/hook-architect-technical-reference.md`〈提醒與阻擋訊息標明依據的規則路徑〉在訊息內寫出依據的規則路徑，下次改條文時第 A 組 grep 才找得到。
+
+**歷史案例**（判別錨點；B 組關鍵字均能命中對應的 hook）：
+
+| 條文改動 | 沒跟上的 hook | B 組關鍵字 |
+|---------|--------------|-----------|
+| 同步拉取的 SKILL 清單要求以單一 commit 提交拉取結果 | 廣域 `git add` 守衛擋下批次 stage | `add -A\|pathspec-from-file` |
+| error-pattern SKILL 步驟允許把佔位檔改名加 slug | 寫入邊界守衛擋下未追蹤檔的 `mv` | `\bmv\b` |
+| ticket 生命週期規則依落地版本區分 `--parent` 與 `--source-ticket` | 驗收閘門的修復建議仍只給一種寫法 | `source-ticket` |
+| 工具選擇規則放寬非受管路徑可用 Bash 改檔 | Bash 改檔守衛仍對 `sed`、`awk` 發警告 | `\bsed\b` |
+| 收錄請求格式要求 pattern 全文逐字收錄 | 規則 8 守衛擋下含 consumer 票號的收錄檔 | `reference-stability` |
 
 ---
 
@@ -148,6 +197,7 @@ grep -rnE "['\"]ticket['\"]" .claude/hooks .claude/skills .claude/scripts --incl
 - [ ] 結束碼或輸出語意有變時，已 grep 子程序呼叫點並確認各呼叫端的非 0 分支？
 - [ ] commit msg type 正確反映性質（`feat` / `refactor` 行為變更 vs `fix` 純修復）？
 - [ ] 若新增具 CLI 入口點的 skill，已同步登記 `SKILL_CLI_REGISTRY` 與本文件「適用範圍」表（規則 4）？
+- [ ] 改了規則或 SKILL 條文的行為，已以條文檔名與操作關鍵字兩組 grep 回查 hook，並處理命中的訊息與判定（規則 5）？
 
 ---
 
@@ -160,7 +210,8 @@ grep -rnE "['\"]ticket['\"]" .claude/hooks .claude/skills .claude/scripts --incl
 
 ---
 
-**Last Updated**: 2026-08-04
+**Last Updated**: 2026-12-04
+**Version**: 2.1.0 — 新增規則 5（條文改動回查 hook：觸發條件、兩組 grep、五個歷史案例）；適用範圍表與規則 2 加路由
 **Version**: 2.0.0 — 依盤點 ANA 結論泛化涵蓋範圍由 ticket 單一 skill 擴至 7 個具 CLI 入口點的 skill；新增規則 4（新增 CLI skill 須同步登記 registry）；改名自 `ticket-skill-sync-check-rules.md`
 **Version**: 1.1.0 — 套用 multi-view review 修正：合併規則 1/3 重複條款為「行為變更定義表」單一來源、規則 2/3 補三明示、規則 1 觸發情境拆分為觸發路徑 + 定義引用、grep 指令去特定 keyword、刪「使用方式」廢話段、改 >5 文件閾值為定性條件、適用範圍第三列改為反向同步條款、Action 第 2 步條件分支表格化、規則 3 判別欄位分為實質 / 輔助雙層
 **Version**: 1.0.0 — 初始建立（B 路徑落地）

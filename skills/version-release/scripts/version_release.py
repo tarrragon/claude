@@ -3483,6 +3483,182 @@ def _load_raw_version_release_config(root: Path) -> Optional[dict]:
         return None
 
 
+# ── start 的殘留檢查 ──
+#
+# 開版時盤點上一版留下的 worktree、孤兒分支與合併閘門快照。三類各用一個安全判定，
+# 任一條件不成立只列出並附判讀依據，不清；快照的回收路徑尚未定案，一律只列出。
+
+_GATE_SNAPSHOT_RE = re.compile(r"^merge-gate-[0-9a-f]+-(\d+)$")
+_FEAT_BRANCH_RE = re.compile(r"^feat/(.+)$")
+_TERMINAL_TICKET_STATUSES = frozenset({"completed", "closed"})
+
+
+def _git_out(root: Path, *args: str) -> Tuple[int, str, str]:
+    """執行 git 並回傳（結束碼, stdout, stderr）；無法執行時回傳 (-1, "", 錯誤訊息)。"""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), *args], capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return -1, "", str(exc)
+    return result.returncode, result.stdout, result.stderr.strip()
+
+
+def _parse_worktree_list(porcelain: str) -> List[Dict[str, str]]:
+    """解析 `git worktree list --porcelain`；第一筆是主工作樹。"""
+    entries: List[Dict[str, str]] = []
+    current: Dict[str, str] = {}
+    for line in porcelain.splitlines():
+        if not line.strip():
+            if current:
+                entries.append(current)
+            current = {}
+            continue
+        key, _, value = line.partition(" ")
+        current[key] = value
+    if current:
+        entries.append(current)
+    return entries
+
+
+def _ahead_count(root: Path, base: str, ref: str) -> Optional[int]:
+    code, out, _ = _git_out(root, "rev-list", "--count", f"{base}..{ref}")
+    return int(out.strip()) if code == 0 and out.strip().isdigit() else None
+
+
+def _ticket_status(root: Path, ticket_id: str) -> Optional[str]:
+    """票檔 frontmatter 的 status；找不到票檔回傳 None。"""
+    work_logs = root / "docs" / "work-logs"
+    if not work_logs.is_dir():
+        return None
+    for path in work_logs.rglob(f"{ticket_id}.md"):
+        if path.parent.name != "tickets":
+            continue
+        match = re.search(r"^status:\s*(\S+)", path.read_text(encoding="utf-8"), re.M)
+        return match.group(1) if match else None
+    return None
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # 程序存在但屬其他使用者
+    return True
+
+
+def _delete_branch(root: Path, name: str) -> Tuple[bool, str]:
+    code, _, err = _git_out(root, "branch", "-d", name)
+    return code == 0, err
+
+
+def _remove_worktree(root: Path, path: str) -> Tuple[bool, str]:
+    code, _, err = _git_out(root, "worktree", "remove", path)
+    return code == 0, err
+
+
+def collect_start_residue(root: Path, base: str = "main") -> Dict[str, List[Dict]]:
+    """盤點三類殘留，每項附判讀依據；不做任何寫入。"""
+    code, out, err = _git_out(root, "worktree", "list", "--porcelain")
+    if code != 0:
+        print_warning(f"無法列出 worktree（{err}），略過殘留檢查")
+        return {"worktrees": [], "branches": [], "snapshots": []}
+    entries = _parse_worktree_list(out)[1:]
+    checked_out = set()
+    worktrees: List[Dict] = []
+    snapshots: List[Dict] = []
+    for entry in entries:
+        path = entry.get("worktree", "")
+        branch = entry.get("branch", "").replace("refs/heads/", "", 1)
+        if branch:
+            checked_out.add(branch)
+        snapshot = _GATE_SNAPSHOT_RE.match(Path(path).name)
+        if snapshot:
+            alive = _pid_alive(int(snapshot.group(1)))
+            snapshots.append({
+                "path": path, "pid": int(snapshot.group(1)), "pid_alive": alive, "cleanable": not alive,
+            })
+            continue
+        feat = _FEAT_BRANCH_RE.match(branch)
+        if not feat:
+            continue
+        ahead = _ahead_count(root, base, branch)
+        dirty_code, dirty_out, _ = _git_out(Path(path), "status", "--porcelain")
+        dirty = len(dirty_out.splitlines()) if dirty_code == 0 else None
+        status = _ticket_status(root, feat.group(1))
+        reasons = []
+        if ahead != 0:
+            reasons.append(f"領先 {base} {ahead if ahead is not None else '?'} 個 commit")
+        if dirty != 0:
+            reasons.append(f"未提交變更 {dirty if dirty is not None else '?'} 個")
+        if status not in _TERMINAL_TICKET_STATUSES:
+            reasons.append(f"所屬票狀態 {status or '找不到票檔'}")
+        worktrees.append({
+            "path": path, "branch": branch, "ahead": ahead, "dirty": dirty,
+            "ticket_id": feat.group(1), "ticket_status": status,
+            "removable": not reasons, "reason": "；".join(reasons) or "三條件成立",
+        })
+
+    branches: List[Dict] = []
+    code, out, _ = _git_out(root, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
+    for name in (out.split() if code == 0 else []):
+        if name == base or name in checked_out:
+            continue
+        branches.append({"branch": name, "ahead": _ahead_count(root, base, name)})
+    return {"worktrees": worktrees, "branches": branches, "snapshots": snapshots}
+
+
+def apply_start_residue(root: Path, residue: Dict[str, List[Dict]], dry_run: bool) -> List[str]:
+    """依判定清理並回傳報告行；dry_run 只列不清。任一項失敗只回報，不中止。"""
+    verb = "可移除" if dry_run else "已移除"
+    lines: List[str] = []
+    for wt in residue["worktrees"]:
+        head = f"worktree {wt['branch']}（{wt['path']}）"
+        if not wt["removable"]:
+            lines.append(f"{head}：保留｜{wt['reason']}")
+            continue
+        if dry_run:
+            lines.append(f"{head}：{verb}｜{wt['reason']}")
+            continue
+        ok, err = _remove_worktree(root, wt["path"])
+        if ok:
+            deleted, derr = _delete_branch(root, wt["branch"])
+            tail = "" if deleted else f"；分支未刪：{derr}"
+            lines.append(f"{head}：{verb}{tail}")
+        else:
+            lines.append(f"{head}：移除失敗｜{err}")
+    for br in residue["branches"]:
+        head = f"分支 {br['branch']}"
+        if br["ahead"] != 0:
+            ahead = br["ahead"] if br["ahead"] is not None else "?"
+            lines.append(f"{head}：保留｜領先 main {ahead} 個 commit")
+            continue
+        if dry_run:
+            lines.append(f"{head}：可刪除｜領先 0，內容都在 main")
+            continue
+        ok, err = _delete_branch(root, br["branch"])
+        lines.append(f"{head}：{'已刪除' if ok else 'git 拒刪｜' + err}")
+    for snap in residue["snapshots"]:
+        state = "建立程序已不在，可清" if snap["cleanable"] else "建立程序仍存活，不可清"
+        lines.append(
+            f"合併閘門快照 {snap['path']}（pid {snap['pid']}）：{state}；回收路徑未定案，只列出"
+        )
+    return lines
+
+
+def run_start_residue_check(root: Path, dry_run: bool, base: str = "main") -> None:
+    """start 開頭的殘留檢查：列出並依判定清理，不影響後續開版步驟。"""
+    print_section("Step 0: 殘留檢查（上一版留下的 worktree、分支、閘門快照）")
+    lines = apply_start_residue(root, collect_start_residue(root, base), dry_run)
+    if not lines:
+        print_success("無殘留")
+        return
+    for line in lines:
+        print_info(line)
+
+
 def cmd_start_version(
     version: str,
     from_version: Optional[str] = None,
@@ -3510,6 +3686,8 @@ def cmd_start_version(
     if not todolist_path.exists():
         print_error("找不到 docs/todolist.yaml")
         return False
+
+    run_start_residue_check(root, dry_run)
 
     # ── Step 1: 前版本驗證 ──
     print_section("Step 1: 前版本驗證")

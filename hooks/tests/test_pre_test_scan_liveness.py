@@ -1,4 +1,4 @@
-"""pre-test-scan（dart-test-async-guardian）liveness 進入紀錄測試。
+"""pre-test-scan（test-assertion-design）liveness 進入紀錄測試。
 
 涵蓋：單獨執行與分派程序內兩種情況皆寫入 liveness；既有行為不變（E1 對照）；
 未包裝版本不寫 liveness（E2 正向對照，證明斷言有鑑別力）。
@@ -16,7 +16,7 @@ import pytest
 
 HOOKS_DIR = Path(__file__).resolve().parent.parent
 WORKTREE_ROOT = HOOKS_DIR.parent.parent
-HOOK_REL = ".claude/skills/dart-test-async-guardian/hooks/pre-test-scan.py"
+HOOK_REL = ".claude/skills/test-assertion-design/hooks/pre-test-scan.py"
 HOOK_PATH = WORKTREE_ROOT / HOOK_REL
 SESSION = "pytest-pre-test-scan-liveness"
 

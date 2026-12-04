@@ -185,7 +185,11 @@ def _list_registered_artifacts(
 
 
 def _normalize_path(path: str) -> str:
-    return path.strip().lstrip("./")
+    p = path.strip()
+    # 僅去字面 ./ 前綴（字元集剝除會把 .claude/ 的開頭點剝掉）
+    while p.startswith("./"):
+        p = p[2:]
+    return p
 
 
 def _match_registration(

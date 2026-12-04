@@ -146,7 +146,7 @@ ANA / IMP Solution 章節支援 H3 子標題組織內容（如「### WRAP 完整
 | 子章節 | 寫入時機 | 內容 |
 |--------|---------|------|
 | `### 派發日誌` | `--note` 非空時，帶時間戳寫入 | 派發瞬間的暫態約束／步驟；**不進 Context Bundle**（父票 Solution 判定不可承接，只承載派發當下才需 articulate 的內容） |
-| `### Commit 規範` | `--kind normal` 且 `--commit-policy agent` 時冪等寫入（`--dry-run` 或非 agent policy 時不寫） | 精準 staging 制式句權威版全文（見 `.claude/references/agent-dispatch-template.md`〈精準 staging 制式句（權威版）〉），供受派代理人查閱 commit 規範 |
+| `### Commit 規範` | `--kind normal` 且 `--commit-policy agent` 時冪等寫入（`--dry-run` 或非 agent policy 時不寫） | 精準 staging 制式句權威版全文（見 `.claude/references/agent-dispatch-template.md`〈精準 staging 制式句〉），供受派代理人查閱 commit 規範 |
 
 完整旗標語意見 `.claude/skills/ticket/references/track-command.md`〈track dispatch 子命令〉### Flag 說明。
 

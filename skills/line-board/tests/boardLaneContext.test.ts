@@ -53,7 +53,8 @@ function laneStub(usages: Record<string, string>): Stub {
   const stub = sessionStub({
     [`/repo/${COORDINATION_TICKET_FILE}`]: COORDINATION,
     [`/repo/${TICKET_FOLDER}/0.5.0-W1-351.md`]: ticketFile('in_progress', 'a'),
-    [`/repo/${TICKET_FOLDER}/0.5.0-W1-352.md`]: ticketFile('pending', 'b'),
+    // d7 為 idle 且閒置 2 小時：352 帶等候標記，標題列不出現［閒置無進度］，本檔只測用量標記（閒置無進度在 board.test.ts）
+    [`/repo/${TICKET_FOLDER}/0.5.0-W1-352.md`]: `${ticketFile('pending', 'b')}## Solution\n**等候**：主控｜裁定\n`,
     [`/repo/${TICKET_FOLDER}/0.5.0-W1-353.md`]: ticketFile('in_progress', 'c'),
     [`/repo/${TICKET_FOLDER}/0.5.0-W1-354.md`]: ticketFile('in_progress', 'd'),
     ...Object.fromEntries(Object.entries(usages).map(([sid, text]) => [`${USAGE_DIR}/${sid}.json`, text])),

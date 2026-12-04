@@ -2,7 +2,7 @@
 
 > **你在 step 2 路徑 C（程式碼萃取）。** 起點判定為「已有元件程式碼與頁面，無契約或契約不全」時走本檔，判定見 `step-1-pick-starting-point.md`〈判定起點〉。入口與共用規則在 `step-2-extract-components.md`；下一步是 `step-3-fill-contract.md`，讀完後另讀 `step-3-fill-contract-conditional-cases.md`〈路徑 C 專屬：證據順序與漂移判定〉。全程表在 `SKILL.md`〈全程〉。
 >
-> **同目錄**：`step-2-extract-components.md`（入口，含中間產出物的形態與落點、共用規則一、共用規則二）、`step-2-path-a-spec-derivation.md`、`step-2-path-b-canvas-decomposition.md`（另兩條路徑）、`step-3-fill-contract.md`、`step-3-fill-contract-conditional-cases.md`（路徑 C 專屬的證據順序與漂移判定）、`addresses.md`（簡稱查地址）。
+> **同目錄**：`step-2-extract-components.md`（入口，含中間產出物的形態與落點、共用規則一、共用規則二、共用規則三）、`step-2-path-a-spec-derivation.md`、`step-2-path-b-canvas-decomposition.md`（另兩條路徑）、`step-3-fill-contract.md`、`step-3-fill-contract-conditional-cases.md`（路徑 C 專屬的證據順序與漂移判定）、`addresses.md`（簡稱查地址）。
 >
 > **簡稱查地址**：本檔出現的方法論、`foundation-design` skill 的接手模式、判別問句，地址一律查 `addresses.md`。
 >
@@ -48,7 +48,9 @@
                兩類的框架例示見下方〈原生佈局掃描（步驟 3）的框架對應〉。
                頁面層含 feature 目錄下的 sheet／dialog／card 等區域 widget
                （不在統一匯出入口即頁面層）；每頁的根堆疊也算，同型歸併為
-               「頁面區塊堆疊」框架容器
+               「頁面區塊堆疊」框架容器。根層 builder、啟動與初始化失敗畫面、
+               全域對話框不在路由裡，不在統一匯出入口涵蓋的目錄時也屬頁面層，找法見 `step-2-extract-components.md`
+               〈共用規則三：路由以外的畫面也要盤點〉
 
 4 容器候選     判別問句答「頁面」處即容器候選；依 `step-2-extract-components.md`〈共用規則二：
                同型歸併〉歸併，但**存量的策略不一致要收斂不要拆**，理由見該節。
@@ -130,6 +132,6 @@
 
 **絆腳索**：單一容器的排列參數或變體超過 3 個時，改拆為具名容器。參數一直增加，代表這個容器在承載多種不同的排列，已經不是同一個容器；不拆的話，容器契約的排列不變式會填不出單一值（即 `step-2-extract-components.md`〈歸併過頭的訊號〉）。觸發時在容器候選表該列標「拆分」，並列出拆出的新容器名。
 
-**特徵測試閘門（掛在步驟 2）**：回收呼叫端設定進元件會改變頁面行為。覆蓋不足時先補特徵測試（不驗「應該是什麼」，只把現況行為原樣鎖住，改動一旦改變行為就紅燈）鎖住現況。規模補不補得起來由 PM 於票面裁定，**執行者只提報覆蓋數字、不自行裁定**；裁定為補不起時只在有覆蓋的模組內回收，其餘標「只擋新增」——這也是關機判定，要記下覆蓋數字與門檻值。判斷標準與規模閘門見 `foundation-design` skill 的接手模式；本步驟的裁定結果會成為 step 5 遷移票的 blockedBy。元件以 HTML／CSS 實作時，特徵測試的形式是計算後樣式的快照，見 `web-platform-notes.md`〈step 2 路徑 C：接手既有 CSS，特徵測試是計算後樣式的快照〉。
+**特徵測試閘門（掛在步驟 2）**：回收呼叫端設定進元件會改變頁面行為。覆蓋不足時先補特徵測試（不驗「應該是什麼」，只把現況行為原樣鎖住，改動一旦改變行為就紅燈）鎖住現況。規模補不補得起來由 PM 於票面裁定，**執行者只提報覆蓋數字、不自行裁定**；裁定為補不起時只在有覆蓋的模組內回收，其餘標「只擋新增」——這也是關機判定，要記下覆蓋數字與門檻值。判斷標準與規模閘門見 `foundation-design` skill 的接手模式；本步驟的裁定結果會成為 step 5 遷移票的 blockedBy。特徵測試依賴相機、資料流、資料庫、平台介面時，要走過的失效形態照 `step-3-fill-contract.md`〈測試契約寫出測試要走過的失效形態〉那張表的「失效形態」欄，斷言寫現況的結果；現況跟「測試要做到」不符時記成缺陷、另建票，不在特徵測試裡斷言修好之後的樣子。元件以 HTML／CSS 實作時，特徵測試的形式是計算後樣式的快照，見 `web-platform-notes.md`〈step 2 路徑 C：接手既有 CSS，特徵測試是計算後樣式的快照〉。
 
 **走完之後**：帶著三態盤點表、回收提案值、容器候選表與事故對照進 `step-3-fill-contract.md`；讀完該檔後另讀 `step-3-fill-contract-conditional-cases.md`〈路徑 C 專屬：證據順序與漂移判定〉，其他兩條路徑不需要那一份。

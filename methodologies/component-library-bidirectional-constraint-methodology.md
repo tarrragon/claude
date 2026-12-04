@@ -426,7 +426,7 @@ HTML/CSS 缺乏原生元件邊界，元件化必須由約定補足。本節屬�
 
 ## Reference
 
-- `.claude/rules/core/opinionated-default-design.md` - 禁令由工具預設行為承載
+- `.claude/pm-rules/opinionated-default-design.md` - 禁令由工具預設行為承載
 - `.claude/methodologies/knowledge-carrier-allocation-methodology.md` - L1/L2/L3 載體分配依據
 - `.claude/rules/core/cognitive-load.md` - 存量遷移拆票閾值
 - `.claude/skills/ticket/SKILL.md` - 元件票開立與 blockedBy 設定

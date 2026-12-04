@@ -1274,7 +1274,7 @@ Agent 職責摘要：
   方法 2：在 prompt 加入標記 [BYPASS-DISPATCH-VALIDATION]
   兩者皆會降級為 warn，仍會寫入 events.jsonl 供審計。
 
-詳見：.claude/rules/core/agent-definition-standard.md
+詳見：.claude/pm-rules/agent-definition-standard.md
       .claude/error-patterns/process-compliance/"""
 
 
@@ -1293,7 +1293,7 @@ _KEYWORD_CONFLICT_WARNING_TEMPLATE = """[警告] 派發 {agent} 偵測到 prompt
   2. 若 prompt 合法（例如引用 agent 定義中的禁止詞彙作為說明），請忽略本警告
   3. 若 prompt 要求越界，請改派適合的代理人或拆分任務
 
-詳見：.claude/rules/core/agent-definition-standard.md
+詳見：.claude/pm-rules/agent-definition-standard.md
       .claude/error-patterns/process-compliance/
 
 本訊息為警告（非阻擋），派發將繼續進行。"""

@@ -108,8 +108,8 @@ Context Bundle 或 prompt 中加入明確的阻擋處置指引：
 ## 相關規則
 
 - `.claude/rules/core/quality-baseline.md` 規則 4（Hook 失敗必須可見）、規則 6（失敗案例學習原則，本例的不回退依據）
-- `.claude/rules/core/agent-definition-standard.md` — 代理人「禁止行為」區塊的擴充對象
-- `.claude/rules/core/opinionated-default-design.md` 主張 1 — 工具預設行為優先於文件規範；防護誤判不應以「要求代理人自行迴避」了事
+- `.claude/pm-rules/agent-definition-standard.md` — 代理人「禁止行為」區塊的擴充對象
+- `.claude/pm-rules/opinionated-default-design.md` 主張 1 — 工具預設行為優先於文件規範；防護誤判不應以「要求代理人自行迴避」了事
 - `.claude/error-patterns/process-compliance/PC-115-subagent-claude-dir-edit-runtime-deny-without-log.md` — 同屬「代理人遇 runtime deny 的處置」家族
 
 ---

@@ -52,4 +52,4 @@ sibling 提案（雙 repo）場景：兩端各執行一輪，並在 Completion I
 
 - APP 端與 V1 端各自的修正（見上方實證案例）
 - PC-093（無 trigger 延後——轉化記錄 stale 的近親：狀態欄位無人負責回填）
-- `.claude/rules/core/structured-content-generation.md`（第三層防護：確定性欄位工具生成）
+- `.claude/pm-rules/structured-content-generation.md`（第三層防護：確定性欄位工具生成）

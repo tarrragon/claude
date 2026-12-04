@@ -1,9 +1,9 @@
 ---
 name: wrap-decision
-description: "WRAP 決策框架 — 認知偏誤防護、選項擴增與資料充足度閘門。用於防護自動駕駛、假選項、證據不足下的倉促決策。內含完整 premortem 流程（失敗原因並行深挖 + 綜合報告），適用版本規劃、提案評估、發版前等高成本決策。Use when: 被困住或連續失敗 2+、準備宣告限制性結論前、偏離核心目標、根因分析、代理人失敗歸因、提案評估、重大架構或規則決策、個人化建議（健康/醫療/金錢/法律）前、Context 沉重時、需要對計畫做事前風險推演時。Triggers: stuck, blocked, loop, no progress, 分析, debug, 限制性解法, 個人化建議, 具體推薦, premortem, 事前驗屍, 事前假設失敗, 壓力測試計畫, 這計畫會怎麼死, 找出盲點。"
+description: "WRAP 決策框架 — 認知偏誤防護、選項擴增與資料充足度閘門。用於防護自動駕駛、假選項、證據不足下的倉促決策。內含完整 premortem 流程（失敗原因並行深挖 + 綜合報告），適用版本規劃、提案評估、發版前等高成本決策。Use when: 被困住或連續失敗 2+、準備宣告限制性結論前、偏離核心目標、根因分析、代理人失敗歸因、提案評估、重大架構或規則決策、個人化建議（健康/醫療/金錢/法律）前、Context 沉重時、需要對計畫做事前風險推演時。Triggers: stuck, blocked, loop, no progress, 分析, debug, 限制性解法, 個人化建議, 具體推薦, premortem, 事前驗屍, 事前假設失敗, 壓力測試計畫, 這計畫會怎麼死, 找出盲點, 內建代碼表, 種子資料, seed data, reference data, 分類表, 國家代碼, 幣別代碼, 內建資料授權。"
 metadata:
   portable: true
-  version: 2.20.0
+  version: 2.25.1
 
 ---
 
@@ -150,7 +150,7 @@ metadata:
 
 ### 清單類答案的來源核對
 
-**LLM 列清單易產生幻覺**（會「補齊」看起來合理的項目）。清單類答案須逐項對 source 核對，禁止整批信任：找權威 source（官方 docs、Context7），每項對照，找不到 → 標記候選幻覺；單項細節比整體清單可信。完整分類與流程見 `references/source-verification.md`。
+**LLM 列清單易產生幻覺**（會「補齊」看起來合理的項目）。清單類答案須逐項對 source 核對，禁止整批信任：找權威 source（官方 docs、Context7），每項對照，找不到 → 標記候選幻覺；單項細節比整體清單可信。程式內建、由產品以外的一方定義的代碼表（分類表、國家與幣別代碼、同組織其他系統的代碼，常以種子資料寫進資料庫）也算清單：名稱錯而格式與數量合理時，只驗筆數、id 與上下層的測試照樣全過。完整分類、流程與內建資料的核對要求見 `references/source-verification.md`。
 
 ### R.2 事實宣稱驗證（ANA → IMP 派發前強化）
 
@@ -251,7 +251,7 @@ WRAP 每階段之間是切割點，強迫問「是否繼續」：Step 0 完成�
 | `references/claim-quick-wrap.md` | 任務啟動簡化三問、快速模式壓縮版 |
 | `references/premortem-workflow.md` | 完整 premortem 五步流程，P 階段高成本決策展開版 |
 | `references/pseudo-widen-guard.md` | 假設層級多元性規格：偽 Widen 判別、三層質疑、PC-063 案例 |
-| `references/source-verification.md` | 清單答案來源核對規格：幻覺模式分類、逐項核對流程 |
+| `references/source-verification.md` | 清單答案來源核對規格：幻覺模式分類、逐項核對流程；內建代碼表的核對、測試，以及內建代碼表放在公開散布的程式裡或程式改變散布方式時查發布者授權 |
 
 ---
 

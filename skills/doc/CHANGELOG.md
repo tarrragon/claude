@@ -2,6 +2,12 @@
 
 新到舊。版號權威為 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `version`、`doc_system/__init__.py` 的 `__version__`，四處須相等。規則見 `.claude/skills/skill-design-guide/references/writing-the-body.md`〈版號規則：合併時才取號〉。
 
+**Version**: 1.27.4（2026-12-04）— 文件：SKILL.md 由約 5586 tokens 收斂到第 2 層 5000 tokens 預算內。saas-tech-selection 銜接（接手表、前置檢查、domain map 調和、Spec→ticket 三方比對、CLAUDE.md 瘦身）與設計決策備註、審查記錄逐字外移到 `references/command-reference.md`，SKILL.md 留路由。CLI 行為不變。
+
+**Version**: 1.27.3（2026-12-04）— 修正 domain-map 範本原樣複製後 `doc validate` 找不到文件（exit 2）：範本開頭的說明註解移到 frontmatter 之後，frontmatter 回到檔首。`test_validate_wiring.py` 的 `test_domain_bundle_from_template` 移除 xfail。CLI 結束碼與報錯集合不變。
+
+**Version**: 1.27.2（2026-12-04）— 修正 `doc create usecase` 產出立即被 `doc validate` 判紅：usecase 範本的佔位 flow 步驟 `next` 由指向自己改為 `[]`，新建 UC 立即通過；主線 next 順序檢查不一致且 next 含 `{...}` 佔位符時，訊息指名佔位符未填。`test_validate_wiring.py` 的 `test_usecase` 移除 xfail。
+
 **Version**: 1.27.1（2026-11-20）— 文件：同一資產的稱呼統一為「範本」（SKILL.md、templates、references 與 `create` 的 help 字串；檔名 `*-template.md` 不變）；〈uc 子命令群組〉改為自足說明格式、SSOT 與豁免判定原則，不再引用 consumer 專案的規範檔；本檔開頭的版號住址敘述改為實際四處。CLI 結束碼與報錯集合不變。
 
 **Version**: 1.27.0（2026-11-20）— `nav`、`query` 以 PROP 為起點時，由 SPEC／UC 的 `source_proposal`（純量視為單項清單）反查並列出 SPEC 與 UC（新增 `doc_system/core/provenance.py`）；`spec_refs` 照舊顯示但標示「非權威」。`references/tracking.md` 寫明權威欄位。結束碼與報錯集合不變，只增加輸出列。

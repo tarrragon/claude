@@ -92,4 +92,4 @@ This agent is isolated in the worktree <wt>, but this command runs ticket with a
 - `.claude/error-patterns/implementation/IMP-066-subagent-worktree-ticket-cli-invisible.md`
 - `.claude/error-patterns/process-compliance/PC-167-analysis-agent-worktree-no-write-transcribe-burden.md`
 - `.claude/rules/core/bash-tool-usage-rules.md` 規則五（長文字用 heredoc；本模式為該規則在 worktree 下的失效情境）
-- `.claude/rules/core/structured-content-generation.md`（章節結構應由工具制式化，非依賴寫入者手工維持）
+- `.claude/pm-rules/structured-content-generation.md`（章節結構應由工具制式化，非依賴寫入者手工維持）

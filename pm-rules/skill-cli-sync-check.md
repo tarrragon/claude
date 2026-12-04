@@ -10,6 +10,7 @@
 | 修改任一 CLI skill 的 src（如 `.claude/skills/ticket/ticket_system/*.py`、`.claude/skills/doc/doc_system/*.py` 等） | 是 |
 | `skill-cli-sync-check-hook.py` 觸發 INFO 提示 | 是 |
 | 反向同步：修改 SKILL.md / pm-rules/ 涉及某 CLI skill 的行為描述 | 是 |
+| 修改規則或 SKILL 條文的行為（放寬、改寫判準、改步驟）：commit 前回查 `.claude/hooks/` 的訊息與判定 | 是（完整規則〈規則 5〉） |
 | 純測試碼 / 輸出格式調整（命令語意不變） | 否 |
 
 ## 行為變更速判
@@ -48,5 +49,4 @@
 
 ---
 
-**Last Updated**: 2026-08-04 | **Version**: 3.0.0 — 泛化涵蓋範圍由 ticket 單一 skill 擴至 7 個具 CLI 入口點的 skill（改名 + hook 搬遷至 `.claude/hooks/`）
-**Version**: 2.0.0 — 主文外移至 references/，本檔保留路由 stub
+**Last Updated**: 2026-12-04 | **Version**: 3.1.0（版本歷史：`.claude/references/auto-load-version-history.md`）

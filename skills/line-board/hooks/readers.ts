@@ -17,6 +17,7 @@ import type {
 } from '../types'
 import {
   DISPATCH_ACTIVE_PATH,
+  IDLE_CONFIG_PATH,
   MERGE_LOG_PATH,
   SESSIONS_DIR,
   SOURCE_LOG_PATH,
@@ -27,6 +28,7 @@ import {
   mergeGateHolders,
   messageOf,
   parseDispatchFile,
+  parseIdleThresholdMinutes,
   parseLaneLines,
   parseLanes,
   parseProjectConfig,
@@ -190,10 +192,33 @@ export async function readLanes($: EngineInterface, mainPath: string, coordinati
   }
   const file = await readTicketFile($, mainPath, coordinationTicket)
   if (file.kind === 'ok') {
-    return { kind: 'ok', lanes: parseLanes(file.text, prefix), lines: parseLaneLines(file.text), todos: parseUserTodos(file.text) }
+    return {
+      kind: 'ok',
+      lanes: parseLanes(file.text, prefix),
+      lines: parseLaneLines(file.text),
+      todos: parseUserTodos(file.text),
+      idleThresholdMinutes: await readIdleThresholdMinutes($, mainPath),
+    }
   }
   $.ui.log(`line-board: 讀取協調票 ${file.path} 失敗：${file.message}`, { to: 'debug' })
   return { kind: 'error', message: `${file.path}：${file.message}` }
+}
+
+/**
+ * 讀主 checkout 設定檔的閒置無進度門檻（分鐘）：設定檔不存在是常態（選用），取預設值只記 debug log；
+ * 設定值無效時取預設值並記 debug log 寫明原因。與協調票同一輪讀取，看板與 line_status 因此取同一個值。
+ */
+async function readIdleThresholdMinutes($: EngineInterface, mainPath: string): Promise<number> {
+  let text: string | null
+  try {
+    text = await $.fs.read(`${mainPath}/${IDLE_CONFIG_PATH}`)
+  } catch (error) {
+    $.ui.log(`line-board: 讀取 ${IDLE_CONFIG_PATH} 失敗（${messageOf(error)}），閒置無進度門檻取預設值`, { to: 'debug' })
+    text = null
+  }
+  const { minutes, warning } = parseIdleThresholdMinutes(text)
+  if (warning !== null) $.ui.log(`line-board: ${warning}`, { to: 'debug' })
+  return minutes
 }
 
 /**
@@ -226,7 +251,7 @@ export async function readTicketStatus($: EngineInterface, mainPath: string, id:
   const file = await readTicketFile($, mainPath, id)
   if (file.kind === 'ok') return ticketStatusOf(id, file.text)
   $.ui.log(`line-board: 讀取 ${file.path} 失敗：${file.message}`, { to: 'debug' })
-  return { id, status: UNKNOWN_STATUS, title: null, waiting: null }
+  return { id, status: UNKNOWN_STATUS, title: null, waiting: null, holding: null }
 }
 
 /**

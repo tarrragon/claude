@@ -8,17 +8,17 @@
 # 1. 暫存當前變更
 git stash
 
-# 2. 創建正確的分支和 worktree
-git checkout main
-git checkout -b feat/correct-branch
-git worktree add ../project-correct-branch feat/correct-branch
+# 2. 從 main 建立正確的分支與 worktree（一步完成，主 checkout 不換 HEAD）
+git worktree add -b feat/correct-branch ../project-correct-branch main
 
 # 3. 切換到新 worktree
 cd ../project-correct-branch
 
-# 4. 恢復變更
+# 4. 恢復變更（stash 為整個 repo 共用，在新 worktree 內 pop）
 git stash pop
 ```
+
+不在主 checkout 執行 `git checkout main`、`git checkout -b`：在共用的主 checkout 改變 HEAD 會被保護分支守衛阻擋。
 
 ### 檢查清單
 
@@ -67,9 +67,10 @@ git stash pop
 git add <changed-files>
 git commit -m "hotfix: [description]"
 
-# 4. 考慮是否需要 cherry-pick 到其他分支
-git checkout develop
-git cherry-pick <commit-hash>
+# 4. 考慮是否需要 cherry-pick 到其他分支（在該分支的 worktree 內執行，主 checkout 不換 HEAD）
+git worktree add ../project-develop develop
+git -C ../project-develop cherry-pick <commit-hash>
+git worktree remove ../project-develop
 ```
 
 ### 風險提示

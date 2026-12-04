@@ -1,6 +1,8 @@
 # spec 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.11.1 — SKILL.md 收斂到 5k token 預算內（約 7889 → 4240）：Layer 1 三支腳本（API surface、domain-map 覆蓋、事件流標定）的命令、判定規則、輸出與 exit code 逐字搬到 `references/layer1-scripts.md`，SKILL.md 留一句路由；表格分隔列縮短。檢核行為不變。
 
 **Version**: 1.11.0 — 跟共用庫的 1.9.12 到 1.10.2 合併：兩邊在 1.9.11 之後各自改過，這一條以共用庫的 1.10.2 為基準重新取號，原本在本地取了 1.10.0（跟共用庫那一版撞號）。
 

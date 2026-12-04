@@ -2,7 +2,7 @@
 name: version-release
 description: "版本發布整合工具。Use for: (1) 發布新版本（合併到 main、打 Tag、推送）, (2) 發布前健康檢查（所有 Ticket 完成？CHANGELOG 更新？）, (3) 更新版本文件（worklog 狀態、CHANGELOG）。Use when: 準備發布版本、執行 /version-release check 確認發布前狀態、完成所有 Ticket 後要收尾時。"
 metadata:
-  version: 3.1.0
+  version: 3.2.1
 ---
 
 # Version Release Skill
@@ -10,6 +10,8 @@ metadata:
 版本發布整合工具。結合工作日誌檢查、CHANGELOG 更新、Git 操作（合併、Tag、推送、清理）。
 
 ## 三步驟發布流程
+
+**開始前：版本檢討**（人工確認項，CLI 不檢查）—— Pre-flight 之前依 `.claude/pm-rules/version-retrospective.md` 完成版本檢討，結論記入版本工作日誌；未完成不執行 `check`。專案的發版程序文件（例如主控方的 roadmap 發版流程）列出的順序與本項一致。
 
 1. **Pre-flight 檢查** - 驗證 Ticket 完成度、技術債務、版本同步；另列出本地尚未推送到 framework canonical 的 `.claude/` commit 數（資訊，不阻擋，錨點為最後一次寫入 `.claude/sync-base.json` 的 commit）
 2. **文件更新** - 清理 todolist、更新 CHANGELOG、確認版本號
@@ -134,6 +136,15 @@ metadata:
 程式化版本啟動流程，完整生命週期：`start` -> `check` -> `release`。
 
 **執行步驟**：
+0. 殘留檢查：盤點上一版留下的三類殘留，每項印出判讀依據；任一項失敗只回報，不中止開版。`--dry-run` 只列不清
+
+   | 類別 | 清理條件（全部成立才清） | 清理方式 |
+   |------|------------------------|---------|
+   | `feat/<票號>` worktree | 領先 main 0 個 commit、無未提交變更、所屬票為終態（completed／closed）。剛為 pending 票開的 worktree 符合前兩條，第三條擋下 | `git worktree remove` 後 `git branch -d` |
+   | 沒有 worktree 的本地分支（main 以外） | 領先 main 0 個 commit | `git branch -d`；git 拒刪時回報拒絕訊息 |
+   | 合併閘門快照（`merge-gate-<commit>-<pid>`） | 建立程序 pid 已不在才列為可清 | 不清，只列出：快照的回收路徑尚未定案，由合併閘門快照回收的分析票決定；pid 存活者是進行中的合併 |
+
+   待回收的 named agent 讀不到，不在本步；改由開版前主控以 `ListAgents` 確認（`.claude/pm-rules/version-progression.md`〈版本生命週期〉「開版前的殘留確認」）
 1. 前版本驗證（檢查 completed 狀態和 git tag）
 2. 專案類型偵測（自動或讀取 `.version-release.yaml` 配置）
 3. 重複檢查：todolist.yaml 已有該版本條目（狀態為 `active`／`planned`／
@@ -223,7 +234,7 @@ metadata:
 - [ ] 三分流語意分類（框架相關／專案相關／兩者皆非）人工抽查已完成：本版 ticket 標記「發現」的內容皆已依三分流落地（見 `.claude/pm-rules/pm-quality-baseline.md` 規則 7；此項無自動化輔助，須人工逐一確認）
 - [ ] 權限需求變更檢查已完成（依專案類型，見「權限需求變更檢查」章節）
 - [ ] 運行 `check` 確認所有檢查通過
-- [ ] on-device 驗收套件全綠（若專案有 on-device 測試層，如 Flutter `integration_test/`——於驗證環境釘住裝置執行，見「實機冒煙驗證」章節）
+- [ ] on-device 驗收套件全綠（若專案有 on-device 測試層，如 Flutter `integration_test/`——於驗證環境釘住裝置執行，見〈實機冒煙驗證〉與 `references/on-device-smoke-check.md`）
 - [ ] 實機冒煙清單已執行（若專案有 `docs/release-smoke-checklist.md`，見「實機冒煙驗證」章節）
 - [ ] 運行 `release --dry-run` 預覽
 - [ ] 運行 `release` 完成發布
@@ -231,9 +242,7 @@ metadata:
 
 ## 實機冒煙驗證（行動/桌面 APP 專案）
 
-`check` 的自動佔位掃描（preflight 步驟 1.7）只能攔截靜態可查的佔位實作（ComingSoon 路由、UnimplementedError provider、空 callback）；平台 API 語意差異與框架初始化警告只有在目標平台實際執行才會暴露。**Consequence**：缺實機驗證 gate 時，單元測試全綠 + 自動掃描通過的版本仍可能在用戶裝置上功能不可用。**Action**：APP 類專案應維護發版前實機冒煙清單（建議路徑 `docs/release-smoke-checklist.md`，三層結構：啟動健康 / 用例 happy path 走查 / 平台敏感點），`check` 通過後、打 tag 前執行一次，結果記入版本 worklog。非 APP 專案（純 CLI / library）無實機層，此項不適用。
-
-**on-device 驗收套件（存在時先於冒煙清單執行）**：專案有 on-device 測試層（如 Flutter `integration_test/`，測試編譯進真實 app 於裝置執行、零結構替身）時，發版前於驗證環境釘住裝置執行全套並要求全綠（例：`flutter test integration_test -d <device>`）。開發中的外圈紅燈以 wip tag 隔離（dart_test.yaml skip），不影響本 gate；wip tag 於發版時仍存活（即將跨版本）即為異味。若專案已採用 `tdd` skill，處置方式見該 skill 的「紅燈層級順序」節（若已安裝）；若未採用，仍應視為異味並自行決定移除 wip tag 或延後發版，只是不會有現成的分級處置指引可查。on-device 全綠後，手動冒煙清單聚焦自動化涵蓋不了的部分（硬體功能、觀感、探索性走查），兩者互補不重複。
+APP 類專案在 `check` 通過後、打 tag 前跑一次實機冒煙清單（有 on-device 測試層時先跑該層全套並要求全綠），結果記入版本 worklog；純 CLI／library 不適用。細節見 `references/on-device-smoke-check.md`。
 
 ## `.version-release.yaml` 配置檔
 
@@ -268,72 +277,7 @@ metadata:
 
 ### 各專案類型範例
 
-#### Chrome Extension
-
-```yaml
-# .version-release.yaml
-project_type: chrome-ext
-release_workflow: trunk
-tag_format: "v{version}"
-version_source:
-  primary: package.json
-  parser: json
-  sync_targets:
-    - path: manifest.json
-      parser: json
-```
-
-#### Flutter
-
-```yaml
-# .version-release.yaml
-project_type: flutter
-release_workflow: feature-branch
-tag_format: "v{version}"
-worklog_path_pattern: "docs/work-logs/v{major}/v{major_minor}/v{version}"
-version_source:
-  primary: pubspec.yaml
-  parser: yaml
-```
-
-#### Go
-
-```yaml
-# .version-release.yaml
-project_type: go
-release_workflow: feature-branch
-tag_format: "v{version}"
-version_source:
-  parser: git-tag
-```
-
-#### PHP
-
-```yaml
-# .version-release.yaml
-project_type: php
-release_workflow: trunk
-version_source:
-  primary: composer.json
-  parser: json
-```
-
-#### Monorepo
-
-```yaml
-# .version-release.yaml
-project_type: monorepo
-release_workflow: feature-branch
-subprojects:
-  - path: packages/frontend
-    version_source:
-      primary: package.json
-      parser: json
-  - path: packages/backend
-    version_source:
-      primary: pyproject.toml
-      parser: toml
-```
+Chrome Extension、Flutter、Go、PHP、Monorepo 的完整 `.version-release.yaml` 範例見 `references/config-examples.md`。
 
 ## 參考資料
 
@@ -343,26 +287,13 @@ subprojects:
 | `references/cli-output-examples.md` | CLI 輸出範例和版本偵測說明 |
 | `references/troubleshooting.md` | 常見問題和恢復指引 |
 | `references/monorepo-versioning-strategy.md` | monorepo 單一版本 vs 子專案獨立版本的取捨判準與配置 recipe |
+| `references/config-examples.md` | 各專案類型的 `.version-release.yaml` 完整範例 |
+| `references/permission-change-check.md` | 權限需求變更檢查的專案類型對照表與步驟 |
+| `references/on-device-smoke-check.md` | APP 專案發版前的實機冒煙清單與 on-device 驗收套件 |
 
 ## 權限需求變更檢查
 
-版本發布或推進時，若專案有面向使用者的權限宣告，須檢查權限是否較上一發布版本變更；有變更則同步更新權限說明文件與上架頁的權限聲明。**Why**：應用程式商店（Chrome Web Store、Google Play、App Store）審核會比對上架頁的權限聲明與專案實際的權限宣告檔，兩者不符是審核卡關的常見原因。**Consequence**：權限說明 drift 後，審核退件需重新提交，延誤發布。**Action**：發布前依下方專案類型對照表，檢查權限宣告檔差異並同步更新。
-
-### 各專案類型處理方式
-
-不同專案類型的權限宣告位置與更新對象不同，後端服務則無此需求：
-
-| 專案類型 | 是否需檢查 | 權限宣告位置 | 同步更新對象 |
-|---------|-----------|-------------|-------------|
-| Chrome Extension | 是 | `manifest.json` 的 `permissions` / `host_permissions` | README 權限說明、隱私權政策文件、Chrome Web Store 開發者後台 |
-| 行動 APP（Android / iOS） | 是 | Android `AndroidManifest.xml`；iOS `Info.plist` 的 usage description | 權限說明文件、Google Play / App Store 上架頁的權限與隱私聲明 |
-| 後端服務 | 否 | 無使用者端權限宣告 | N/A |
-
-### 檢查步驟（適用「需檢查」的專案類型）
-
-1. 比對權限宣告位置的內容與上一發布版本（git tag 或上一 release commit）的差異。
-2. 若有新增或移除權限，同步更新上表「同步更新對象」欄列出的所有文件與上架頁。
-3. 若無變更，於該版本 worklog 的技術筆記章節標註「權限無變更」。
+有使用者權限宣告的專案（Chrome Extension、行動 APP）發布前比對權限宣告檔，有變更就同步權限說明與上架頁。見 `references/permission-change-check.md`。
 
 **相關 Skill**: `tech-debt-capture`（Phase 4 技術債務提取）
 
@@ -370,14 +301,7 @@ subprojects:
 
 ## 修改 source 後無需重新安裝（shim 化）
 
-> **重要**：本 skill 已改用 cwd-resolving shim，不走 `uv tool install`。shim 每次執行都 `uv run --directory .claude/skills/version-release` 當前專案源碼，修改 source 後改動即時生效，無 stale installed 問題。
-
-**檢查 / 安裝指令**（SessionStart 會自動執行安裝）：
-
-```bash
-python3 .claude/scripts/install-skill-clis.py          # 安裝 / 更新 shim
-python3 .claude/scripts/install-skill-clis.py --check  # 檢查是否已 shim 化（exit 0/1）
-```
+以 cwd-resolving shim 執行專案源碼，改 source 即時生效；shim 由 `install-skill-clis.py` 安裝，見 `references/shim-install.md`。
 
 ---
 

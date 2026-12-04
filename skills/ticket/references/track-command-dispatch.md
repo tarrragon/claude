@@ -74,10 +74,9 @@ normal 骨架會讀 checkout 根的 `.claude/project-integration/merge-gate.yaml
 
 ## track dispatch-validate 子命令
 
-> 來源：W17-003 <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
 
 對 target ticket 的 Context Bundle 自動填料結果做合理性檢查，作為 C 方案
-（`context_bundle_extractor` 自動抽取）的第二道防線。**與 W10-017.2 的 <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+（`context_bundle_extractor` 自動抽取）的第二道防線。**與
 `dispatch-check`（活躍派發狀態查詢）職責正交**，獨立子命令不互相干擾。
 
 **Why**：C 方案自動抽取可能產出「填料成功但內容空殼」的失敗模式（規則 1 hard fail / 規則 2-4 soft warn 即為此設計），需要 lightweight 檢查層攔截，避免空殼 Context Bundle 派發給 agent。
@@ -112,7 +111,7 @@ ticket track dispatch-validate <ticket_id>
 
 - **不**修改 ticket，僅輸出診斷
 - **不**取代 hook / scheduler 的執行控制
-- **不**負責產生 dispatch-plan、也**不**實作 batch dispatch CLI（與 W17-029 邊界） <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+- **不**負責產生 dispatch-plan、也**不**實作 batch dispatch CLI（屬另一個功能的範圍）
 - where.files 為空時規則 3 視為通過（DOC 類 ticket 常見情形）
 
 ### 範例
@@ -131,18 +130,17 @@ dispatch-validate 0.18.0-W17-003:
 
 ## track dispatch-readiness 子命令
 
-> 來源：W17-053 <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
 
 派發前認知負擔閾值與綜合就緒度檢查。讀取 ticket frontmatter `where.files`
 與 `acceptance` 及 Context Bundle section，自動計算三項核心閾值並加跑三項
 一致性啟發式檢查（共六項），輸出 pass/warn/fail 與建議。**與 `dispatch-check`
-（活躍派發狀態，W10-017.2）和 `dispatch-validate`（CB 合理性，W17-003） <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+（活躍派發狀態）和 `dispatch-validate`（CB 合理性）
 職責正交**，獨立子命令不互相干擾。
 
 **Why**：派發前缺乏統一 CLI 入口檢查 ticket 是否符合認知負擔閾值、以及
 acceptance 與寫入集（`where.files`）是否宣告一致，PM 需手動對照
 `.claude/rules/core/cognitive-load.md` 與 `cognitive-load-execution-details.md`
-判斷拆分需求，違反摩擦力方法論執行階段減摩擦原則（W17-049 ANA linux 視角）； <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+判斷拆分需求，違反摩擦力方法論執行階段減摩擦原則（linux 審查視角指出）；
 acceptance 明文點名的檔案未列入 `where.files` 時，代理人依 acceptance 動了
 該檔，commit 時會被 bare-commit-guard 攔下（見檢查 6）。
 
@@ -180,7 +178,7 @@ ticket track dispatch-readiness <ticket_id>
 > 附加推導理由。閾值 1「功能職責數」CLI 無法精確自動推導，
 > 沿用 acceptance 條目作為近似訊號，最終由 PM 判定。
 >
-> **近似性警告（W17-213）**：acceptance 若含「跑測試」「補文件」「執行驗證」 <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+> **近似性警告**：acceptance 若含「跑測試」「補文件」「執行驗證」
 > 等驗證類條目，會讓 acceptance 條目數高於實際功能職責數（高估）；反之，若
 > 多個職責被合併寫成單一 acceptance（低估），也會偏離真值。CLI 僅作近似訊號，
 > 達 WARN/FAIL 時 PM 應手動覆核 acceptance 是否反映真實職責數，再決定是否拆分。
@@ -210,8 +208,8 @@ ticket track dispatch-readiness <ticket_id>
 | 1 | 軟性警告（閾值 1-3 任一超軟上限，或檢查 4/5 命中矛盾，但未達下列任一強制失敗條件） |
 | 2 | 硬性失敗（閾值 1-3 任一超強制拆分閾值 / 檢查 6 未過（acceptance 提及路徑未被 `where.files` 涵蓋）/ ticket 不存在 / IO／YAML 錯誤） |
 
-**重要**：本命令 exit code 語意**不與** `dispatch-check`（W10-017.2，exit <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
-1 = 有活躍派發）和 `dispatch-validate`（W17-003，exit 1 = CB 軟警告）共享； <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+**重要**：本命令 exit code 語意**不與** `dispatch-check`（exit
+1 = 有活躍派發）和 `dispatch-validate`（exit 1 = CB 軟警告）共享；
 呼叫端必須以命令名稱判別語意，禁止以 exit code 跨命令解讀。
 
 **exit 2 的處置依 fail 來源分流，禁止一律拆票**：
@@ -226,7 +224,7 @@ ticket track dispatch-readiness <ticket_id>
 
 - **不**修改 ticket，僅輸出診斷
 - **不**取代 hook / scheduler 的執行控制
-- **不**觸碰既有 `dispatch-check`（W10-017.2）與 `dispatch-validate`（W17-003） <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+- **不**觸碰既有 `dispatch-check` 與 `dispatch-validate`
 - 閾值 1 為近似訊號（acceptance 條目 ≠ 功能職責數），最終拆分判斷由 PM 決定
 - Context Bundle section 不存在時閾值 3 視為 0 tokens 通過
 - 檢查 4、5 為 warn-only 啟發式，未命中不代表無矛盾，PM 保留覆核空間

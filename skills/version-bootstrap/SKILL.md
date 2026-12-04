@@ -2,7 +2,7 @@
 name: version-bootstrap
 description: "版本規劃波 orchestrator：把版本提案展開成可執行的 ticket，中間不漏教學比對。依序走提案清單與依賴檢查、spec、domain map、資料契約、教學比對、UC、地基波（僅 UI 版本）、紅燈測試、匯總建票；每步有 checkpoint，PM 確認才前進。觸發詞：規劃波、版本啟動、bootstrap、提案展開、建票、地基波。Do NOT use for 決定票屬於哪一版（用 version-sequencing）或地基逐維度盤點（用 foundation-design）。"
 metadata:
-  version: 1.7.9
+  version: 1.7.10
   category: engineering-workflow
 ---
 
@@ -17,7 +17,7 @@ metadata:
 九步，由上而下。編號帶小數的是後來插入既有序列之間的步驟，**不是選配**——除了標「僅 UI」者之外每一步都要跑。
 
 | 步 | 做什麼 | 產出 | 適用 |
-|----|--------|------|------|
+|---|---|---|---|
 | 1 | 列出提案清單、跑跨提案依賴檢查 | 提案 ID／標題／狀態表 | 全部 |
 | 2 | 建 spec 骨架、填 FR；UI 類提案過三項前置檢查 | spec 檔、UI 前置齊備 | 全部 |
 | 2.5 | Domain 規劃 | 每個 domain 一份 domain map | 全部 |
@@ -35,7 +35,7 @@ metadata:
 正文走得完九步。下表是走到特定情況才需要的依據。
 
 | 什麼時候讀 | 檔案 | 涵蓋 |
-|-----------|------|------|
+|---|---|---|
 | 決定把某個提案移到別的版本（不論理由，含 Step 1 依賴檢查報 `[WARNING]`） | `references/version-shift-sop.md` | 契約掃描、契約鎖定點確認、硬耦合分級、定形票建立、教學比對、交叉標記六步；契約檔案界定三問；硬耦合三類判斷準則 |
 | Step 2／4.5／5／6 的判準允許分歧、需要具體範例校準（UI 類判別、三項前置的「存在」判準、地基波依賴編排、兩軸測試交集去重、GREEN 票粒度、並行安全的共用檔案） | `examples/v02-walkthrough.md` | 對應步驟段落的三段鏈式範例（【輸入】【產出】【驗證】），全篇亦可作為九步流程的假想演練 |
 | 不確定某件事該由本 skill 還是相鄰資產（`foundation-design`／`version-sequencing`／`ux-design-evaluation`／`component-contract-design`／`dart-style-guardian`）處理 | `references/adjacent-assets-boundary.md` | 被本 skill 呼叫的工具清單；與本 skill 對接的規劃層 skill 交界表 |
@@ -104,7 +104,7 @@ doc batch-init --proposals PROP-XXX,PROP-YYY --domain <domain>
 **UI 類提案元件庫前置檢查（強制）**：判為 UI 類者須先確認下列**三項**存在，缺則先補齊才可繼續本提案的 UI 實作票規劃。為什麼這道閘門擋在這裡、為何以通道而非字面判定見 `references/step-rationale.md`〈Step 2 的 UI 前置檢查〉：
 
 | 檢查項 | 對應載體 | 缺失時動作 |
-|--------|---------|-----------|
+|---|---|---|
 | design token 層 | 專案 design-system 樣式檔（顏色/間距/字體/圓角/陰影參數集中管理） | 先建立 design token 層 |
 | L3 元件庫章節 | spec 文件的元件庫章節；僅元件清單 + 原生元件禁用對照表 + 豁免清單三項屬本步驟範圍，契約欄位表與容器條目於 Step 4.5 補齊 | 先建立或補齊 L3 元件庫章節（用 doc skill `component-library-spec-template`） |
 | design-system spec 文件 | 用 doc skill `design-system-spec-template` 產出的 design system 專屬 spec（如 `docs/spec/design-system-spec.md`），非混入一般功能 spec | 用 design-system-spec-template 補產 |
@@ -130,7 +130,7 @@ cp .claude/skills/doc/templates/domain-map-template.md docs/domain-map.md
 
 **PM 工作**：依模板從 spec FR 反推 bundle 邊界（切分判準見 `.claude/methodologies/domain-bundle-mapping-methodology.md`）——界定 aggregate / kernel / read-model 分類、依賴方向 DAG（**用實際 import 鏈驗證，不憑心智模型宣告**——如 `grep -rn "import.*<lower_layer>" lib/<domain_dir>/` 或 codegraph callers，確認 import 集合不含被禁層）、每 bundle 的目標路徑與測試層、FR→bundle 全覆蓋表。
 
-**產出或更新語意**：saas 起手的版本，saas Stage 1/2 的 DDD 切分已餵入 domain map 的產出端，本步驟將其精修為層/依賴/測試 map；非 saas 起手（提案 / handoff 起手）則從模板新建。此語意消除「domain 規劃綁死 saas 起手」——標準化為所有規劃波的通用步驟。
+**產出或更新語意**：saas 起手的版本，saas Stage 1/2 的 DDD 切分已餵入 domain map 的產出端，本步驟將其精修為層/依賴/測試 map；非 saas 起手（提案 / handoff 起手）則從模板新建。
 
 **被誰消費**：Step 5 測試設計依 domain map 逐 bundle 決定測試層（domain unit / data repository / presentation widget）；Step 6 建票依 domain / data / presentation 分層切分。
 
@@ -192,7 +192,7 @@ cp .claude/skills/doc/templates/data-contract-template.md docs/spec/{domain}/{na
 **動作**：依 `.claude/methodologies/component-library-bidirectional-constraint-methodology.md`〈地基波 build 順序〉為權威（與 Step 2 UI 前置檢查同一份方法論），編排四塊地基實作，外加一個介於第 3 塊與第 4 塊之間、不計入四塊的元件契約銜接步驟：
 
 | 順序 | 地基塊／銜接步驟 | 產出 |
-|------|--------|------|
+|---|---|---|
 | 1 | i18n 系統 | 多語系資源檔 + 產生器（元件文字取 i18n key，測試可驗 zh/en overflow） |
 | 2 | design-system 實作 | design token 集中檔（消費 Step 2 的 design-system spec） |
 | 3 | UX 審查 | 每個互動元件的反應/動畫/提示 + 頁面跳轉/退出/生命週期完整性審查（產出反應規格供元件庫與測試點） |

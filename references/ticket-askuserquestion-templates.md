@@ -639,8 +639,8 @@
     "header": "錯誤改進",
     "options": [
       {
-        "label": "建立改進 Ticket (Recommended)",
-        "description": "為新增的 error-pattern 建立修復/防護 Ticket"
+        "label": "建立改進 Ticket",
+        "description": "error-pattern 帶有待落地的教訓，建立修復/防護 Ticket"
       },
       {
         "label": "已有對應 Ticket",
@@ -649,6 +649,10 @@
       {
         "label": "延後處理",
         "description": "記錄到 todolist.yaml，後續版本排程"
+      },
+      {
+        "label": "機械式改寫，不建票",
+        "description": "本票只改 error-pattern 的出處、版本、欄位，沒有新的教訓要落地"
       }
     ],
     "multiSelect": false
@@ -669,6 +673,7 @@
 
 ---
 
-**Last Updated**: 2026-11-12
+**Last Updated**: 2026-12-04
+**Version**: 3.1.0 - 場景 #17 新增「機械式改寫，不建票」選項，「建立改進 Ticket」移除 Recommended
 **Version**: 3.0.1 - 場景 #15 觸發條件更正：parallel-suggestion-hook 不輸出備份確認，改寫為無 hook 提醒
 **Version**: 3.0.0 - 修復場景編號系統：統一使用規則 #1-#17 編號，補充缺失場景 #4/#5/#7/#8/#10/#16/#17

@@ -46,6 +46,7 @@ sys.path.insert(0, str(_CLAUDE_DIR))  # for `from lib import ...`
 sys.path.insert(0, str(_PROJECT_INIT_DIR))
 
 from lib import setup_hook_logging, run_hook_safely
+from lib.executable_bits import has_shebang
 from lib.hook_command_resolver import resolve_hook_script_path
 from lib.hook_registry import merge_dispatch_registry
 from lib.project_hook_registry import manifest_commands, script_identity
@@ -118,8 +119,7 @@ ADVICE_CONSTANTS = (
 
 
 # ---------------------------------------------------------------------------
-# rule8-exempt: relocation:自 hook-completeness-check.py 逐字位置搬移（2026-09-09 改名）
-# 反向檢查：已註冊但檔案不存在的幽靈註冊 + 跨檔重複註冊（W9-004 / framework issue #2）
+# 反向檢查：已註冊但檔案不存在的幽靈註冊 + 跨檔重複註冊（framework issue #2）
 # ---------------------------------------------------------------------------
 #
 # Why：正向檢查（檔存在但未註冊）抓不到「已註冊但 command 指向不存在的檔」。
@@ -270,8 +270,7 @@ def find_merge_declaration_violations(
     正向檢查（find_duplicate_registrations）只抓「同一檔案被註冊多次」，
     抓不到「合併版 hook 已涵蓋被合併版的功能，但被合併版仍各自獨立註冊」
     這種語意重複——兩者路徑不同，逐字比對不會命中，卻在同一事件下重複執行
-    # rule8-exempt: relocation:自 hook-completeness-check.py 逐字位置搬移（2026-09-09 改名）
-    相同業務邏輯（1.4.0-W2-029）。
+    相同業務邏輯。
 
     Returns:
         [(event_type, 合併版檔名, 被合併版檔名), ...]，僅含合併版與被合併版
@@ -461,6 +460,10 @@ def _detect_missing_exec_bit(hooks_dir, logger):
         if not py_file.is_file():
             continue
 
+        # 判準與 sync 共用：無 shebang 的模組檔不被直接執行，不要求 +x
+        if not has_shebang(py_file):
+            continue
+
         if os.access(py_file, os.X_OK):
             already_ok += 1
         else:
@@ -563,8 +566,7 @@ def main():
     all_hooks = scan_hooks_directory(hooks_dir, exact_excludes, patterns)
     registered_hooks = extract_registered_hooks(settings)
 
-    # rule8-exempt: relocation:自 hook-completeness-check.py 逐字位置搬移（2026-09-09 改名）
-    # Scan skill hooks (.claude/skills/<skill>/hooks/，W10-091 雙層架構)
+    # Scan skill hooks (.claude/skills/<skill>/hooks/，頂層 + skill 私有雙層架構)
     skills_dir = project_root / '.claude' / 'skills'
     all_skill_hooks = scan_skill_hooks(skills_dir, exact_excludes, patterns)
     registered_skill_hooks = extract_registered_skill_hooks(settings)
@@ -680,8 +682,7 @@ def main():
         print(log_output)
         logger.info(log_output)
 
-    # rule8-exempt: relocation:自 hook-completeness-check.py 逐字位置搬移（2026-09-09 改名）
-    # --- 反向檢查：幽靈註冊 + 跨檔重複（W9-004 / framework issue #2）---
+    # --- 反向檢查：幽靈註冊 + 跨檔重複（framework issue #2）---
     settings_local_path = project_root / '.claude' / 'settings.local.json'
     settings_local = load_json_file(settings_local_path, logger)
     settings_sources = [
@@ -754,8 +755,7 @@ def main():
         print(advice)
         logger.warning(advice)
 
-    # rule8-exempt: relocation:自 hook-completeness-check.py 逐字位置搬移（2026-09-09 改名）
-    # --- opt-in prune（1.4.0-W2-013.4）：--fix 移除 settings.local.json 幽靈 hook ---
+    # --- opt-in prune：--fix 移除 settings.local.json 幽靈 hook ---
     # 偵測層（上方 WARNING）一律執行；移除動作僅在明示 --fix 時觸發（opt-in，不誤動）。
     if "--fix" in sys.argv:
         pruned = prune_phantom_local_registrations(

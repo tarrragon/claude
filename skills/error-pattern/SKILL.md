@@ -2,7 +2,7 @@
 name: error-pattern
 description: "錯誤模式知識庫管理工具。Use for: (1) 查詢既有錯誤經驗和防護措施 (query), (2) 記錄新發現的錯誤模式和教訓 (add), (3) Ticket 開始前查詢歷史問題避免再犯, (4) 系統化管理錯誤學習經驗。Use when: user mentions error pattern, 錯誤模式, 教訓, 經驗記錄, 學習經驗, 防護措施, 錯誤紀錄, or needs to avoid recurring issues."
 metadata:
-  version: 1.13.0
+  version: 1.13.1
 ---
 
 # error-pattern SKILL
@@ -70,30 +70,14 @@ related:
 ```
 
 | kind | 判別準則 | index 一致性 hook 的判定 |
-|------|---------|------------------------|
+|---|---|---|
 | `sibling` | 兩則描述同一問題的不同面向或變體，讀者讀其中一則時也該讀另一則 | 對方未回指即報單向 WARNING，不看建立日期 |
 | `citation` | 只是引用對方作為依據、背景或案例；對方不需要知道本則存在 | 單向合法，不報 |
 | `unknown` | 舊格式純 ID、沒寫 `kind`、或 `kind` 的值不在上兩者中 | 沿用舊規則：兩則 `created` 相差 7 天內才報單向 |
 
 判斷不了時問：「對方的讀者如果沒看到本則，會不會漏掉同一問題的另一半？」會就是 `sibling`，不會就是 `citation`。新增或修改 `related` 條目時一律寫 `kind`；舊條目不強制改寫，`unknown` 的行為與改版前相同。標成 `sibling` 時，同一次修改要在對方的 `related` 補上回指。
 
-已完成一次全量覆核修正：381 檔中 15 檔（皆有值可比對者）分歧，14 檔判定內文較準確並已同步更新 frontmatter；1 檔（ARCH-001）判定 frontmatter 較準確而保留原值，內文對應修正已記錄為 spawn-request 待後續票處理。
-
-**不變式的適用範圍：應然目標，非存量現況**（2026-08 全量掃描）：上述不變式定義「新建立與事後修訂時必須遵守」的目標狀態，不代表語料庫現況已達標。語料自前次覆核（381 檔）後持續成長，現全量掃描 420 檔，僅 63 檔（15.0%）兩側皆有值且一致；其餘 357 檔（85%）依三類分別處置：
-
-- **only_frontmatter**（161 檔，僅 frontmatter 有值、內文缺「基本資訊」區塊）：補值方向為 frontmatter -> 內文（機械鏡射，見下）
-- **only_body**（109 檔，僅內文有值、完全無 YAML frontmatter）：補值方向為內文 -> frontmatter，與不變式既定方向一致
-- **neither**（87 檔，兩側皆無值）：標記 unrated，不機械推斷，待後續實際閱讀該筆紀錄時再由人工評估填入
-
-上述三類為存量處置對象；增量問題不在此列，另有獨立現況：以同一分類工具實測，不變式建立後新增的 40 檔語料中，24 檔兩側一致、16 檔仍僅 frontmatter 有值，現況違規率 40%；回溯各檔建立當下的版本，違規 28 檔（70%）。兩種讀法皆非全數違規，此問題屬 `/error-pattern add` 流程的工具層修正範圍。
-
-Why：條文若只以應然語氣陳述、不註記現況，讀者依行文會推論規則已對全部語料生效；但 85% 檔案不滿足時，下一位讀者遇到不合規檔案會誤判為二者之一——規則本身不合理（因多數違反），或語料已合規（因規則如此宣稱），兩者皆與事實不符。Consequence：不加註，`query` 與 README 兩消費端會持續對同一批檔案顯示不同完整度，且補值工作缺乏可依循的分類判準，執行者需對每一檔案重新論證「該不該補、怎麼補」。Action：遇到不合規檔案時，先依上表判定所屬類別，依對應補值方向處理，不需重新論證。
-
-**機械鏡射僅限兩類可替代第一手評估，且鏡射值不取得已驗證地位**：僅 only_frontmatter 與 only_body 兩類適用機械鏡射（把已存在一側的值，複製到缺值的另一側）；該側原本就是撰寫當時僅有的判斷紀錄，鏡射只是把既有判斷同步到另一格式，不算新增資訊。Why：條文原文「內文是第一手判斷來源」若被讀成「內文以外的來源一律不可信」，only_frontmatter 161 檔僅存的一手紀錄（frontmatter 值）鏡射進內文時會被誤判違規，補值工作即無合法依據執行。Action：補值時依此口徑鏡射，不需另外評估是否符合「第一手」要求。
-
-**neither 類不適用機械鏡射**：兩側皆無值時無值可鏡射，必須標記為 unrated，禁止推斷填值。
-
-**鏡射值不取得已驗證地位，覆核優先於已鏡射狀態**：鏡射後的值，仍屬「待驗證的一手資訊」，而非「已驗證的正確值」。Why：前述覆核先例中 15 檔分歧有 14 檔判定內文較準確，顯示 frontmatter 值不必然可靠。Consequence：不釐清此口徑，鏡射操作與條文字面衝突，執行者需自行判斷是否違規，結果各自解讀不一致或延宕不動；若未註明此風險，鏡射值可能被誤當已驗證正確值。Action：日後任何人工覆核發現該檔分歧時，以覆核後的人工判斷為準，不得以「已鏡射過」為由拒絕修正。
+**存量現況**：上述不變式是新建與修訂時的目標，語料庫多數檔案尚未達標。遇到兩側不一致或缺值的既有檔案，先讀 `references/severity-inventory.md` 判定所屬類別（only_frontmatter／only_body／neither）與補值方向，不需重新論證。
 
 ### `/error-pattern add`
 
@@ -106,7 +90,7 @@ Why：條文若只以應然語氣陳述、不註記現況，讀者依行文會�
 1. **選擇錯誤類別**（對應 `.claude/error-patterns/` 子目錄；步驟 7 配號傳的是前綴，不是目錄名）
 
    | 目錄 | 前綴 | 用途 |
-   |------|------|------|
+   |---|---|---|
    | architecture | `ARCH` | 架構設計相關 |
    | code-quality | `CQ` | 程式碼品質相關 |
    | documentation | `DOC` | 文件相關 |
@@ -180,27 +164,10 @@ Why：條文若只以應然語氣陳述、不註記現況，讀者依行文會�
      內文「基本資訊」的 `- **風險等級**: 未評估`，兩面一致，`severity_audit` 判為
      `unassessed`，不算單邊缺值。填入內容時兩面要一起改成實際等級；只改一面會被
      判為 `both_differ`。「未評估」不是等級，README sync 照舊視為缺值並阻擋寫入。
-   - **多線並行（多個 session 各在自己的 worktree 工作）**：
-     - **寫入位置**：在自己的 worktree 執行上方命令，佔位檔、內容與步驟 8 的 README
-       sync 都留在 worktree，經 `worktree merge` 合入。不在主 checkout 建檔或提交：
-       主 checkout 的非票面提交會讓正在閘門驗證中的合併 CAS 失敗、套件全部重跑
-       （`multi-session-orchestration` 的 `references/shared-resources.md`〈4. 主 checkout 的本地 main〉）。
-     - **配號後立刻登記**：拿到編號後，下一個動作就是把 pattern ID 寫進自己的票
-       （`ticket track append-log <票號> --section "Solution" "配號 <ID>"`）。allocator 的鎖與
-       pattern 檔掃描只看自己的 checkout；其他 worktree 的佔位檔看不到，只能靠主 checkout
-       票檔裡的文字引用得知。票檔會自動提交到 main，屬閘門重試的豁免路徑，不會讓
-       他線的合併重跑套件。
-     - **票要等 pattern 合入後才 complete**：allocator 只把非終態票的引用算作預留
-       （終態為 completed／closed／abandoned／cancelled；沒有 status 的票保守計入）。
-       票先結束、pattern 檔還沒合入 main 的空窗內，這個編號會被別人再配一次。
-     - **預留號不可超前**：票面引用的號碼大於「目錄最大號 + 50」時，allocator 視為
-       異常大號，不計入並在 stderr 警告。登記的必須是 allocator 實際配給的號碼，
-       不要手寫預估號。
-     - **殘留風險**：兩條線在「配號」到「登記」之間同時配號，仍可能撞號。撞號會由
-       SessionStart 的 `error-patterns-index-consistency-check-hook.py`（同一 ID 對應多個檔案）報出；
-       看到時，後合入的一方改用新編號。
-     - **README 索引**：新列在 worktree 內 sync 即可。README 設有 `merge=union`，
-       兩線同期各新增列不會衝突（見 `.claude/error-patterns/README.md`〈新增錯誤模式流程〉）。
+   - **多線並行（多個 session 各在自己的 worktree 工作）**：在自己的 worktree 配號、填內容、
+     sync，不在主 checkout 建檔或提交；配號後立刻把 ID 寫進自己的票，票等 pattern 合入後才
+     complete。寫入位置、登記、預留號、撞號與 README 索引的完整規則見
+     `references/add-details.md`〈多線並行〉。
    - **接續動作**：拿到 `stub_path` 後，立即以 **Edit**（非 Write 新檔）把步驟
      2-6 蒐集的症狀/根因/解決方案/預防措施/關聯 Ticket 內容填入該檔案，取代佔位
      內容。佔位檔名（無 slug）即最終檔名，填妥後不改名：佔位檔尚未被 git 追蹤，
@@ -224,36 +191,15 @@ Why：條文若只以應然語氣陳述、不註記現況，讀者依行文會�
      **必須先完成**，再執行本步驟。
    - **既有列的刷新路徑**：佔位符已寫進索引時，補齊檔案內文後執行
      `uv run .claude/skills/error-pattern/lib/readme_index.py sync --write --refresh`。
-     `--refresh` 只改兩類格，其餘逐字保留：
-     - 等於佔位符的格，以檔案內文的值補上（已有實值的格不動）
-     - 來源版本格正規化為 `v` 前綴（`0.2.1` → `v0.2.1`）
-     一個 ID 對應多個檔案、且該列沒有 slug 可區分時，不刷新該列。先 `--dry-run --refresh`
-     看 diff 再寫入。
+     先 `--dry-run --refresh` 看 diff 再寫入；改哪些格見 `references/add-details.md`〈既有列的刷新路徑〉。
    - 寫入新錯誤記錄檔案並確認「基本資訊」表已填妥後，執行 CLI 做保守 upsert
      （只新增本次新建 pattern 的索引列與清掉死連結列，既有列一律不動）：
      `uv run .claude/skills/error-pattern/lib/readme_index.py sync --write`
      ——`--write` 模式預設會先執行缺漏欄位檢查，偵測到即阻擋寫入（回傳
      非 0）並印出缺漏檔案清單；確有正當理由需以佔位符建立時，加
      `--allow-placeholder` 逃生閥略過此檢查。`--dry-run`（預設）僅印警告不阻擋。
-   - 需在程式中呼叫時，等效的 Python API 如下。**此片段只能放進 `.py` 檔執行，
-     不能以 heredoc 或 `python -c` 執行**：`bash-write-boundary-guard` 會解析
-     命令文字中的 python 程式碼，`open(readme_path, "w")` 的目標落在 `.claude/`
-     下，會被擋下。
-     ```python
-     import sys; sys.path.insert(0, ".claude/skills/error-pattern/lib")
-     from readme_index import find_incomplete_new_rows, format_incomplete_warning, sync
-
-     incomplete = find_incomplete_new_rows(".claude")
-     if incomplete:
-         sys.stderr.write(format_incomplete_warning(incomplete) + "\n")
-         raise SystemExit("先補齊「基本資訊」風險等級／來源版本再執行 sync")
-
-     _original, _updated, diff = sync(".claude")
-     if diff:
-         readme_path = ".claude/error-patterns/README.md"
-         with open(readme_path, "w", encoding="utf-8") as f:
-             f.write(_updated)
-     ```
+   - 需在程式中呼叫時，等效的 Python API 見 `references/add-details.md`〈步驟 8 的 Python API〉；
+     該片段只能放進 `.py` 檔執行，不能以 heredoc 或 `python -c` 執行。
    - **禁止**手動編輯 README.md 的「現有模式」表格資料列（結構化內容由工具生成，
      見 structured-content-generation 原則）；新增列的風險等級一律取自檔案內文
      「基本資訊」區塊，**不取自 frontmatter `severity`**（曾診斷出兩者分歧，
@@ -271,15 +217,7 @@ Why：條文若只以應然語氣陳述、不註記現況，讀者依行文會�
    - 區塊 4 的替換測試保留 `<...>` 佔位，由執行者填一句理由。README 無該列或 carrier 未填時工具 exit 1 並在 stderr 報缺項，補齊後重跑。
    - 經 framework-issue skill 把草稿開成 issue；開出後以 Edit 在該 pattern 的 frontmatter 寫入 `upstream_issue: <issue 號>`。存量 pattern 不回填。
 
-**輸出**：
-- 步驟 7 已建立分類檔案（檔名 `<CATEGORY>-<PROJ>-NNN.md`，即最終檔名），步驟 7 接續動作
-  以 Edit 填入實際內容
-- README.md 索引由步驟 8 的 `readme_index.sync` 自動同步，不需人工步驟。**與步驟
-  8 的相容性**：`readme_index.scan_category_rows` 依檔名前綴掃描分類目錄下所有
-  `.md` 檔，**不檢查 `status` frontmatter**——若佔位檔仍處於 reserved（內容未填）
-  狀態時執行步驟 8，`(reserved - 內容待補)` 的佔位標題會被同步進 README 產生
-  空殼列。正確順序：先完成步驟 7 接續動作（Edit 填入實際內容）再執行步驟 8，
-  確保 sync 讀到的是完整內容而非佔位符
+**輸出**：步驟 7 的分類檔案（`<CATEGORY>-<PROJ>-NNN.md`，即最終檔名）與步驟 8 同步的 README 索引列。步驟 8 不檢查 `status`，佔位檔未填就 sync 會產生空殼列，見 `references/add-details.md`〈輸出與步驟 8 的相容性〉。
 
 ### `/error-pattern list`
 
@@ -307,7 +245,7 @@ process-compliance (12)
 ### Category 前綴（依目錄）
 
 | 類別目錄 | 前綴 | 凍結 base 範例 |
-|---------|------|---------------|
+|---|---|---|
 | architecture | ARCH | ARCH-001 |
 | code-quality | CQ | CQ-001 |
 | documentation | DOC | DOC-001 |
@@ -361,23 +299,14 @@ category 的 error-pattern 一律使用來源前綴格式**：
 
 ## 上游狀態比對（sync-pull 結束摘要）
 
-`lib/upstream_status.py`（純函式 `classify`、`format_summary_lines`）比對本地 `.claude/error-patterns/` 與 sync-pull 已 clone 的上游樹，只讀這兩棵樹，不讀網路。比對鍵是檔名中的 pattern ID。`sync-claude-pull.py` 於刪除 clone 目錄前呼叫一次，結果在結束摘要印到 stderr，不影響結束碼。
-
-| 狀態 | 判準 | 摘要 |
-|------|------|------|
-| 已收錄 | 上游有同 ID 且內容相同 | 不列 |
-| 同號不同內容 | 上游有同 ID 但內容不同 | 另列一類，逐則列 ID |
-| 已回報 | 本地獨有，frontmatter 有 `upstream_issue` | 只列總數與 issue 號 |
-| 待回報 | 本地獨有且無 `upstream_issue` | 逐則列出，附 `intake_draft.py` 指令 |
-
-框架主控方不執行 sync-pull 取得框架，不經過本比對。
+consumer 的 sync-pull 結束摘要會列出本地與上游 error-patterns 的比對（`lib/upstream_status.py`，分已收錄／同號不同內容／已回報／待回報四類）。各類判準與後續動作見 `references/upstream-status.md`。框架主控方不執行 sync-pull 取得框架，不經過本比對。
 
 ---
 
 ## 檔案位置
 
 | 檔案 | 用途 |
-|------|------|
+|---|---|
 | `.claude/error-patterns/README.md` | 知識庫索引 |
 | `.claude/error-patterns/{category}/*.md` | 各分類錯誤模式檔案 |
 

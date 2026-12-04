@@ -1918,8 +1918,8 @@ class BookDetailFacade implements IBookDetailFacade {
 
 **漸進式重構流程**:
 ```text
-步驟 1: 建立 feature branch
-  └─ git checkout -b refactor/fix-shotgun-surgery
+步驟 1: 建立 feature branch 與 worktree（主 checkout 不換 HEAD）
+  └─ git worktree add -b refactor/fix-shotgun-surgery ../project-refactor main
 
 步驟 2: 確保本票相關測試檔全綠
   └─ flutter test <本票相關測試檔>（重構前基準；全套件由合併閘門確認）

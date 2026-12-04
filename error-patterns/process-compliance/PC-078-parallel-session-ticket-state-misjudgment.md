@@ -133,7 +133,7 @@ PM 在 `git status` 或 `ticket track query` 看到非本 session 主動操作�
 
 - `.claude/error-patterns/process-compliance/PC-076-cross-session-uncommitted-legacy.md` — 姊妹模式（靜態遺留）
 - `.claude/error-patterns/architecture/ARCH-015-subagent-claude-dir-hardcoded-protection.md` — worktree 隔離（只防 subagent，不防並行 terminal）
-- `.claude/rules/core/pm-role.md` — PM 職責邊界
+- `.claude/pm-rules/pm-role.md` — PM 職責邊界
 - `.claude/skills/ticket/ticket_system/commands/` — ticket CLI 來源
 
 ---

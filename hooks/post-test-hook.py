@@ -290,6 +290,7 @@ def check_test_timeout(input_data: dict, tool_input: dict, logger):
             with open(monitor_file, "w") as f:
                 json.dump(monitor_data, f, indent=2, ensure_ascii=False)
         history_file = get_hook_log_dir("") / "test-duration-history.jsonl"
+        history_file.parent.mkdir(parents=True, exist_ok=True)
         with open(history_file, "a") as f:
             f.write(json.dumps(monitor_data, ensure_ascii=False) + "\n")
     except OSError as e:

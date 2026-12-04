@@ -4,6 +4,8 @@
 >
 > **維護原則**：只維護已觀察到零字串重疊的高頻根因家族。不追求完美覆蓋——低頻 / 單篇的 PC 不需要同義詞擴展。新增家族時附來源 PC 編號。
 >
+> **同目錄**：`add-details.md`（`add` 步驟 7、8 的細節）、`severity-inventory.md`（severity 存量現況與補值口徑）、`upstream-status.md`（sync-pull 結束摘要的上游狀態比對）。
+>
 > **來源**：tarrragon/claude issue #14 選項 A。
 
 ## 同義詞家族

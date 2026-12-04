@@ -2,7 +2,7 @@
 name: test-effectiveness
 description: "Verifies whether tests actually verify anything. Use when reviewing test coverage or quality, or when tests pass while production breaks. Triggers: 覆蓋率, 測試品質, 測試沒抓到, 過度 mock, 假綠燈, 變異測試, mutation testing. Not for unstable results."
 metadata:
-  version: 2.1.0
+  version: 2.1.1
 ---
 
 # Test Effectiveness
@@ -157,7 +157,7 @@ metadata:
 
 不以紅燈或綠燈分流——環境依附族的紅燈與綠燈是同一枚硬幣的兩面，用該軸切不開。同一測試若兩種問題並存（如測試順序污染：單獨跑紅、全套跑綠且綠燈與程式碼無關），兩檔判準皆適用，不做互斥路由。
 
-其他相鄰職責：TDD 階段推進見 `tdd` skill；非同步資源清理見 `dart-test-async-guardian` skill；具體替身框架 API 屬語言與框架文件。
+其他相鄰職責：TDD 階段推進見 `tdd` skill；非同步資源清理見 `test-assertion-design` skill；具體替身框架 API 屬語言與框架文件。
 
 ## 相關 error-pattern
 

@@ -487,7 +487,9 @@ _HOOK_ACCEPTANCE_TEMPLATES = (
      "--edit <編號> 改寫本條，勾選不算填寫；"
      "證據寫在 Test Results 或 Solution，貼 hook-logs/ 日誌行引文，"
      "且須證明修改點有執行，擇一：只有修改後分支才會產生的日誌行或輸出；"
-     "或同一輸入跑修改前與修改後版本、兩者輸出不同並列出差異。"
+     "或同一輸入跑修改前與修改後版本、兩者輸出不同並列出差異"
+     "（fixture 建置要件與先跑修改前版本的步驟見 "
+     ".claude/references/hook-system-operations.md〈執行期驗證的 fixture 建置要件〉）。"
      "入口、提取票號、讀票等每次都寫的行，以及修改點之前提前回傳的判定行，不算證據>"),
     ("liveness 驗證方式",
      "[ ] 載入與執行的確認方式：<待填：以 ticket track set-acceptance <id> "

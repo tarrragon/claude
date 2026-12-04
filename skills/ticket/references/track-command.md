@@ -45,6 +45,7 @@
 | `set-title` | 設定清單顯示用短標籤（與 `what` 刻意分離） | 〈UPDATE 操作補充：commit 副作用與欄位語意〉 |
 | `set-priority` | 設定 `priority` 欄位（`P0`-`P3`） | 〈CLI 可修改欄位 vs 手動編輯欄位〉 |
 | `set-scope-blocker` | 事後設定或清除 `scope_blocker` 欄位（`--reason <text>`/`--clear` 互斥；供凍結前已存在的必要票回溯標記） | 〈UPDATE 操作〉 |
+| `set-lineage` | 事後設定或清除 `source_ticket`／`discovered_during`／`dispatch_reason`（`--source-ticket`／`--discovered-during`／`--dispatch-reason` 與各自 `--clear-*`；前兩欄值須指向存在的票） | 〈UPDATE 操作〉 |
 | `add-acceptance` | 追加驗收條件 | --help |
 | `remove-acceptance` | 移除驗收條件（按編號） | --help |
 | `add-spawned` | 追加 `spawned_tickets` 項目 | 〈UPDATE 操作〉 |

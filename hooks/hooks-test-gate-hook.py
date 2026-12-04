@@ -563,8 +563,18 @@ def _run_all_tests(
             )
             continue
         timeout = min(PER_FILE_TIMEOUT, remaining)
-        results[hook_filename] = _run_pytest([test_path], hooks_dir, logger, timeout)
+        results[hook_filename] = _reclassify_truncated_timeout(
+            _run_pytest([test_path], hooks_dir, logger, timeout), timeout
+        )
     return results
+
+
+def _reclassify_truncated_timeout(result: "tuple[str, str]", limit: float):
+    """被剩餘預算截短（limit < PER_FILE_TIMEOUT）的逾時改判 unverified，非卡住紅燈。"""
+    status, tail = result
+    if status == _STATUS_TIMEOUT and limit < PER_FILE_TIMEOUT:
+        return _STATUS_UNVERIFIED, f"總預算 {TOTAL_BUDGET}s 耗盡於執行途中（{tail}）"
+    return result
 
 
 def _wallclock_test_paths(touched, hooks_dir: Path) -> Dict[str, Path]:
@@ -590,8 +600,9 @@ def _run_wallclock_tests(
             results[name] = (_STATUS_UNVERIFIED, f"總預算 {TOTAL_BUDGET}s 耗盡，未執行")
             continue
         timeout = min(PER_FILE_TIMEOUT, remaining)
-        results[name] = _run_pytest(
-            [path], hooks_dir, logger, timeout, extra_args=_WALLCLOCK_ARGS
+        results[name] = _reclassify_truncated_timeout(
+            _run_pytest([path], hooks_dir, logger, timeout, extra_args=_WALLCLOCK_ARGS),
+            timeout,
         )
     return results
 

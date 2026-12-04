@@ -113,6 +113,6 @@ PM 管理的是**整個專案的流動**，不是**一個 Ticket 的完成**。
 
 ## 相關文件
 
-- .claude/rules/core/pm-role.md - PM 角色行為準則
+- .claude/pm-rules/pm-role.md - PM 角色行為準則
 - .claude/pm-rules/decision-tree.md - 主線程決策樹
 - .claude/error-patterns/process-compliance/PC-042-rule-file-too-large-for-agent.md - 代理人回合耗盡

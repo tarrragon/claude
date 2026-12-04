@@ -59,7 +59,10 @@ def _is_doc_path(path: str) -> bool:
     """判定單一路徑是否屬純文件路徑前綴或 .md 檔。"""
     if not isinstance(path, str):
         return False
-    p = path.strip().lstrip("./")
+    p = path.strip()
+    # 僅去字面 ./ 前綴（字元集剝除會把 .claude/ 的開頭點剝掉）
+    while p.startswith("./"):
+        p = p[2:]
     if not p:
         return False
     if p.endswith(".md"):

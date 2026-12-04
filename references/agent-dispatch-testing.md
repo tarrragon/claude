@@ -52,11 +52,11 @@
 ```
 全套件由合併閘門在合併前執行，本任務不跑全套件。
 只跑本票相關測試檔，命令取自〈測試入口〉並附相關測試檔路徑
-（flutter 為 python3 .claude/scripts/run-with-timeout.py 600 -- fvm flutter test <測試檔> --reporter compact）。
+（命令形如 python3 .claude/scripts/run-with-timeout.py 600 -- <測試命令> <測試檔>；專案有 .fvmrc 時，flutter 與 dart 命令經 fvm 呼叫，見 `.claude/agents/parsley-flutter-developer.md`〈FVM 專案的命令呼叫〉）。
 回報須明寫「局部執行」，列出所跑命令原文與測試檔清單，不得宣稱全套件通過。
 ```
 
-驗收方（acceptance-auditor）在合併前只驗相關測試檔與 `dart analyze`，complete 時（合併後）讀 `.claude/logs/worktree-merge.log` 的 `[合併閘門] 結束｜target main｜分支 <分支>｜commit <sha>｜結果 寫入` 行，不自跑全套件；合併前找不到閘門結果時等合併後再驗。
+驗收方（acceptance-auditor）在合併前只驗相關測試檔與專案的靜態分析命令（依 acceptance-auditor 定義〈測試與分析命令的來源〉取得），complete 時（合併後）讀 `.claude/logs/worktree-merge.log` 的 `[合併閘門] 結束｜target main｜分支 <分支>｜commit <sha>｜結果 寫入` 行，不自跑全套件；合併前找不到閘門結果時等合併後再驗。
 
 **相關測試檔怎麼找**：以被改動物的字面 grep 所有測試目錄，命中的檔全數列入，命中幾個套件就各以該套件的〈測試入口〉跑一次。
 
@@ -133,7 +133,6 @@ pgrep 有命中時，逐一以 ps -o command= -p <pid> 確認命中的是測試�
 
 **pgrep -f 的比對陷阱（Why/Consequence）**：macOS 的 pgrep 預設只排除自身與祖先程序，不排除其他 shell；任何命令列含相同字串的 shell 都會被比對到。兩個各自寫成 `until ! pgrep -f "<樣式>"; do sleep 5; done` 的等待迴圈，命令列都含該樣式，會互相比對到對方而永遠不退出，即使實際的測試早已結束，實例中空等超過 15 小時，代理人已回報「等待背景工作」後長時間無下文。**Action**：命中後以 ps 確認程序身分再判定為殘留；等待程序結束一律綁定已知 PID，PID 不明時先取得 PID（啟動時以 `$!` 記錄），不以樣式比對代替。
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ## tests/ 修改派發 SOP
 
 > **已被取代**：本 SOP 在共用主工作樹以 `git checkout -b` 建 feat branch，違反 `.claude/pm-rules/parallel-dispatch.md`〈禁止在共用主工作樹切換或建立分支（強制）〉。涉及 tests/ 的實作派發改用 `isolation: "worktree"`，派發位置查該檔〈派發位置判準（強制）〉；本節保留為歷史記錄，不再作為派發選項。
@@ -164,7 +163,7 @@ PM 在 main branch 執行：
 git checkout -b feat/<ticket-id>-<short-desc>
 ```
 
-範例：`feat/0.19.0-W1-081-worklogs-root-dynamic` <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+範例：`feat/<ticket-id>-worklogs-root-dynamic`
 
 命名建議：feat 前綴 + 完整 ticket ID + 簡短描述（kebab-case，3-5 字）。
 
@@ -181,11 +180,10 @@ git checkout -b feat/<ticket-id>-<short-desc>
 
 ### 為何不採方案 A（強制 worktree）
 
-worktree CLI 目前有 bug（W1-118 偵測：誤報「基礎分支 main 不存在」），在 W1-118 修復前不可依賴。即便 W1-118 修復，git checkout -b 對於小型 ticket（< 1 day）仍是 lower-overhead 的選擇（無需切目錄、無需後續 worktree merge 步驟）。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+撰寫當時 worktree CLI 有 bug（誤報「基礎分支 main 不存在」），修復前不可依賴。即便修復，git checkout -b 對於小型 ticket（< 1 day）仍是 lower-overhead 的選擇（無需切目錄、無需後續 worktree merge 步驟）。
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ### 實證
 
-PM 試圖直接 Edit tests/unit/scripts/build-version-check.test.js 被 branch-verify-hook 擋下，fallback 到 `git checkout -b feat/0.19.0-W1-081-worklogs-root-dynamic`，完成 Phase 2/3b/4 後 fast-forward merge 回 main，全流程無 friction（5 個 commit fast-forward 整合）。 <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+PM 試圖直接 Edit tests/unit/scripts/build-version-check.test.js 被 branch-verify-hook 擋下，fallback 到 `git checkout -b feat/<ticket-id>-worklogs-root-dynamic`，完成 Phase 2/3b/4 後 fast-forward merge 回 main，全流程無 friction（5 個 commit fast-forward 整合）。
 
 ---

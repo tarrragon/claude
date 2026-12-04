@@ -154,14 +154,10 @@ class TestCreatedDocsPassValidate:
         self._create(tmp_path, type="spec", id="SPEC-001", title="規格", domain="auth")
         assert _validate(tmp_path, "SPEC-001") == 0
 
-    # 建出來即紅（既有的 flow 主線 next 檢查對範本佔位步驟判紅，非本票接線造成），已回報 PM，不放寬判定。
-    @pytest.mark.xfail(strict=True, reason="範本佔位 flow 步驟 next 指向自己，主線 next 檢查 exit 1")
     def test_usecase(self, tmp_path):
         self._create(tmp_path, type="usecase", id="UC-01", title="用例", domain=None)
         assert _validate(tmp_path, "UC-01") == 0
 
-    # 範本開頭的 HTML 註解使 frontmatter 不在檔首，parse 不到 -> 找不到文件 exit 2；已回報 PM，不放寬判定。
-    @pytest.mark.xfail(strict=True, reason="範本原樣複製：開頭註解使 frontmatter 解析失敗，exit 2")
     def test_domain_bundle_from_template(self, tmp_path):
         """DomainBundle 無 create 子命令，依範本指示複製後填入 id／domain。"""
         from doc_system.commands.create import _get_templates_dir

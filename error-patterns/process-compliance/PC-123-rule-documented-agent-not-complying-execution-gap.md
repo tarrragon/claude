@@ -15,7 +15,7 @@ related:
 
 ## 問題描述
 
-`.claude/rules/core/agent-definition-standard.md` 已定義「章節結構規則」：實作類 agent 完成 ticket 時禁止寫自定義 H2，實作內容必須寫在 Schema 章節（如 `## Solution`）下用 H3 子章節組織。但 dispatch 後 agent 仍會出現違規模式；**進一步發現 PM 用 ticket CLI append-log 寫長段內容時也會犯同樣錯誤**（案例 2，2026-05-05），規則 scope 應從「agent 行為層」擴為「ticket body content writer 行為層」。常見違規模式：
+`.claude/pm-rules/agent-definition-standard.md` 已定義「章節結構規則」：實作類 agent 完成 ticket 時禁止寫自定義 H2，實作內容必須寫在 Schema 章節（如 `## Solution`）下用 H3 子章節組織。但 dispatch 後 agent 仍會出現違規模式；**進一步發現 PM 用 ticket CLI append-log 寫長段內容時也會犯同樣錯誤**（案例 2，2026-05-05），規則 scope 應從「agent 行為層」擴為「ticket body content writer 行為層」。常見違規模式：
 
 - 將實作內容包裝在自定義 H2（例：`## 變更摘要`、`## 修復摘要`、`## 驗證指令與結果`）
 - Schema 章節（`## Solution`）保持空白或只剩原始 placeholder comment

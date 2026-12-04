@@ -81,7 +81,7 @@
 | 查看關鍵路徑節點              | `ticket track runqueue --wave N --format=critical-path` | slack=0 節點（CPM）                       |
 | /clear 後接手（輔助／除錯入口，非首選） | `ticket track runqueue --context=resume --top 3`        | 與 handoff/pending 交集 top 3，含 exit_status tag；PM 實際接手流程以 `SKILL.md`〈無子命令時的預設行為（dashboard-first）〉為主，本命令與 `onboard` 同列為輔助/除錯查詢，兩支 SessionStart hook 會在用戶輸入前先印出此類提示作為歷史入口 |
 
-**Exit Status tag（W17-031.1）**：`--context=resume` 模式下，list 視圖讀取 handoff JSON 的 `exit_status.status` 欄位，四類狀態以 `[<status>]` 取代 `blockedBy=[]` runnable 標記，避免 scheduler 誤把待補料 ticket 當可直接接手： <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+**Exit Status tag**：`--context=resume` 模式下，list 視圖讀取 handoff JSON 的 `exit_status.status` 欄位，四類狀態以 `[<status>]` 取代 `blockedBy=[]` runnable 標記，避免 scheduler 誤把待補料 ticket 當可直接接手：
 
 | Tag                 | 含義                              |
 | ------------------- | --------------------------------- |
@@ -129,7 +129,7 @@
 Wave 完成判定規則（Checkpoint 2 情境 C 前置條件）：
 
 1. 當前 Wave 無 `pending` / `in_progress` ticket
-2. **本 Wave 已 completed ANA 的 `spawned_tickets` 皆非 `pending`**（W17-037 落地） <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+2. **本 Wave 已 completed ANA 的 `spawned_tickets` 皆非 `pending`**
 
 兩條件均滿足才算 Wave 完成。詳見 `.claude/pm-rules/completion-checkpoint-rules.md` 第八層 Checkpoint 2 情境 C。
 
@@ -181,7 +181,7 @@ ticket track runqueue --wave 3 --groups
   0.2.1-W3-200 <-> 0.2.1-W3-201: lib/domain/qux.dart, test/domain/qux_test.dart  <!-- skill-residue-exempt: 命令輸出範例的示意路徑，非本專案實際檔案 -->
 ```
 
-（此範例對前例追加一張 live in_progress 票 `0.2.1-W3-201`，其宣告與 `0.2.1-W3-200` 交集；同樣以 `file_conflict.compute_parallel_groups` / `render_groups` 直接呼叫取得逐字輸出。`0.2.1-W3-201` 的衝突邊排除了 `0.2.1-W3-200`，使其落在「本輪未選入」；`0.2.1-W3-201` 本身不出現於「可並行群組」或「本輪未選入」，改列於「施工中佔用節點」。）  <!-- rule8-exempt: illustration:命令輸出範例的示意 ID 說明文字 --> <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+（此範例對前例追加一張 live in_progress 票 `0.2.1-W3-201`，其宣告與 `0.2.1-W3-200` 交集；同樣以 `file_conflict.compute_parallel_groups` / `render_groups` 直接呼叫取得逐字輸出。`0.2.1-W3-201` 的衝突邊排除了 `0.2.1-W3-200`，使其落在「本輪未選入」；`0.2.1-W3-201` 本身不出現於「可並行群組」或「本輪未選入」，改列於「施工中佔用節點」。）  <!-- rule8-exempt: illustration:命令輸出範例的示意 ID 說明文字 -->
 
 **Why**：連通分量整塊視為必須序列化是過度保守判定——傳遞關聯不代表互斥，只有直接衝突的節點對才不能同時進行。**Consequence**：「本輪未選入」不是佇列、系統不代為排入下一輪，未選入不代表彼此須序列，只是與本批已選票有直接衝突。**Action**：本批票認領後可重跑 `ticket track runqueue --groups`——認領後的票轉為 in_progress，下一輪衝突圖會將其納為 seed，其衝突邊不隨狀態轉換消失，不會被誤選為可並行（適用條件見下方安全性條件）。
 
@@ -202,11 +202,11 @@ Live in_progress 票（非 stale，`staleness.is_live_occupied` 判準）以 see
 
 | 層                             | 狀態                                         | 檔案                                                             |
 | ------------------------------ | -------------------------------------------- | ---------------------------------------------------------------- |
-| 規則面（本章節）               | 已落地                                       | `.claude/skills/ticket/references/track-command.md`（W17-040）   | <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
-| Wave 完成判定                  | 已落地                                       | `.claude/pm-rules/completion-checkpoint-rules.md` L76（W17-037） | <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+| 規則面（本章節）               | 已落地                                       | `.claude/skills/ticket/references/track-command.md`   |
+| Wave 完成判定                  | 已落地                                       | `.claude/pm-rules/completion-checkpoint-rules.md` | 
 | CLI 排序邏輯（第二層加權實作） | 未實作（若未來發現序列差異造成問題再建 IMP） | `.claude/skills/ticket/ticket_system/commands/track_runqueue.py` |
 
-第二層加權項 `spawned_from_completed_ana`（`source_ticket` 存在且該 source ANA status=completed → 排在同 tier 其他 ticket 前面）來源 W17-036 軸 C 分析。**Why**: ANA 結論已產出的衍生 IMP 推進急迫性高於一般 pending —— source ANA 已結案代表分析完成、結論等待落地；若與其他同 priority pending 同等對待會造成結論擱置（PC-075 下游傳播防護；詳見 `.claude/error-patterns/process-compliance/PC-075-spawned-children-status-check-asymmetric.md`）。實作沿革（W17-011.1 基礎 runqueue、W17-009 ANA 三視角審查收斂結論、W17-036 軸 C 補強）見 `CHANGELOG.md`。 <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+第二層加權項 `spawned_from_completed_ana`（`source_ticket` 存在且該 source ANA status=completed → 排在同 tier 其他 ticket 前面）來源為一次 runqueue 排序分析的軸 C。**Why**: ANA 結論已產出的衍生 IMP 推進急迫性高於一般 pending —— source ANA 已結案代表分析完成、結論等待落地；若與其他同 priority pending 同等對待會造成結論擱置（PC-075 下游傳播防護；詳見 `.claude/error-patterns/process-compliance/PC-075-spawned-children-status-check-asymmetric.md`）。實作沿革（基礎 runqueue、三視角審查收斂結論、軸 C 補強）見 `CHANGELOG.md`。
 
 ## track deps / depth 子命令
 
@@ -325,9 +325,8 @@ ticket track parallel-check <id>   # 分析目標票的 children pending 集合
 
 ## track list 子命令
 
-> 來源：W10-115 / W10-113 M3 <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
 
-通用 ticket 篩選命令。W10-115 起預設加入 `--top 10` 與 priority 排序，避免 dump 67+ 筆全量造成 PM 認知負擔。 <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+通用 ticket 篩選命令。預設加入 `--top 10` 與 priority 排序，避免 dump 67+ 筆全量造成 PM 認知負擔。
 
 ### 用法
 
@@ -352,7 +351,7 @@ ticket track list [--pending|--in-progress|--completed|--blocked] \
 
 ### 排序規則
 
-W10-115 引入的預設排序： <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+預設排序：
 
 | 順序 | 排序依據 | 規則 | 括號說明的性質 |
 |------|---------|------|--------------|
@@ -396,7 +395,7 @@ ticket track list --completed --format yaml --version 0.18.0
 
 ### 設計約束
 
-- 預設 `--top 10` 與 priority 排序為**行為變更**（W10-115）；既有腳本若依賴全量輸出需顯式加 `--all` <!-- rule8-exempt: relocation:自 .claude/skills/ticket/references/track-command.md 逐字搬移 -->
+- 預設 `--top 10` 與 priority 排序為**行為變更**；既有腳本若依賴全量輸出需顯式加 `--all`
 - `--top` 與 `--all` 共存時 `--all` 優先並 emit warning（破壞性低；不報錯避免 CI 中斷）
 - `--format` 三選值對齊 `stale-list`（`table/ids/yaml`），保持 list-class 命令一致性
 - 跨版本聚合（`--version=all` 或省略 + 多版本場景）依各版本內排序後合併

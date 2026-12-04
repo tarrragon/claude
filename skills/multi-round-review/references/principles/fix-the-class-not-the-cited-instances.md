@@ -1,6 +1,6 @@
 # finding 清單列的是抽樣位置，照著逐處修會留下同一類在沒被點名的地方
 
-> **角色**：本卡是 `multi-round-review` 的支撐型原則（principle）、被「整合 finding 跟 fix 工作流」與 reviewer prompt 的產出契約引用。
+> **角色**：本卡是 `multi-round-review` 的支撐型原則（principle）、被「整合 finding 跟 fix 工作流」、`declaring-findings-resolved.md` 與 reviewer prompt 的產出契約引用。
 >
 > **何時讀**：拿到 reviewer 的 finding 清單準備動手修時。
 

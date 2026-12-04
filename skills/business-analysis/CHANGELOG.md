@@ -1,6 +1,10 @@
 # business-analysis 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.5.1（2026-12-04）— Step 1 指向 data-analysis-reporting 的那一句，原本寫該 skill 的完整框架路徑，改為以名稱指名。本 skill 宣告 portable，完整路徑會被推送前的可攜性閘門擋下；只用 skill-sync 取用的專案沒有那個路徑。路由的內容沒有改。
+
+**Version**: 1.5.0 — 與 data-analysis-reporting 互相路由：Step 1 加一句，需從原始資料重算數字時改用 data-analysis-reporting；description 縮到 250 字元內並加負面觸發指向對方（只在新 skill 單方加負面觸發，擋不住舊 skill 持續吸走同一批措辭）。
 
 **Version**: 1.4.1 — 版本紀錄搬到同目錄的 `CHANGELOG.md`。skill 是 runtime 整份載入的檔案，而沒有任何規則要求任何人讀版本紀錄，留在 SKILL.md 等於每次叫用都付一次無效讀取。SKILL.md 末尾留一行指過去，版號的兩個住址改成「CHANGELOG.md 最上面那一條 + frontmatter 的 metadata.version」。skill 的指令內容一個字都沒改。
 

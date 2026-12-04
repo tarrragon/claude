@@ -154,7 +154,7 @@ migrate 不改 todolist、不改 worklog 主檔、不移除舊目錄；這三件
 | `chain.parent`   | 重新計算父 ID           |
 | `chain.depth`    | 重新計算深度            |
 | `chain.sequence` | 重新計算序號            |
-| `parent_id`      | 根據新的 chain 資訊更新 |
+| `parent_id`      | 根據新的 chain 資訊更新；跨版本遷移成根票形式時保留原父票，與 `chain.parent` 不相等（見 `field-semantics.md`〈跨版本遷移後與 chain.parent 不同源〉） |
 | `blockedBy`      | 更新所有 Ticket ID 引用 |
 | `children`       | 更新子任務 ID 引用      |
 | `source_ticket`  | 更新來源引用            |
@@ -222,3 +222,8 @@ handoff pending（`.claude/handoff/pending/*.json`，版控忽略，不入提交
 | `--no-backup`   | 停用備份                           |
 | `--reserve-id ID` | dry-run 預覽時視為已被佔用的目標 ID（可重複；供 finish 跨程序避免預覽同一目標） |
 | `--force-overwrite` | 明示授權覆寫目標 ID 既有 Ticket |
+| `--allow-scope-blocker` | 明示放行帶 `scope_blocker` 的票搬移；預設拒絕 |
+
+### scope_blocker 拒絕
+
+來源票 frontmatter 的 `scope_blocker` 有值（凍結範圍內的必要票）時，單張與批次模式預設拒絕搬移：印票號與 scope_blocker 理由，exit 1。`--dry-run` 同樣列出被擋的票。批次中被擋的票計為失敗，其餘票照常搬移。有子孫的票只檢查根票。確認要搬出凍結範圍時加 `--allow-scope-blocker`。

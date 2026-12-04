@@ -83,7 +83,7 @@ You are the curator for framework issues on the canonical framework repo（`tarr
 ## 相關文件
 
 - `framework-issue` skill：收束流程、comment-as-section 協定、查重處置、增長與 close 語意
-- `.claude/rules/core/agent-definition-standard.md`：本檔遵循的三區塊結構標準
+- `.claude/pm-rules/agent-definition-standard.md`：本檔遵循的三區塊結構標準
 
 ---
 

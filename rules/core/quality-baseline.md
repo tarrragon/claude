@@ -67,7 +67,7 @@
 
 | 情境 | 必要動作 |
 |------|---------|
-| Solution 含 spawn 規劃表格 | complete 前建對應 ticket：ANA 結論要求的落地屬本版範圍用 `ticket create --parent <本票 ID>`（children，PC-091）；依〈兩期〉排入後續版本者在目標版本以 `--version <目標版本> --source-ticket <本票 ID>` 建根票。complete 時點、目標版本先登記、放棄時回寫本票見 `ticket-lifecycle.md`〈ANA Ticket 落地下游血緣選擇〉；分析中發現、結論未要求的獨立工作同樣用 `--source-ticket` |
+| Solution 含 spawn 規劃表格 | complete 前建對應 ticket：ANA 結論要求的落地屬本版範圍用 `ticket create --parent <本票 ID>`（children，PC-091；含規劃期票面寫明本版實作的決策點 ANA，判準見 `version-progression.md`〈兩期〉〈規劃票與 ANA 落地的版本歸屬〉）；依〈兩期〉排入後續版本者在目標版本以 `--version <目標版本> --source-ticket <本票 ID>` 建根票。complete 時點、目標版本先登記、放棄時回寫本票見 `ticket-lifecycle.md`〈ANA Ticket 落地下游血緣選擇〉；分析中發現、結論未要求的獨立工作同樣用 `--source-ticket` |
 | 成票與否 / 範疇 / 優先級需 PM 裁決 | 先 `ticket track add-spawn-request`，complete 前再 `resolve-spawn-request <本票 ID> SR-N --status processed --spawned-ticket <id>` 或 `--status dismissed --reason <理由>`；停在 pending 不算落地 |
 | 規劃項目經評估不需建 ticket | Solution **逐項**標註「無需建 ticket：[具體理由]」，一則宣告扣抵一項 |
 | 代理人工具清單不含 Bash（無法呼叫 ticket CLI） | 派發階段即不指派 ANA 型 ticket；已誤派者停手上報 NeedsContext 由 PM 改派，不以 `--force` 收尾 |
@@ -113,19 +113,5 @@
 - `.claude/skills/framework-issue/SKILL.md` - 規則 5 框架問題升級流程（介入判斷、兩條路徑、issue 關閉協議、回報前查重 SOP）
 
 ---
-**Last Updated**: 2026-11-20 | **Version**: 4.3.0 — 規則 1 合併時點由「合併 main 前全套件全綠」改為「受影響的測試子集全綠，選擇失敗、套件暫停中或定期全套件停用時改跑全套件」，全套件移到 main 上定期執行（紅燈二分定位並暫停受影響套件的合併，直到修正或 revert 後重跑全綠）。理由：全套件閘門服務率低於多線到達率，佇列無法收斂；子集的漏抓由定期全套件兜底。來源：用戶裁定（2026-11-18 方案 3；2026-11-20 觸發條件、紅燈處置、計數基準）。
-**Last Updated**: 2026-11-13 | **Version**: 4.2.0 — 規則 4 補「進程級失敗不吞成 exit 0」一段：import 期、直譯器啟動的失敗由 runtime 記錄、框架讀取端轉告模型，hook 不得攔截成 exit 0；各層負責者路由 hook-system-operations〈輸出規範〉（該節同版改寫，兩處對 hook 異常輸出管道的要求改為一致）。依據：2026-11 runtime 實測。
-**Last Updated**: 2026-11-12 | **Version**: 4.1.1 — 規則 5 強制層註記對齊 checker 現行判定：適用 ANA 與 DOC；規劃數不計落地確認區段；落地數另計回指本票的票；部分落地亦阻擋 complete。
-**Last Updated**: 2026-11-11 | **Version**: 4.1.0 — 規則 5 ANA spawn 情境表第一列加版本維度：本版範圍的落地用 `--parent`，依〈兩期〉排入後續版本的落地在目標版本以 `--source-ticket` 建根票；complete 時點、先登記與放棄回寫路由 ticket-lifecycle〈ANA Ticket 落地下游血緣選擇〉。來源：用戶裁定（2026-11-09）。
-**Last Updated**: 2026-11-09 | **Version**: 4.0.0 — 版本兩期與驗收三項固定檢查：規則 2 補「Phase 4 的發現不退件」；規則 3 由「不可延後處理」改為規劃期當期修、執行期立即建票排後續維護版本（讓本版跑不起來者除外）；規則 5 補「建票不等於本版處理」，優先級對應限規劃期；底線總結表同步。主文路由 version-progression〈兩期〉與 verification-framework〈驗收三項固定檢查〉。來源：用戶裁定（2026-11-09）。
-**Last Updated**: 2026-10-15 | **Version**: 3.10.0 — 規則 1 禁令句拆為兩時點：本機提交前該票相關測試檔全綠、合併 main 前全套件全綠（合併閘門執行並讀結束碼），路由 worktree SKILL〈合併前全套件〉；不展開論證，細節在 verification-framework〈合併前全綠與實機驗證票〉。
-**Last Updated**: 2026-10-15 | **Version**: 3.9.0 — 規則 4 補「提醒類輸出須宣告受眾」一段：受眾含模型時走 additionalContext 或 exit 2，exit 0 加 stderr 對模型不可見（實測 2026-10）；可見性對照表放 hook-architect-technical-reference，案例見 IMP-GPD-004。
-**Last Updated**: 2026-09-30 | **Version**: 3.8.0 — 規則 5 ANA spawn 情境表第一列對齊 PC-091：ANA 結論要求的落地改 `--parent`（children），`--source-ticket` 限分析中發現、結論未要求的獨立工作；後果與 `--force` 條件路由 ticket-lifecycle。
-**Version**: 3.7.0 — 規則 5 補一行射程註記（不展開三明示，僅路由）：「建立 Ticket」以發現的收件方裝有本框架 ticket 系統為前提，協作或接手他人專案時合法載體改為通過閘門的盤點工作項表，三種終態對應與強制層零改動接法見 `.claude/references/decision-trigger-binding-details.md` 規則 2.6。
-**Version**: 3.6.0 — 規則 5 補一行接縫註記（不展開三明示，僅路由）：優先級對應表「高→當前版本（IMP Ticket）」應讀作「高＝本版處理」，票型由證據狀態決定而非優先級，判準主文見 `.claude/skills/framework-issue/references/escalation-flow.md`〈修法時點分離：發現票何時能寫定修法〉（發現時點與修法定案時點分離，來源用戶裁示）。
-**Version**: 3.5.0 — 規則 5「ANA Solution 內 spawn 規劃」情境表對齊強制層：原第 3 列「由無 create 權限代理人執行 → complete 後 PM 補建」與同節引言句（complete 前）時點相反，且該類別經全量盤點無實例（無任何 agent 定義禁止建票），刪除後改列「工具清單不含 Bash」此一實際受限條件。新增 spawn request 通道列（先登記、complete 前 resolve 為終態，pending 不算落地）；豁免列改為逐項宣告。強制層註記補「保證方為執行者」與新的落地數計算式，PM 事後驗收降為冗餘檢查。
-**Version**: 3.4.0 — 新增「第一原則：誤差預算」章節於核心價值之前：生成式產出逼近正確、品質機制為已定價成本、禁道歉自責敘事、檢討唯二目標（降低復核成本／提高逼近精度）。規則 1、2、4、6 定位為其直接實例化（3、5 屬時序／完整性，經 Layer 2 審查收窄）。用戶裁示定為框架基本原則，隨 .claude/ sync 擴散至所有 consumer 專案。
-**Version**: 3.3.0 — 規則 5 補一行框架問題分流路由，指向 `framework-issue/SKILL.md`「框架問題升級流程」章節（僅路由不展開，自動載入預算原則）。
-**Version**: 3.2.0 — 規則 6 落地通道由「memory feedback 雙通道」改為捕獲時分流（框架相關進 error-patterns／規則／方法論／references；專案相關進 docs／CLAUDE.md；兩者皆非不記錄）；教訓落地載體由「ANA + memory」改為「ANA + error-pattern」。memory 不再列為合法目的地，判準權威來源見 `pm-quality-baseline.md` 規則 7。
-**Version**: 3.1.0 — 品質檢查清單鏡像項「寫 feedback memory 四問升級檢查」更新為「捕獲時分流判準」（pm-quality-baseline 規則 7 語意前移的鏡像同步，該規則明文要求）。
-**Version**: 3.0.0 — token 收斂：規則 1 兩個邊界段保留主張句 + PC 路由（事件鏈敘事移至 PC-165/168）；規則 4 IMP-013 except 要求濃縮保留；規則 5 ANA spawn 章濃縮為情境動作表 + 路由 ticket-body-schema/acceptance-gate-hook。規則編號與名稱不變（hooks 引用錨點）。歷史 2.0–2.5.x 版見 git log。
+
+**Last Updated**: 2026-11-20 | **Version**: 4.3.0（版本歷史：`.claude/references/auto-load-version-history.md`）

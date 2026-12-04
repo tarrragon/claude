@@ -73,6 +73,6 @@ severity: medium
 
 ## 關聯
 
-- `.claude/rules/core/opinionated-default-design.md` — 主張 1「預設行為 > 文件規範」的復發實證
+- `.claude/pm-rules/opinionated-default-design.md` — 主張 1「預設行為 > 文件規範」的復發實證
 - 首次根因分析（防護落地但執行點錯誤）
 - Bash 寫入路徑旁路缺口評估分析票 — 第二次觀測：工具選擇型可繞過（rule8-guard 的 Edit/Write/MultiEdit matcher 未覆蓋 Bash 寫入）

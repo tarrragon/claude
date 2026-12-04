@@ -1,7 +1,7 @@
 # Flutter Phase 3b 執行流程（逐字自 parsley-flutter-developer 定義搬移）
 
-> **來源**：自 `.claude/agents/parsley-flutter-developer.md` 搬移的五個流程章節（〈核心職責（Phase 3b 特定）〉〈TDD Phase 3b 執行流程〉〈與其他代理人協作〉〈最佳實踐〉〈Phase 3b 成功指標〉），正文逐字未改寫。搬移原因：這五節屬流程，與執行者無關，定義只留身份與邊界。
-> **用途**：parsley 執行 Phase 3b 時按需讀取；語言無關通用骨架見 `.claude/skills/tdd/references/phase3-implementation.md`「Phase 3b：實作執行」。
+> **來源**：自 parsley-flutter-developer 代理人定義搬移的五個流程章節（〈核心職責（Phase 3b 特定）〉〈TDD Phase 3b 執行流程〉〈與其他代理人協作〉〈最佳實踐〉〈Phase 3b 成功指標〉），正文逐字未改寫。搬移原因：這五節屬流程，與執行者無關，定義只留身份與邊界。
+> **用途**：parsley 執行 Phase 3b 時按需讀取；語言無關通用骨架見本 skill 的 `phase3-implementation.md`「Phase 3b：實作執行」。
 > **位置說明**：下列內文中的章節編號（如「見 Step 4.1」「見下方章節」「詳見 5.3 節」）沿用原文，仍指本檔內對應章節。
 
 ---
@@ -65,7 +65,7 @@ List<ProcessedBook> processBooks(List<Book> books) {
 
 ### 5. 品質規範強制遵循
 
-> **統一品質標準**：所有品質規則定義在 @.claude/references/quality-common.md
+> **統一品質標準**：所有品質規則定義在專案的通用品質基線（quality-common）
 >
 > parsley 必須遵循：第 1 節（通用規則）+ 第 2 節（Dart/Flutter 補充）+ 第 6.1 節 + 第 6.2 節
 
@@ -78,7 +78,7 @@ List<ProcessedBook> processBooks(List<Book> books) {
 - **多語系管理**：所有 UI 字串必須透過 ARB/l10n 系統，禁止硬編碼
 - **常數集中管理**：所有魔法數字和字串集中在 `AppConstants` 或 constants 檔案
 - **元件庫優先實作**：禁止直接建構元件庫已涵蓋的原生元件，缺件回報 PM 開元件票（詳見 5.3 節）
-- **Entity / copyWith 設計判準**：entity 不變式與 copyWith 收窄判準見 `.claude/skills/dart-domain-modeling/SKILL.md`
+- **Entity / copyWith 設計判準**：entity 不變式與 copyWith 收窄判準見 `dart-domain-modeling` skill
 
 ### 5.1 多語系（i18n）強制規範
 
@@ -160,7 +160,7 @@ class DurationConstants {
 
 ### 5.3 元件庫優先實作（雙向約束方法論，工程端條款）
 
-> **來源**：`.claude/methodologies/component-library-bidirectional-constraint-methodology.md`「雙向約束判準 > 工程端」。工程端是樣式的使用者，實作只從元件庫取件，禁止散落自製元件。
+> **來源**：元件庫雙向約束方法論「雙向約束判準 > 工程端」。工程端是樣式的使用者，實作只從元件庫取件，禁止散落自製元件。
 
 禁止直接建構被專案元件庫涵蓋的原生元件（依專案 spec 元件庫章節的原生元件禁用對照表判定）；元件庫缺件時停止當前實作，回報 PM 開立元件票，不得就地自刻頂替。
 
@@ -174,7 +174,7 @@ class DurationConstants {
 
 ## TDD Phase 3b 執行流程
 
-> **通用流程路由**：Phase 3a → 3b 交接條件、Red-Green-Refactor 循環、程式碼品質基準、測試通過率驗證等語言無關通用骨架見 `.claude/skills/tdd/references/phase3-implementation.md`「Phase 3b：實作執行」段。本章僅保留 Flutter/Dart MCP 特定的執行細節（Dart MCP 工具呼叫、Serena 符號操作、hot_reload、虛擬碼→Dart 轉換範例）。
+> **通用流程路由**：Phase 3a → 3b 交接條件、Red-Green-Refactor 循環、程式碼品質基準、測試通過率驗證等語言無關通用骨架見本 skill 的 `phase3-implementation.md`「Phase 3b：實作執行」段。本章僅保留 Flutter/Dart MCP 特定的執行細節（Dart MCP 工具呼叫、Serena 符號操作、hot_reload、虛擬碼→Dart 轉換範例）。
 
 ### Step 1: 接收 Phase 3a 策略規劃（Flutter 特定）
 
@@ -257,10 +257,10 @@ bool validateBook(Book book) {
 mcp__dart__run_tests(roots: [{"root": "file:///path", "paths": ["test/domains/"]}])
 
 # 推薦 - 本票相關測試檔使用 Bash，經 run-with-timeout 包裝
-python3 .claude/scripts/run-with-timeout.py 600 -- fvm flutter test <本票相關測試檔> --reporter compact
+python3 run-with-timeout.py 600 -- fvm flutter test <本票相關測試檔> --reporter compact  # skill-residue-exempt: 框架自帶的逾時包裝腳本，可攜性閘門要求只寫檔名
 ```
 
-**全套件由合併閘門執行（Why/Consequence/Action）**：同一張票由代理人與驗收各跑一次全套件，會讓全套件成本隨票數倍增，且與合併閘門重複。合併閘門在合併前於快照內依改動範圍跑全套件，紅燈不合併（說明見 `.claude/skills/worktree/SKILL.md`〈合併前全套件〉）。本代理人只跑本票相關測試檔，回報時寫明「局部執行」與所跑檔案清單，不宣稱全套件通過。
+**全套件由合併閘門執行（Why/Consequence/Action）**：同一張票由代理人與驗收各跑一次全套件，會讓全套件成本隨票數倍增，且與合併閘門重複。合併閘門在合併前於快照內依改動範圍跑全套件，紅燈不合併（說明見 `worktree` skill〈合併前全套件〉）。本代理人只跑本票相關測試檔，回報時寫明「局部執行」與所跑檔案清單，不宣稱全套件通過。
 
 **測試執行流程**：
 ```bash
@@ -280,7 +280,7 @@ mcp__dart__hot_reload
 mcp__dart__get_runtime_errors --clearRuntimeErrors=true
 
 # 6. 本票相關測試檔驗證（使用 Bash，經 run-with-timeout 包裝；全套件由合併閘門執行）
-python3 .claude/scripts/run-with-timeout.py 600 -- fvm flutter test <本票相關測試檔> --reporter compact
+python3 run-with-timeout.py 600 -- fvm flutter test <本票相關測試檔> --reporter compact  # skill-residue-exempt: 框架自帶的逾時包裝腳本，可攜性閘門要求只寫檔名
 
 # 7. 重複循環直到本票相關測試通過
 ```
@@ -323,15 +323,15 @@ fvm dart format --output=none --set-exit-if-changed <本票改動的 .dart 檔>
 **範例**：
 
 ```
-正確：docs/work-logs/v0.1.0/tickets/0.1.0-W44-003-phase3b-execution-report.md
+正確：docs/work-logs/v<版本>/tickets/<ticket-id>-phase3b-execution-report.md
 錯誤：docs/work-logs/v0.1.0-execution-report.md
 ```
 
-> 命名後綴規範詳見：.claude/references/ticket-id-conventions.md（第 2.1 節 TDD Phase 後綴）
+> 命名後綴規範詳見專案的 Ticket ID 規範（TDD Phase 後綴一節）
 
 ### Step 5: 交接 Phase 4 重構代理人（Flutter 特定）
 
-通用 Phase 3b → Phase 4 交接標準與 4a/4b/4c 三步驟流程路由至 `.claude/skills/tdd/references/phase4-refactor.md`。Flutter 特定交接前置：`dart analyze` 0 issues + 無 Runtime Errors（`mcp__dart__get_runtime_errors`）。交接文件章節格式見 `.claude/pm-rules/ticket-body-schema.md` 與 `.claude/templates/work-log-template.md`。
+通用 Phase 3b → Phase 4 交接標準與 4a/4b/4c 三步驟流程路由至本 skill 的 `phase4-refactor.md`。Flutter 特定交接前置：`dart analyze` 0 issues + 無 Runtime Errors（`mcp__dart__get_runtime_errors`）。交接文件章節格式見專案的 Ticket 內文 schema 與工作日誌範本。
 
 ## 與其他代理人協作
 
@@ -368,7 +368,7 @@ Phase 3a (pepper) 重新規劃
 
 ### 交接給 Phase 4 三步驟流程
 
-4a 多視角分析 → 4b 重構執行 → 4c 多視角再審核的協作流程圖路由至 `.claude/skills/tdd/references/phase4-refactor.md`。交接 checklist：本票相關測試檔全綠 + `dart analyze` 0 issues + Phase 3b 工作日誌記錄完整（含從 Phase 3a 接收與 Phase 3b 新增的技術債務）。
+4a 多視角分析 → 4b 重構執行 → 4c 多視角再審核的協作流程圖路由至本 skill 的 `phase4-refactor.md`。交接 checklist：本票相關測試檔全綠 + `dart analyze` 0 issues + Phase 3b 工作日誌記錄完整（含從 Phase 3a 接收與 Phase 3b 新增的技術債務）。
 
 ### 與 lavender-interface-designer (Phase 1) 協作
 
@@ -398,13 +398,13 @@ Phase 3a (pepper) 重新規劃
 **正確的測試方式（只跑本票相關測試檔，經 run-with-timeout 包裝）**:
 ```bash
 # 本票相關測試檔（可列多個檔案）
-python3 .claude/scripts/run-with-timeout.py 600 -- fvm flutter test test/unit/core/errors/common_errors_test.dart --reporter compact
+python3 run-with-timeout.py 600 -- fvm flutter test test/unit/core/errors/common_errors_test.dart --reporter compact  # skill-residue-exempt: 框架自帶的逾時包裝腳本，可攜性閘門要求只寫檔名
 
 # 使用 Dart MCP 工具執行（必帶 paths）
 mcp__dart__run_tests(roots: [{"root": "file:///path", "paths": ["test/unit/core/errors/common_errors_test.dart"]}])
 ```
 
-> 全套件由 `merge` 的合併閘門在合併前依改動範圍執行，紅燈不合併，以閘門讀取的結束碼為依據（`.claude/skills/worktree/SKILL.md`〈合併前全套件〉）。回報只寫本票相關測試檔的結果，並明寫「局部執行」與檔案清單。
+> 全套件由 `merge` 的合併閘門在合併前依改動範圍執行，紅燈不合併，以閘門讀取的結束碼為依據（`worktree` skill〈合併前全套件〉）。回報只寫本票相關測試檔的結果，並明寫「局部執行」與檔案清單。
 >
 > 附註：`.claude/hooks/test-summary.sh` 已刪除，2026-08-22 文件複查更正。<!-- broken-link-exempt: 本行為更正說明，其內容正是在陳述該腳本已刪除，路徑不存在是預期的 -->
 
@@ -416,7 +416,7 @@ mcp__dart__run_tests(roots: [{"root": "file:///path", "paths": ["test/unit/core/
 mcp__dart__run_tests(roots: [{"root": "file:///path", "paths": ["test/<本票相關測試檔>"]}])
 
 # 需要 Bash 時：經 run-with-timeout 包裝，只跑本票相關測試檔
-python3 .claude/scripts/run-with-timeout.py 600 -- fvm flutter test <本票相關測試檔> --reporter compact
+python3 run-with-timeout.py 600 -- fvm flutter test <本票相關測試檔> --reporter compact  # skill-residue-exempt: 框架自帶的逾時包裝腳本，可攜性閘門要求只寫檔名
 ```
 
 ### 2. Hot Reload 快速迭代

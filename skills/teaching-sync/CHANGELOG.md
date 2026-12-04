@@ -1,6 +1,8 @@
 # teaching-sync 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 2.0.2 — 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
 
 **Version**: 2.0.1 — 第 8 步的 git 命令與 walkthrough 範例改用 `<blog repo 絕對路徑>` 佔位符，並註明執行前先展開成字面路徑。原因：PreToolUse 守衛無法判定 `git -C "$BLOG_REPO"`、`cd "$BLOG_REPO"` 這類變數路徑作用在哪個 repo，commit 等寫入類命令會被擋下。walkthrough 原本的裸 `cd` 加 `checkout -b`，改為另建 worktree。
 

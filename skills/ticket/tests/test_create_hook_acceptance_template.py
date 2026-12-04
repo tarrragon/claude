@@ -38,6 +38,15 @@ def test_trigger_template_requires_evidence_that_modified_branch_ran():
     assert "修改點之前提前回傳的判定行，不算證據" in trigger
 
 
+def test_trigger_template_routes_to_fixture_requirements():
+    """修改前後對照的 fixture 建置要件須路由到 hook-system-operations 的對應節"""
+    trigger = TEMPLATES[0]
+    assert (
+        ".claude/references/hook-system-operations.md〈執行期驗證的 fixture 建置要件〉"
+        in trigger
+    )
+
+
 def test_create_touching_hook_appends_four_templates():
     result, touched = apply_hook_acceptance_template(HOOK_FILES, list(BASE))
     assert touched is True

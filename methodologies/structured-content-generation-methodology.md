@@ -124,8 +124,8 @@ ticket track append-log <id> --section "Exit Status" "$(填好的模板)"
 
 ## 相關文件
 
-- `.claude/rules/core/opinionated-default-design.md` — 主張 1 和主張 3
-- `.claude/rules/core/structured-content-generation.md` — 本方法論的規則層速查
+- `.claude/pm-rules/opinionated-default-design.md` — 主張 1 和主張 3
+- `.claude/pm-rules/structured-content-generation.md` — 本方法論的規則層速查
 - `.claude/hooks/acceptance_checkers/multi_view_checker.py` — 第 3 層保險範例
 - 觸發案例（multi_view_status heading 格式錯誤）
 

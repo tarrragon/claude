@@ -164,26 +164,26 @@ Refactor **不需要** RED — 因為 behavior 沒變。如果 refactor 後變 R
 如果已經修完才寫測試（test-after）、可以 retrospectively 補 RED-GREEN 驗證：
 
 ```bash
-# 1. Stash 現有變動 / 切到修前 commit
-git stash
-git checkout <pre-fix-commit>
+# 1. 在另一個目錄開修前 commit 的 worktree（主 checkout 不換 HEAD、現有變動不必 stash）
+git worktree add --detach ../verify-red <pre-fix-commit>
 
-# 2. Cherry-pick 測試 commit（或手動複製 test files）
-git cherry-pick <test-commit>
-# 或:cp ../tests/foo.spec.ts tests/  # 複製測試檔過來
+# 2. 把測試帶進修前版本（cherry-pick 測試 commit，或手動複製 test files）
+git -C ../verify-red cherry-pick --no-commit <test-commit>
+# 或:cp tests/foo.spec.ts ../verify-red/tests/  # 複製測試檔過來
 
 # 3. Build + 跑測試
-make build && npm test
+(cd ../verify-red && make build && npm test)
 # 預期：RED ✓（測試抓到 bug）
 
-# 4. 切回 main / 修後版本
-git checkout main
-git stash pop
+# 4. 移除驗證用 worktree
+git worktree remove --force ../verify-red
 
-# 5. 跑測試
+# 5. 在主 checkout（修後版本）跑測試
 npm test
 # 預期：GREEN ✓
 ```
+
+主 checkout 內不執行 `git checkout <commit>` 或 `git stash`：在共用的主 checkout 改變 HEAD 會被保護分支守衛阻擋，且會影響同一 checkout 內的其他 session。
 
 兩次跑 + 兩個訊號（RED + GREEN）都對、測試才被驗證。**Retrospective 補驗證 ≠ 不能補** — 比完全跳過 RED 好、比 test-first 弱。
 

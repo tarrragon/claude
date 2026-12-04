@@ -1,6 +1,10 @@
 # multi-session-orchestration 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.28.1（2026-12-04）— SKILL.md §3〈閘門紅燈〉列補一句：本分支造成且符合 skip-gate〈豁免情況〉「設定或靜態盤點檢查紅燈」列者，線直接修並在票面記錄紅燈訊息，其餘派 incident-responder
+
+**Version**: 1.28.0（2026-12-04）— 線要遵守的規則改由 `.claude/pm-rules/parallel-dispatch.md`〈分線時線的義務（強制）〉承載（線讀得到的固定載體），新增第 12 條「回合結束時佇列有可做的票就續做，否則寫標記並傳訊」。SKILL.md 各對應段落改為引用該節條號，不重抄線側條文；檢查清單「線停下等用戶」項改為核對派工訊息引用該節。`references/line-continuity.md` §2 新增〈等候〉：等主控或他線結果的標記 `**等候**：<對象>｜<事項>` 與解除行 `**等候解除**：<結果>`，與等用戶標記分開判定；〈漏報邊界〉的規則出處改指向該節
 
 **Version**: 1.27.2（2026-11-20）— `references/shared-resources.md`〈4. 主 checkout 的本地 main〉補一條：新增 error-pattern 時，配號、填內容、sync 都在 worktree 完成，配號後立刻把 ID 寫進自己的票。理由是在主 checkout 提交 pattern 檔，會讓驗證中的合併 CAS 失敗、套件重跑。完整流程指向 `error-pattern` skill 步驟 7〈多線並行〉
 

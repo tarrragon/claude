@@ -453,6 +453,93 @@ def test_check_missing_authority_is_reported_even_without_derived(tmp_path: Path
     assert not check.ok
 
 
+# ============================================================================
+# 外部格式（無 metadata.version、有頂層 version）：頂層為權威，衍生住址不檢查
+# （3.7.0-W1-157.1；發佈庫的 impeccable 即此格式，全新安裝與 pull 後原本判紅）
+# ============================================================================
+
+_EXTERNAL_SKILL_MD = "---\nname: demo\nversion: 3.5.0\n---\n# demo\n"
+
+
+def test_check_external_format_without_changelog_is_ok(tmp_path: Path) -> None:
+    _write(tmp_path / "demo" / "SKILL.md", _EXTERNAL_SKILL_MD)
+    check = check_skill_versions(tmp_path)
+    assert check.ok, format_version_check_failure(check)
+
+
+def test_check_external_format_ignores_derived_locations(tmp_path: Path) -> None:
+    _write(tmp_path / "demo" / "SKILL.md", _EXTERNAL_SKILL_MD)
+    _write(tmp_path / "demo" / "CHANGELOG.md", "# demo\n\n**Version**: 1.0.0 — x\n")
+    assert check_skill_versions(tmp_path).ok
+
+
+def test_check_no_authority_and_no_toplevel_with_changelog_is_red(tmp_path: Path) -> None:
+    """正向對照：有 CHANGELOG、無 metadata.version、也無頂層 version → 紅。"""
+    _write(tmp_path / "demo" / "SKILL.md", "---\nname: demo\n---\n# demo\n")
+    _write(tmp_path / "demo" / "CHANGELOG.md", "# demo\n\n**Version**: 1.0.0 — x\n")
+    check = check_skill_versions(tmp_path)
+    assert check.missing_authority == ["demo"]
+    assert not check.ok
+
+
+def test_check_metadata_version_without_changelog_is_still_red(tmp_path: Path) -> None:
+    """正向對照：本專案格式（有 metadata.version）缺 CHANGELOG 仍判紅。"""
+    _write(tmp_path / "demo" / "SKILL.md", _skill_md("1.0.0"))
+    assert not check_skill_versions(tmp_path).ok
+
+
+def test_metadata_version_wins_over_toplevel_in_check(tmp_path: Path) -> None:
+    """兩者並存時屬本專案格式：metadata.version 為權威，衍生住址照常檢查。"""
+    _write(
+        tmp_path / "demo" / "SKILL.md",
+        "---\nname: demo\nversion: 9.9.9\nmetadata:\n  version: 1.0.0\n---\n# demo\n",
+    )
+    _write(tmp_path / "demo" / "CHANGELOG.md", "# demo\n\n**Version**: 1.0.0 — x\n")
+    assert check_skill_versions(tmp_path).ok
+
+
+def test_extract_external_format_prefers_toplevel_over_changelog(tmp_path: Path) -> None:
+    """兩個函式共用同一權威：外部格式時 extract 取頂層，不取 CHANGELOG。"""
+    _write(tmp_path / "demo" / "SKILL.md", _EXTERNAL_SKILL_MD)
+    _write(tmp_path / "demo" / "CHANGELOG.md", "# demo\n\n**Version**: 1.0.0 — x\n")
+    assert extract_skill_versions(tmp_path) == {"demo": "3.5.0"}
+
+
+import pytest as _pytest
+
+
+@_pytest.mark.parametrize(
+    "front",
+    [
+        "name: demo\nversion: 2.0.0\nmetadata: {version: 1.0.0}\n",
+        "name: demo\nversion: 2.0.0\nmetadata:  # 註解\n  version: 1.0.0\n",
+        "name: demo\nversion: 2.0.0\nmetadata:\n  owner: x\n\n  version: 1.0.0\n",
+        "name: demo\r\nversion: 2.0.0\r\nmetadata:\r\n  version: 1.0.0\r\n",
+    ],
+    ids=["inline", "comment", "blank-line", "crlf"],
+)
+def test_unreadable_metadata_with_toplevel_version_is_red(tmp_path: Path, front: str) -> None:
+    """正向對照（E2）：有 metadata 鍵時不得被當成外部格式而整個跳過檢查。
+
+    無 CHANGELOG，故不論 metadata.version 讀不讀得出都應紅燈（讀不出→缺權威，
+    讀得出→缺 CHANGELOG）；被誤判為外部格式時才會變綠。CRLF 經 read_text 的
+    換行轉換後讀得出 version，走後者。
+    """
+    newline = "\r\n" if "\r\n" in front else "\n"
+    path = tmp_path / "demo" / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(f"---{newline}{front}---{newline}# demo{newline}".encode("utf-8"))
+    assert not check_skill_versions(tmp_path).ok
+
+
+def test_read_skill_version_authority_is_shared() -> None:
+    from lib import skill_version_diff as mod
+
+    assert mod.read_skill_version_authority(_EXTERNAL_SKILL_MD) == ("3.5.0", True)
+    assert mod.read_skill_version_authority(_skill_md("1.0.0")) == ("1.0.0", False)
+    assert mod.read_skill_version_authority("---\nname: demo\n---\n# x\n") == (None, False)
+
+
 def test_failure_message_states_remedy(tmp_path: Path) -> None:
     skill = _consistent_skill(tmp_path, "1.1.0")
     _write(skill / "pyproject.toml", '[project]\nname = "demo"\nversion = "1.0.0"\n')

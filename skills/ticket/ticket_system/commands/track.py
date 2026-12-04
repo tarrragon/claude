@@ -128,6 +128,7 @@ from .track_artifacts import (
 from .track_set_acceptance import execute_set_acceptance
 # 導入 set-closed-by 子命令（closed 票 frontmatter 欄位修正路徑）
 from .track_set_closed_by import execute_set_closed_by
+from .track_set_lineage import execute_set_lineage
 from .track_set_coordination import execute_set_coordination
 # 導入 restore 子命令（closed 票唯一合法出邊：closed -> pending 還原路徑）
 from .track_restore import execute_restore
@@ -551,6 +552,7 @@ def _create_command_handlers() -> dict:
         "check-acceptance": execute_check_acceptance,
         "set-acceptance": execute_set_acceptance,
         "set-closed-by": execute_set_closed_by,
+        "set-lineage": execute_set_lineage,
         "set-coordination": execute_set_coordination,
         "restore": execute_restore,
         "set-exit-status": execute_set_exit_status,
@@ -819,6 +821,26 @@ def _register_lifecycle_commands(
         help="新的 closed_by 值，值域與 close --resolved-by 相同，依該票 close_reason 限定",
     )
     p_set_closed_by.add_argument("--version", help=TrackMessages.ARG_VERSION)
+
+    # set-lineage 操作（source_ticket／discovered_during／dispatch_reason 設定與清除）
+    p_set_lineage = subparsers.add_parser(
+        "set-lineage",
+        help="設定或清除 source_ticket、discovered_during、dispatch_reason",
+    )
+    p_set_lineage.add_argument("ticket_id", help=TrackMessages.ARG_TICKET_ID)
+    p_set_lineage.add_argument("--source-ticket", dest="source_ticket",
+                               help="來源票 ID（須存在）")
+    p_set_lineage.add_argument("--clear-source-ticket", action="store_true",
+                               help="清除 source_ticket")
+    p_set_lineage.add_argument("--discovered-during", dest="discovered_during",
+                               help="發現當時執行的票 ID（須存在）")
+    p_set_lineage.add_argument("--clear-discovered-during", action="store_true",
+                               help="清除 discovered_during")
+    p_set_lineage.add_argument("--dispatch-reason", dest="dispatch_reason",
+                               help="派發理由（非空自由文字）")
+    p_set_lineage.add_argument("--clear-dispatch-reason", action="store_true",
+                               help="清除 dispatch_reason")
+    p_set_lineage.add_argument("--version", help=TrackMessages.ARG_VERSION)
 
     # set-coordination 操作（協調票旗標 coordination: true 寫入／清除）
     p_set_coord = subparsers.add_parser(

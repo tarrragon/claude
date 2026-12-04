@@ -36,9 +36,8 @@
 | `/dispatch-strategy-review` | 派發策略檢討 |
 | `/multi-session-orchestration` | 多 session 分線協調（主控 PM 統籌同儕工作線） |
 | `/dart-style-guardian` | Design System 規範執行 |
-| `/dart-test-async-guardian` | 測試異步資源管理 |
 | `/test-effectiveness` | 測試有效性驗證（覆蓋是否真實、變異測試） |
-| `/test-assertion-design` | 斷言設計判斷（flaky 與確定性） |
+| `/test-assertion-design` | 斷言設計判斷（flaky 與確定性）、非同步資源清理（含 Dart 語言包；原 dart-test-async-guardian 已併入） |
 | `/system-misjudgment` | 依系統查 AI 常見誤判與檢查方法（除錯、實機驗證、否定結果當證據前） |
 
 ## 文件與流程

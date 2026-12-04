@@ -27,6 +27,10 @@
           "path": ".claude/hooks/bash-edit-guard-hook.py"
         },
         {
+          "path": ".claude/hooks/commit-exec-bit-consistency-hook.py",
+          "timeout": 30
+        },
+        {
           "path": ".claude/hooks/bash-write-boundary-guard-hook.py"
         },
         {
@@ -42,7 +46,7 @@
           "path": ".claude/hooks/fvm-launcher-guard-hook.py"
         },
         {
-          "path": ".claude/skills/dart-test-async-guardian/hooks/pre-test-scan.py"
+          "path": ".claude/skills/test-assertion-design/hooks/pre-test-scan.py"
         },
         {
           "path": ".claude/skills/worktree/hooks/worktree-branch-check-hook.py"

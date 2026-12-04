@@ -1,6 +1,20 @@
 # ticket 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`、`ticket_system/__init__.py` 的 `__version__`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 2.55.4（2026-12-04）— 修正：acceptance-gate 多票 complete 命令（如 `complete 子 ; complete 父 --force`）皆放行時，任一張的 `--force` 旁路清單併入輸出（行首標票號），不再被首張結果遮蔽；有擋取擋的行為不變。測試：新增 `tests/test_acceptance_gate_hook_multi_ticket_force_bypass.py`（含單張父 --force 與無 --force 多票的正向對照）。
+
+**Version**: 2.55.3（2026-12-04）— 修正：`needs-context-listener-hook` 改依 argparse 語意解析 `append-log` 參數，補認 `--section=NeedsContext` 與 `--section` 旗標在 ticket ID 之前的寫法（原固定六 token 視窗漏認，PM 收不到通知）；既有寫法、其他 section、寫入失敗、佔位符 ID 判定不變。測試：`tests/test_needs_context_listener_hook.py` 新增 `TestSectionFlagForms`（含新寫法必須被認出的正向對照與既有寫法不變對照）。
+
+**Version**: 2.55.2（2026-12-04）— 文件：`SKILL.md` 體量由約 6088 收斂至4958 tokens（skill-body-size-check-hook 估算式，門檻 5000）。外移並逐字搬入 `references/skill-body-reference.md`：batch-create 與 show 補充、PM 先 claim 再派發時的身份死結（已修復）、整版改號提示、worktree 票務寫入提醒；`SKILL.md` 留路由，子命令路由表新增該檔一列。程式行為不變。
+
+**Version**: 2.55.1（2026-12-04）— 行為變更：`batch-complete` 補上未完成 children 檢查（比照單張 `complete` 的 Step 3.7）。父票有非 terminal children 時該張失敗、其餘照常處理；批次清單中排在父票之前且成功的子票已存檔，計入判定；批次無 `--force`，不提供旁路。測試：新增 `tests/test_batch_complete_children.py`（含子票在批次中失敗時父票被擋，與子票成功時父票通過的正向對照）。`references/track-command-update.md` 的批量操作說明已同步。
+
+**Version**: 2.55.0（2026-12-04）— 新增 `ticket track set-lineage <id>`：事後設定或清除 `source_ticket`、`discovered_during`、`dispatch_reason`（旗標 `--source-ticket`／`--discovered-during`／`--dispatch-reason` 與各自的 `--clear-*`，設定與清除互斥，至少給一個，可同次併用）。`source_ticket`、`discovered_during` 的值須指向存在的票，不存在即拒絕且不寫入；`dispatch_reason` 為非空自由文字，清除寫回空字串。動機：ticket-file-access-guard 依位置判定後 Edit 改不到 frontmatter，三欄填錯只能 close 重建。實作 `commands/track_set_lineage.py`，`track.py` 註冊。文件：`references/track-command-update.md` 欄位對照表與命令區塊同步，dispatch_reason 列不再寫「無 CLI 命令」。測試：`tests/test_track_set_lineage.py`（含指向不存在票被拒、同形輸入指向存在票通過的正向對照）。
+
+**Version**: 2.54.6（2026-12-04）— 行為變更：`migrate` 單張與批次模式遇到 `scope_blocker` 有值的票拒絕搬移，印票號與 scope_blocker 理由，rc 1；新增 `--allow-scope-blocker` 明示放行；`--dry-run` 同樣列出被擋的票。批次中被擋的票計為失敗，其餘照常搬移。有子孫的票只檢查根票。測試：新增 `tests/test_migrate_scope_blocker.py`（含帶標記的正向對照票與無標記對照票）。`references/migrate-command.md` 已同步新旗標與拒絕行為。
+
+**Version**: 2.54.5（2026-12-04）— 文件：`references/field-semantics.md` 的 `parent_id` 一節新增〈跨版本遷移後與 chain.parent 不同源〉：跨版本遷移成根票形式時 `parent_id` 保留原父票、`chain.parent` 為 `null`，血緣判定以 `parent_id` 為準；附三種遷移情境的對照表。`references/migrate-command.md` 遷移邏輯表的 `parent_id` 列同步。程式行為不變（2.54.4 已實作）。
 
 **Version**: 2.54.4（2026-11-26）— 修正：`migrate` 跨版本遷移子票時保留 `parent_id` 與父票 `children` 血緣；`track_hook_liveness` 的 `git rev-parse` 不再依賴 `--path-format=absolute`（git 2.31+），相對輸出以 `-C` 目錄為基準 resolve；dispatch skeleton 前景執行句明寫 timeout 指 Bash 工具參數。測試：`test_migrate_cross_version_lineage.py`、`test_track_hook_liveness.py` 新增，`test_create_*` 兩檔 mock 自動提交隔離 git。
 

@@ -437,6 +437,20 @@ def test_limit_warning_content(hook_module, monkeypatch, tmp_path, logger):
     assert "確屬本專案" in msg and "不再需要" in msg
 
 
+def test_duration_history_written_when_dir_missing(hook_module, monkeypatch, tmp_path, logger):
+    """歷史目錄不存在時仍須寫入 test-duration-history.jsonl（不靜默遺失）。"""
+    _arm_monitor(tmp_path, 5)
+    history_dir = tmp_path / "shared-state" / "hook-logs"
+    assert not history_dir.exists()
+    monkeypatch.setattr(hook_module, "get_project_root", lambda: tmp_path)
+    monkeypatch.setattr(hook_module, "get_code_root", lambda: tmp_path)
+    monkeypatch.setattr(hook_module, "get_hook_log_dir", lambda n: history_dir / n)
+    hook_module.check_test_timeout({}, {}, logger)
+    history = history_dir / "test-duration-history.jsonl"
+    assert history.exists()
+    assert json.loads(history.read_text().splitlines()[0])["status"] == "completed"
+
+
 def test_critical_message_points_to_list_command_only(hook_module, monkeypatch, tmp_path, logger):
     msg, _ = _run_at(hook_module, monkeypatch, tmp_path, logger, hook_module.CRITICAL_THRESHOLD + 5)
     script = tmp_path / ".claude" / "scripts" / "orphan-test-procs.py"

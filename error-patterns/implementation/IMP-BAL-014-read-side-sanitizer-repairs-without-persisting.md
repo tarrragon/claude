@@ -78,7 +78,7 @@ sanitizer 選擇不寫回，動機多半正當——讀取端擅自改寫使用�
 
 ## 相關
 
-- `.claude/rules/core/opinionated-default-design.md` 主張 4（清理路徑主動掃描）——該主張要求工具主動掃描並報告前次應同步未同步的狀態；本 pattern 補上其相鄰情形：已經掃到且已經報告，但報告的粒度不足以行動，且沒有提供修復入口，實務效果與未掃描接近
+- `.claude/pm-rules/opinionated-default-design.md` 主張 4（清理路徑主動掃描）——該主張要求工具主動掃描並報告前次應同步未同步的狀態；本 pattern 補上其相鄰情形：已經掃到且已經報告，但報告的粒度不足以行動，且沒有提供修復入口，實務效果與未掃描接近
 - `.claude/rules/core/quality-baseline.md` 規則 4（Hook 失敗必須可見）——本 pattern 是該規則的邊界條件：可見是必要條件而非充分條件，恆定重複且不可定位的可見訊息會自行退化為不可見
 - `.claude/error-patterns/process-compliance/PC-132-hook-self-check-warnings-as-untapped-feedback.md`（self-check 警告作為未被取用的回饋）——同屬「訊號已產生但未進入處理迴圈」家族，該例的斷點在無人取用，本例的斷點在訊號粒度不足以行動
-- `.claude/rules/core/structured-content-generation.md`（三層防護模型）——本 pattern 對應第 3 層 Hook 事後檢查單獨存在而缺少第 1 層源頭制式化時的表現：保險層被當成主防線使用，損毀持續產生
+- `.claude/pm-rules/structured-content-generation.md`（三層防護模型）——本 pattern 對應第 3 層 Hook 事後檢查單獨存在而缺少第 1 層源頭制式化時的表現：保險層被當成主防線使用，損毀持續產生

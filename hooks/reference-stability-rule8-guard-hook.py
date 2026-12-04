@@ -1040,7 +1040,7 @@ if __name__ == "__main__":
                 print(f"[PASS] 反例未誤判: {case!r}")
 
         # 路徑範圍測試
-        if not is_scanned_path(".claude/rules/core/pm-role.md"):
+        if not is_scanned_path(".claude/rules/core/quality-baseline.md"):
             failures.append("[FAIL] .claude/rules/ 應在掃描範圍")
         else:
             print("[PASS] .claude/rules/ 在掃描範圍")
@@ -1071,7 +1071,7 @@ if __name__ == "__main__":
         else:
             print("[PASS] 第 5 類測試路徑判定正確（*_test.py 檔名）")
 
-        if is_exempt_path(".claude/rules/core/pm-role.md"):
+        if is_exempt_path(".claude/rules/core/quality-baseline.md"):
             failures.append("[FAIL] 一般規則檔不應被誤判為豁免")
         else:
             print("[PASS] 一般規則檔未被誤判為豁免")

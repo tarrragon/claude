@@ -13,6 +13,7 @@ description: 從獨立 repo 拉取最新 .claude 配置 (https://github.com/tarr
 ## 不覆蓋內容
 
 - 根目錄 `CLAUDE.md`（保留專案特定配置）
+- 根層帶 `.skill-sync-override` 標記的 skill：full overlay、三方合併、過時檔清理與 overlay 預覽四條路徑都整個 skill 略過（與 `skill-sync pull <name>` 拒絕帶標記 skill 一致），結束碼不變。腳本於同步結尾列 `[OVERRIDE]` 清單（skill 名、標記路徑）與逃生指令 `skill-sync pull <name> --discard-local`；`sync-preserve.yaml` 行為不變
 
 ## 執行流程
 

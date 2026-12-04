@@ -223,7 +223,7 @@ PM（或代理人）在連續多回合操作中，**幻覺出從未真實返回�
 
 ### 規則層銜接
 
-- `.claude/rules/core/pm-role.md` session-start 全量清點 + 每次 commit 前 `git status` 已是既有要求，本 PC 強化「mutation 後」而非僅「commit 前」。
+- `.claude/pm-rules/pm-role.md` session-start 全量清點 + 每次 commit 前 `git status` 已是既有要求，本 PC 強化「mutation 後」而非僅「commit 前」。
 - `.claude/rules/core/quality-baseline.md` 規則 1「測試綠燈不等於 Runtime 正確」同精神：工具回報成功不等於操作真實生效。
 
 ## 相關

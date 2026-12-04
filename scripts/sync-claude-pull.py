@@ -80,7 +80,10 @@ from lib.skill_version_diff import (  # noqa: E402
     replace_frontmatter_metadata_version,
     report_skill_repo_drift,
 )
-from lib.executable_bits import restore_shebang_exec_bits  # noqa: E402
+from lib.executable_bits import (  # noqa: E402,F401
+    iter_shebang_files,
+    restore_shebang_exec_bits,  # 保留匯入：test_sync_exec_bit_shebang 以此斷言 pull/push 共用判定
+)
 # base 與 pin 存在入版控的 sync-base.json，與 push/status 共用同一讀寫入口
 from lib.sync_base_store import (  # noqa: E402
     BASE_ACQUIRED_HEAD_FIELD,
@@ -1183,6 +1186,51 @@ def _files_differ(src: Path, dst: Path) -> bool:
     return not filecmp.cmp(str(src), str(dst), shallow=False)
 
 
+OVERRIDE_MARKER = ".skill-sync-override"
+
+# 本次 pull 因帶 override 標記而略過的 skill：{skill 名: 標記相對 .claude 路徑}
+_OVERRIDE_SKIPPED: dict[str, str] = {}
+
+
+def _reset_override_skipped() -> None:
+    _OVERRIDE_SKIPPED.clear()
+
+
+def _is_overridden_skill(claude_dir: Path, rel: Path) -> bool:
+    """rel 落在 skills/<name>/ 且該 skill 根層有 .skill-sync-override 時為 True。
+
+    四個框架通道路徑（sync_directory / cleanup_stale_files /
+    preview_overlay_changes / apply_upstream_delta）共用本判準，與
+    should_exclude_skill 同為 skill 層級略過。命中時記錄略過清單供結尾輸出。
+    """
+    skill_name = _is_skill_path(rel)
+    if skill_name is None:
+        return False
+    marker = claude_dir / "skills" / skill_name / OVERRIDE_MARKER
+    if not marker.exists():
+        return False
+    _OVERRIDE_SKIPPED[skill_name] = f"skills/{skill_name}/{OVERRIDE_MARKER}"
+    return True
+
+
+def _report_override_skipped() -> None:
+    """列出因 override 標記略過的 skill 與逃生指令（結束碼不受影響）。"""
+    for name, marker_rel in sorted(_OVERRIDE_SKIPPED.items()):
+        print_color(  # i18n-exempt
+            f"   [OVERRIDE] 略過 skill: {name}（標記: {marker_rel}）；"
+            f"放棄本地覆寫改用上游: skill-sync pull {name} --discard-local",
+            "yellow",
+        )
+
+
+def _claude_root_of(dst: Path, prefix: Path) -> Path:
+    """由遞迴中的 dst 與其相對前綴還原 .claude 根目錄。"""
+    root = dst
+    for _ in prefix.parts:
+        root = root.parent
+    return root
+
+
 def _should_skip_sync_item(item: Path, rel: Path) -> bool:
     """判斷單一項目是否應在 sync 走訪中跳過（2026-08）。
 
@@ -1290,6 +1338,10 @@ def sync_directory(
         if _should_skip_sync_item(item, rel):
             continue
 
+        # override 標記的 skill（本地覆寫協定）整個略過
+        if _is_overridden_skill(_claude_root_of(dst, prefix), rel):
+            continue
+
         # skills_config 過濾：在目錄層級即跳過排除的 skill
         if skills_config is not None:
             skill_name = _is_skill_path(rel)
@@ -1362,7 +1414,33 @@ def restore_executable_bits(claude_dir: Path) -> int:
     傳回:
         int: 實際變更 mode 的檔案數（已是可執行者不計）
     """
-    return restore_shebang_exec_bits(claude_dir)
+    tracked_644 = _git_tracked_644_paths(claude_dir)
+    count = 0
+    for path in iter_shebang_files(claude_dir):
+        if path.resolve() in tracked_644:
+            continue  # git 記為 644 者不改，避免上游只產生權限 diff
+        mode = path.stat().st_mode
+        if mode | 0o111 != mode:
+            path.chmod(mode | 0o111)
+            count += 1
+    return count
+
+
+def _git_tracked_644_paths(claude_dir: Path) -> set[Path]:
+    """回傳 claude_dir 下 git index 記為 100644 的檔案絕對路徑集合。
+
+    非 git 環境或 git 失敗回空集合（維持原還原行為）。
+    """
+    root = claude_dir.parent
+    result = run_git(["ls-files", "-s", "-z", "--", claude_dir.name], cwd=str(root))
+    if result.returncode != 0:
+        return set()
+    paths: set[Path] = set()
+    for entry in result.stdout.split("\0"):
+        meta, _, rel = entry.partition("\t")
+        if meta.startswith("100644 ") and rel:
+            paths.add((root / rel).resolve())
+    return paths
 
 
 def collect_remote_files(src: Path, prefix: Path = Path()) -> set[Path]:
@@ -1530,6 +1608,8 @@ def cleanup_stale_files(
             # _should_skip_sync_item 判準。
             if _should_skip_sync_item(item, rel):
                 continue
+            if _is_overridden_skill(claude_dir, rel):
+                continue
             if item.is_dir():
                 _walk(item, rel)
                 # Remove empty directories after cleaning files
@@ -1668,6 +1748,8 @@ def preview_overlay_changes(
             rel = prefix / item.name
             if _should_skip_sync_item(item, rel):
                 continue
+            if _is_overridden_skill(claude_dir, rel):
+                continue
             if item.is_dir():
                 _walk(item, rel)
                 continue
@@ -1690,6 +1772,8 @@ def preview_overlay_changes(
         for item in sorted(directory.iterdir()):
             rel = prefix / item.name
             if _should_skip_sync_item(item, rel):
+                continue
+            if _is_overridden_skill(claude_dir, rel):
                 continue
             if item.is_dir():
                 _walk_upstream(item, rel)
@@ -2313,6 +2397,8 @@ def apply_upstream_delta(
                 skill_name = _is_skill_path(rel_path)
                 if skill_name is not None and should_exclude_skill(skill_name, skills_config, "pull"):
                     continue
+            if _is_overridden_skill(claude_dir, rel_path):
+                continue
 
             local_file = claude_dir / rel_path
 
@@ -2923,6 +3009,7 @@ def _sync_with_backup(
         is_base_reachable(temp_dir, base_sha) if base_sha else False
     )
     use_full_overlay = should_use_full_overlay(claude_dir, base_reachable)
+    _reset_override_skipped()
 
     # 上游腳本較新時改由上游腳本執行本輪（在任何寫入 .claude/ 之前，
     # 含 --bump 的 pin：交棒後的上游腳本會把先寫入的 pin 判為未提交變更而中止）
@@ -3063,6 +3150,8 @@ def _sync_with_backup(
                 renames=detect_upstream_renames(temp_dir, base_sha),
                 registered_scripts=_settings_registered_scripts(claude_dir),
             )
+
+    _report_override_skipped()
 
     # 全量反向比對：列出上游有但本地無的遺漏檔案
     reverse_orphans = compute_reverse_orphan_candidates(
@@ -3313,6 +3402,10 @@ def cleanup_legacy_github_dir(claude_dir: Path, temp_dir: Path) -> list[str]:
     for path in sorted(p for p in legacy.rglob("*") if p.is_file()):
         rel = path.relative_to(legacy)
         ref = canonical / rel
+        if _is_git_tracked(f".claude/.github/{rel.as_posix()}", claude_dir.parent):
+            # 上游：受追蹤的檔是 canonical .github 的來源，刪除會連帶刪 canonical 範本
+            print_color(f"   保留受 git 追蹤的 .claude/.github/{rel.as_posix()}", "green")
+            continue
         if ref.is_file() and filecmp.cmp(path, ref, shallow=False):
             path.unlink()
             print_color(f"   已清除 {origin}的 .claude/.github/{rel.as_posix()}", "green")

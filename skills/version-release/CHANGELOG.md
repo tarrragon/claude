@@ -1,6 +1,12 @@
 # version-release 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 3.2.1（2026-12-04）— 文件：SKILL.md 收斂到 5000 tokens 預算內（約 5947 → 4992，skill-body-size-check-hook 估算式）。四段情境性內容逐字外移到 references 並留路由：`references/config-examples.md`（各專案類型 `.version-release.yaml` 範例）、`references/permission-change-check.md`（權限需求變更檢查）、`references/on-device-smoke-check.md`（實機冒煙驗證與 on-device 驗收套件）、`references/shim-install.md`（shim 化安裝說明）。〈參考資料〉表補對應列。行為不變。
+
+**Version**: 3.2.0（2026-12-04）— `start` 開頭新增殘留檢查（Step 0）：盤點 `feat/<票號>` worktree、沒有 worktree 的本地分支、合併閘門快照三類殘留，每項印出判讀依據（領先 main 數、未提交變更數、所屬票狀態、建立程序 pid 是否存活）。worktree 須領先 0、無未提交變更、所屬票為終態三者同時成立才移除；分支領先 0 才以 `git branch -d` 刪除，git 拒刪時回報不中止；快照只列出（回收路徑未定案），pid 存活者不列為可清。`--dry-run` 只列不清。原本只有 SessionStart 提醒，殘留在開版時仍累積。測試：`tests/test_start_residue_check.py`（pending 票的新 worktree 與存活快照兩個正向對照、`--dry-run` 對照、git 拒刪不中止）。
+
+**Version**: 3.1.1（2026-12-04）— 文件：SKILL.md〈三步驟發布流程〉在 Pre-flight 之前列出版本檢討（人工確認項，路由 `.claude/pm-rules/version-retrospective.md`，CLI 不檢查）；原本檢討只寫在 version-retrospective 的觸發時機，發版執行者的清單上看不到。
 
 **Version**: 3.1.0 — `check` 的 Pre-flight 新增步驟 1.8：列出本地尚未推送到 framework canonical 的 `.claude/` commit 數（錨點為 git 歷史中最後一次寫入 `.claude/sync-base.json` 的 commit，計數為其後動到 `.claude/` 的非 merge commit）。只輸出資訊，不計入通過判定；無法計算時說明原因。
 - 對齊版號住址：`pyproject.toml` 的 `version` 由 1.0.0 改為 3.1.0。

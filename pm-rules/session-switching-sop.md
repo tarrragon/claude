@@ -372,7 +372,7 @@ find docs/work-logs -name "v{version}-main.md" -exec grep "Session Focus Topic" 
 
 ## 相關文件
 
-- .claude/rules/core/pm-role.md — 核心禁令與情境路由
+- .claude/pm-rules/pm-role.md — 核心禁令與情境路由
 - .claude/pm-rules/decision-tree.md — Re-center Protocol 詳細步驟
 - .claude/skills/strategic-compact/ — 策略性 Context 壓縮工具
 - .claude/pm-rules/parallel-dispatch.md — 「主題聚焦維度」節：session 中途 idle agent 續用/放生判準，消費本檔「Session 起始：宣告 Focus Topic」的宣告值
@@ -389,4 +389,4 @@ find docs/work-logs -name "v{version}-main.md" -exec grep "Session Focus Topic" 
 **Version**: 1.3.0 — 「Worklog 交接與 CLI handoff 同步」章節新增「自動化落地」小節：紀律規則由 stop-worklog-handoff-sync-check-hook + handoff --from-worklog CLI + worklog_parser lib 三層自動防護（全鏈完成）；含 ARCH-020 SOT-mirror 設計與 CI/batch 失效豁免說明
 **Version**: 1.2.0 — 新增「main vs worktree 差別對待」強制條款：main 未提交變更強制 commit 才能 /clear；worktree 僅提示不強制，避免干擾並行 terminal
 **Version**: 1.1.0 — 新增「Worklog 交接與 CLI handoff 同步（雙軌強制一致）」章節，修復 2026-04-24 session 事件根因（worklog 寫了 handoff 但未執行 CLI，scheduler 無候選）
-**Version**: 1.0.0 — 從 rules/core/pm-role.md 拆出（拆分；原檔 v3.7.0 L109-L160）
+**Version**: 1.0.0 — 從 pm-rules/pm-role.md 拆出（拆分；原檔 v3.7.0 L109-L160）

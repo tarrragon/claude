@@ -323,6 +323,29 @@ uv run --with pytest python -m pytest .claude/lib/tests/ -v
 
 不要從 repo 根目錄以 `uv run --with pytest python -m pytest .claude/hooks/tests/` 執行——repo 根目錄無 `pyproject.toml`，uv 會改用僅含 `--with` 套件的臨時環境，導致 9 個模組出現 `ModuleNotFoundError: No module named 'yaml'` 並中斷收集。完整說明與 PEP 723 檔案的處理見 `.claude/hooks/tests/README.md`。
 
+### 執行期驗證的 fixture 建置要件
+
+以「同一輸入跑修改前與修改後版本、比對兩者輸出」驗證 hook 時，fixture 必須同時滿足下表兩項要件，並在比對修改後版本之前先做正向對照。
+
+**Why**：下列兩種失效的輸出都是「hook 無輸出」，與「修改後放行」同形。驗證者看到修改後版本沒有輸出，會當成修改有效的證據，實際上 hook 根本沒有讀到 fixture。
+
+**Consequence**：修改前後兩次都沒讀到 fixture 時，兩次輸出同為空，對照沒有鑑別力；若只跑修改後版本，空輸出會被記成「已放行」，證據不成立而票照樣收尾。
+
+**Action**：
+
+| 要件 | 做法 | 不滿足時的症狀 |
+|------|------|--------------|
+| 1. 專案根指向 fixture | 執行 hook 時設 `CLAUDE_PROJECT_DIR=<fixture 根>` 且 `HOOK_TEST_ISOLATION=1`。`hook_base` 的專案根解析在 cwd 位於 git linked worktree 時，以 worktree 判定優先於 `CLAUDE_PROJECT_DIR`；只有設了 `HOOK_TEST_ISOLATION=1` 才會直接採用 `CLAUDE_PROJECT_DIR` | 在 ticket worktree 內執行時，hook 讀到 worktree 的真實檔案，fixture 被忽略 |
+| 2. fixture 不放在 hook 的放行路徑 | fixture 放在 hook 不排除的路徑；先讀目標 hook 的排除清單。例：`analysis-before-edit-checkpoint-hook.py` 對 `/tmp/`、`/private/tmp/`、含 `scratchpad` 或 `docs` 的路徑一律放行 | fixture 放在 scratchpad 時，修改前後輸出同為空 |
+
+**正向對照步驟**：
+
+1. 以修改前版本跑 fixture，確認它產生預期的輸出（阻擋訊息、提醒或日誌行）。沒有產生時，fixture 不成立，回頭檢查上表兩項，不進下一步。
+2. 以同一 fixture、同一環境變數跑修改後版本。
+3. 兩次輸出不同，才可記為執行期證據；把兩次輸出的差異寫進票面 Test Results。
+
+本節的「修改前後輸出不同」與 ticket CLI 建票時產生的防護類 hook 驗收模板（「本 session 實地觸發確認」條目）所要求的證據相同。
+
 ### 配置外部化
 
 可配置參數應放入 `.claude/config/` 目錄：
@@ -572,6 +595,7 @@ subprocess.run(
 
 ---
 
-**Last Updated**: 2026-11-13
+**Last Updated**: 2026-12-04
+**Version**: 1.2.0 — 〈模組化開發規範〉新增〈執行期驗證的 fixture 建置要件〉：專案根須以 `CLAUDE_PROJECT_DIR` 加 `HOOK_TEST_ISOLATION=1` 指向 fixture（linked worktree 內 worktree 判定優先）、fixture 不放在 hook 的放行路徑（如 scratchpad）；比對修改後版本前先以修改前版本做正向對照
 **Version**: 1.1.0 — 〈輸出規範〉依 2026-11 runtime 實測改寫：exit 1 是 runtime 保存的錯誤紀錄而非需避開的 bug；新增失敗三層次與負責層表（執行期例外由 run_hook_safely、進程級失敗由 runtime 記錄加框架讀取端轉告、業務提醒由 hook 本身）；import 期失敗不吞成 exit 0；日誌不寫 stdout；與品質基線規則 4 的關係改為一致
 **Version**: 1.0.0 — 從 hook-system-methodology.md 外移（hook 家族整併）：per-hook 程式碼詳解、Event 選擇決策流程、模組化開發規範、跨平台部署規範、Hook 設計完整決策樹與反模式清單；emoji 全數清理為純文字

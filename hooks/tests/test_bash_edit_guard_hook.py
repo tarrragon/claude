@@ -865,6 +865,33 @@ class TestTierPrecedence:
         assert hso.get("permissionDecision") == "deny"
 
 
+_OPAQUE_WRITE_TMPL = (
+    "ROOT=/x python3 -c \"import os; from pathlib import Path; "
+    "(Path(os.environ['ROOT']) / '%s').open('%s').write('x')\""
+)
+
+
+class TestOpaqueTicketMdPathOpen:
+    """不可常數化的 Path.open 寫入（目標靠環境變數組出）命令含 ticket md 目錄字面：deny。"""
+
+    @pytest.mark.parametrize("mode", ["a", "w", "x", "r+"])
+    def test_write_modes_denied(self, mode, checkout, monkeypatch, capsys):
+        cmd = _OPAQUE_WRITE_TMPL % (_TICKET_MD, mode)
+        _, hso = _run_in(monkeypatch, capsys, cmd, checkout)
+        assert hso is not None and hso.get("permissionDecision") == "deny"
+
+    @pytest.mark.parametrize("mode", ["r", "rb"])
+    def test_read_modes_allowed(self, mode, checkout, monkeypatch, capsys):
+        cmd = _OPAQUE_WRITE_TMPL % (_TICKET_MD, mode)
+        _, hso = _run_in(monkeypatch, capsys, cmd, checkout)
+        assert hso is None or hso.get("permissionDecision") != "deny"
+
+    def test_opaque_write_without_ticket_literal_not_denied(self, checkout, monkeypatch, capsys):
+        cmd = _OPAQUE_WRITE_TMPL % ("build/out.txt", "w")
+        _, hso = _run_in(monkeypatch, capsys, cmd, checkout)
+        assert hso is None or hso.get("permissionDecision") != "deny"
+
+
 class TestSharedExtractorUnavailable:
     """共用抽取解析異常時退回現行行為（fail-open），並寫入日誌；模組層取用不可為 None。"""
 

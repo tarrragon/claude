@@ -18,7 +18,7 @@
 
 **Serena 的 LSP 符號分析適用於有 LSP 插件的語言**：Dart / JavaScript（typescript-language-server）/ TypeScript / Python（pyright）等皆有效；對純文字檔（`.md` / `.txt` / `.yaml` / `.json`）無 LSP 結構優勢，應改用 Edit / Grep。
 
-**Why 此處原誤紀錄為「僅對 Dart 有效」**：此紀錄源自早期 Python 環境未配置 pyright 的觀察，已不適用當前環境。<!-- rule8-exempt: relocation:逐字搬移自 .claude/skills/search-tools-guide/SKILL.md「Serena / LSP / Dart MCP」節 -->W17-091 ANA 實證 serena 對本專案 JavaScript 程式碼完整有效（Class / Methods / 行號邊界皆能解析）。
+**Why 此處原誤紀錄為「僅對 Dart 有效」**：此紀錄源自早期 Python 環境未配置 pyright 的觀察，已不適用當前環境。一次 ANA 實證 serena 對本專案 JavaScript 程式碼完整有效（Class / Methods / 行號邊界皆能解析）。
 
 ## Serena 工具
 

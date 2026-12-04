@@ -17,6 +17,8 @@ Hook 實作完成並通過所有測試。Hook 能夠正確識別「繼續任務�
 
 ## 第一部分：靜態檢查
 
+> **歷史紀錄註記（2026-12-04）**：以下 `$` 開頭的命令是 2026-02-03 測試當時的執行轉錄，保留原文。該 hook 宣告 PEP 723 依賴（pyyaml），現行執行方式為 `uv run --quiet .claude/hooks/parallel-suggestion-hook.py`；以 `python3` 直接執行在未預裝 pyyaml 的環境會 `ModuleNotFoundError`，不要照抄。
+
 ### 1.1 Python 語法檢查
 
 ```bash

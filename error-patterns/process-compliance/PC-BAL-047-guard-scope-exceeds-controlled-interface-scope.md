@@ -61,7 +61,7 @@ severity: medium
 |------|-----|
 | 首次觀察情境 | 2026-08-18，依上游評估結論縮小某票範圍後，發現其 title 欄位無合法更新途徑 |
 | 相關 Pattern | PC-BAL-046（衍生邊建立後無人回訪）——同屬「兩份定義各自演化而無比對機制」，但本 pattern 的兩份定義是禁止面與提供面，非上游結論與下游工作項目 |
-| 相關規則 | `.claude/rules/core/opinionated-default-design.md`（預設行為優於文件規範）、`.claude/rules/core/quality-baseline.md` 規則 3（設計問題立即修正） |
+| 相關規則 | `.claude/pm-rules/opinionated-default-design.md`（預設行為優於文件規範）、`.claude/rules/core/quality-baseline.md` 規則 3（設計問題立即修正） |
 
 ---
 

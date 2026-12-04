@@ -2675,3 +2675,190 @@ class TestCommandScope:
         session = _git_repo(tmp_path / "s")
         rc, calls = self._run(monkeypatch, session, 'cd "$X" && ticket track complete 0.0.0-W1-001')
         assert calls == ["0.0.0-W1-001"]
+
+
+# ============================================================================
+# W1-017 — 「留後續」延後詞 + 技術債務=發現未附票號（complete 警告，不阻擋）
+# ============================================================================
+
+@pytest.mark.parametrize("text", ["技術債務=發現，留後續", "此項留待後續處理"])
+def test_w1_017_留後續詞表_正向對照_命中_block(text):
+    assert _hits_by_rule(_scan_text(text), "M5"), text
+
+
+def test_w1_017_留後續_同行附票號_不命中():
+    assert not _hits_by_rule(_scan_text("留後續，見 3.8.0-W1-001"), "M5")
+
+
+def test_w1_017_留後續_無關句不命中():
+    assert not _hits_by_rule(_scan_text("後續版本已完成"), "M5")
+
+
+find_untracked_tech_debt = getattr(_hook, "find_untracked_tech_debt", None)
+
+
+def _debt_findings(text):
+    assert find_untracked_tech_debt is not None, "find_untracked_tech_debt 尚未實作"
+    return find_untracked_tech_debt(text.split("\n"))
+
+
+_DEBT_FM = "---\nid: x\nspawned_tickets: {}\n---\n"
+
+
+def test_w1_017_技術債務發現無票號_回報():
+    text = _DEBT_FM.format("[]") + "Phase 4 評估：技術債務=發現（某項）；品質等級=A"
+    assert len(_debt_findings(text)) == 1
+
+
+def test_w1_017_技術債務發現同行附票號_不回報():
+    text = _DEBT_FM.format("[]") + "Phase 4 評估：技術債務=發現（已建 3.8.0-W1-001）"
+    assert _debt_findings(text) == []
+
+
+def test_w1_017_技術債務發現_spawned_tickets有值_不回報():
+    text = _DEBT_FM.format("[3.8.0-W1-001]") + "Phase 4 評估：技術債務=發現（某項）"
+    assert _debt_findings(text) == []
+
+
+def test_w1_017_技術債務無_不回報():
+    text = _DEBT_FM.format("[]") + "Phase 4 評估：技術債務=無；品質等級=A"
+    assert _debt_findings(text) == []
+
+
+_TICKET_211_6_1_PRE_FIX = (
+    "---\nid: 0.1.0-W1-001\ntype: IMP\nstatus: in_progress\nspawned_tickets: []\nchildren: []\n---\n\n"
+    "## Solution\n\n"
+    "方案 A 實作：_forward_sigterm_to_group() 改為不收 proc、先於 Popen 進入並 yield _SigtermForward\n"
+    "Phase 4 評估：重構需要=否；技術債務=發現（既有 _run_with_self_term 就緒同步僅等子 shell 就緒，"
+    "未確認父程序 handler 已安裝，票 how 提及，非本票驗收項，留後續）；品質等級=A；結論=無需重構。\n"
+)
+
+
+def test_w1_017_211_6_1_修正前票面_complete_應擋(monkeypatch, capsys, tmp_path):
+    """正向對照：以 211.6.1 修正前票面（內聯）：技術債務=發現且無票號 → exit 2，訊息提示建票。"""
+    target = tmp_path / "t.md"
+    target.write_text(_TICKET_211_6_1_PRE_FIX, encoding="utf-8")
+    monkeypatch.setattr(_hook, "find_ticket_file", lambda tid, **kw: target)
+    rc, out, err = _run_main_with_stdin(
+        _payload("PreToolUse", "ticket track complete 0.1.0-W1-001"),
+        monkeypatch, capsys,
+    )
+    assert rc == 2
+    assert "技術債務=發現" in err and "建票" in err
+
+
+# 017 現行票面（引述、日誌引文、討論段落含該字面；Phase 4 結論為「技術債務=無」）。
+# 內容取自 3.7.0-W1-017 現行票面，含全部命中該字面的行與其所在章節骨架。
+_TICKET_017_CURRENT = (
+    "---\nid: 3.7.0-W1-017\ntype: IMP\nstatus: in_progress\nspawned_tickets: []\nchildren: []\n"
+    "what: 3.3.0-W1-211.6.1 的 Phase 4 結論寫「技術債務=發現（…，留後續）」，沒有附票號，complete 照常通過\n"
+    "acceptance:\n"
+    "- '[x] Phase 4 結論為「技術債務=發現」且找不到任何後續票號時，complete 被擋並提示建票'\n"
+    "---\n\n# Execution Log\n\n## Task Summary\n\n"
+    "3.3.0-W1-211.6.1 的 Phase 4 結論寫「技術債務=發現（…，留後續）」，沒有附票號，complete 照常通過。\n\n"
+    "## Solution\n"
+    "**等用戶**：acceptance 2（complete 時「技術債務=發現」無票號即阻擋）與 verification-framework 衝突。\n"
+    "### 自檢結果\n"
+    "- 新增函式 find_untracked_tech_debt 約 20 行，巢狀 <= 2；無新增全域狀態。\n"
+    "Phase 4 評估：重構需要=否；技術債務=無；程式碼品質=A；結論=無需重構。\n\n---\n\n"
+    "## Test Results\n"
+    "同輸入 main 對分支：分支 hook rc=2，stderr「[PC-093 阻擋 complete] Phase 4 結論「技術債務=發現」但同行與 spawned_tickets 都沒有票號」。\n"
+    "hook-logs 引文：[2026-12-04 11:54:55] INFO - residual_gate 技術債務=發現且無票號 hits=1，阻擋 complete\n\n---\n\n"
+    "## NeedsContext\n"
+    "衝突：票面 acceptance 2 與 how.strategy 要求「complete 時 Phase 4 技術債務=發現且無票號 → 阻擋」。\n"
+)
+
+
+def test_w1_017_1_017現行票面_引述與日誌引文_不回報():
+    """負向對照：引述、日誌引文、討論段落含字面，但 Phase 4 結論為技術債務=無 → 放行。"""
+    assert _debt_findings(_TICKET_017_CURRENT) == []
+
+
+def test_w1_017_1_017現行票面_complete_放行(monkeypatch, capsys, tmp_path):
+    target = tmp_path / "t.md"
+    target.write_text(_TICKET_017_CURRENT, encoding="utf-8")
+    monkeypatch.setattr(_hook, "find_ticket_file", lambda tid, **kw: target)
+    rc, out, err = _run_main_with_stdin(
+        _payload("PreToolUse", "ticket track complete 0.1.0-W1-001"),
+        monkeypatch, capsys,
+    )
+    assert rc == 0, err
+
+
+# 摘錄自協調票 3.7.0-W1-304 現行票面（非整份）：frontmatter 與 Solution 內含「技術債務=發現」
+# 的三段（第 17 項裁定、各線收尾注意、新阻擋誤擋說明）；304 無 Phase 4 結論章節。
+_TICKET_304_EXCERPT_BODY = (
+    "---\n\n# Execution Log\n\n## Solution\n\n"
+    "### 用戶裁定（2026-12-04）#17\n\n"
+    "17. **017 第 2 項（Phase 4 寫「技術債務=發現」卻沒附票號時阻擋 complete）與 verification-framework 的衝突**：採阻擋，並歸為〈complete 前置條件〉。\n\n"
+    "### L47 完成 017 實作\n\n"
+    "- **各線收尾注意（017 合入後生效）**：Phase 4 寫「技術債務=發現」時，必須在同一行或 spawned_tickets 附上後續票號，否則 complete 會被 exit 2 擋下。\n\n"
+    "### 017 新阻擋誤擋\n\n"
+    "- 017 的 acceptance 2 合入後，`find_untracked_tech_debt` 會掃整張票。只要正文出現「技術債務=發現」字樣就擋下，連引述和討論段落也算；PC-093-exempt marker 也沒有效果。\n"
+)
+_TICKET_304_FM_FILLED = (
+    "---\nid: 3.7.0-W1-304\ntype: DOC\nstatus: in_progress\nversion: 3.7.0\n"
+    "spawned_tickets:\n- 3.7.0-W1-314\n- 3.8.0-W1-265\nchildren: []\n"
+)
+_TICKET_304_FM_EMPTY = (
+    "---\nid: 3.7.0-W1-304\ntype: DOC\nstatus: in_progress\nversion: 3.7.0\n"
+    "spawned_tickets: []\nchildren: []\n"
+)
+
+
+def test_w1_017_1_304摘錄_引述討論段落_放行(monkeypatch, capsys, tmp_path):
+    """負向對照：304 摘錄（frontmatter 含 spawned_tickets）complete 放行，fixture 寫入 tmp_path。"""
+    target = tmp_path / "t304.md"
+    target.write_text(_TICKET_304_FM_FILLED + _TICKET_304_EXCERPT_BODY, encoding="utf-8")
+    monkeypatch.setattr(_hook, "find_ticket_file", lambda tid, **kw: target)
+    rc, out, err = _run_main_with_stdin(
+        _payload("PreToolUse", "ticket track complete 3.7.0-W1-304"), monkeypatch, capsys
+    )
+    assert rc == 0, err
+
+
+def test_w1_017_1_304摘錄_spawned_tickets清空_仍放行():
+    """負向對照（有鑑別力版）：spawned_tickets 為空時不靠短路，只靠掃描範圍收斂放行。"""
+    assert _debt_findings(_TICKET_304_FM_EMPTY + _TICKET_304_EXCERPT_BODY) == []
+
+
+def test_w1_017_1_討論段落夾帶字面_但結論段落技術債務發現無票號_仍回報():
+    """正向對照：引述不擋不代表結論段落也放行。"""
+    text = _TICKET_017_CURRENT.replace(
+        "重構需要=否；技術債務=無", "重構需要=否；技術債務=發現（某項）"
+    )
+    assert len(_debt_findings(text)) == 1
+
+
+def test_w1_017_1_自檢結果章節內_技術債務發現無票號_回報():
+    text = _DEBT_FM.format("[]") + "### 自檢結果\n- 觀察\n技術債務=發現（某項）\n"
+    assert len(_debt_findings(text)) == 1
+
+
+def test_w1_017_1_結論行帶合法exempt_marker_豁免():
+    text = (
+        _DEBT_FM.format("[]")
+        + "Phase 4 評估：重構需要=否；技術債務=發現（某項）；品質等級=A"
+        + " <!-- PC-093-exempt: ticket-tracked:追蹤於 tarrragon/claude#56 -->"
+    )
+    assert _debt_findings(text) == []
+
+
+def test_w1_017_1_結論行exempt_marker格式錯誤_不豁免():
+    text = (
+        _DEBT_FM.format("[]")
+        + "Phase 4 評估：重構需要=否；技術債務=發現（某項）"
+        + " <!-- PC-093-exempt: 壞格式 -->"
+    )
+    assert len(_debt_findings(text)) == 1
+
+
+def test_w1_017_complete_技術債務無_放行(monkeypatch, capsys, mock_find_ticket):
+    mock_find_ticket("clean_ticket.md")
+    rc, out, err = _run_main_with_stdin(
+        _payload("PreToolUse", "ticket track complete 0.1.0-W1-001"),
+        monkeypatch, capsys,
+    )
+    assert rc == 0 and err == ""
+
+

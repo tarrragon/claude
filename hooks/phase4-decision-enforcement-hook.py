@@ -313,6 +313,15 @@ def build_regex_table() -> List[PhraseRule]:
             rationale="未綁 ticket 的延後（PC-093），同行含 ticket ID 豁免",
             exempt_if_ticket_id_on_line=True,
         ),
+        # M5: 「留後續」「留待後續」式無 trigger 延後（Phase 4 結論寫留後續卻無票號）。
+        # 同行含 ticket ID 即視為已綁 trigger，不命中。
+        PhraseRule(
+            id="M5",
+            level="BLOCK",
+            pattern=re.compile(r"留(?:待)?後續", flags),
+            rationale="未綁 ticket 的延後（PC-093），同行含 ticket ID 豁免",
+            exempt_if_ticket_id_on_line=True,
+        ),
         # W1: 視 X 結果再決定（帶條件延後）
         PhraseRule(
             id="W1",
@@ -683,6 +692,75 @@ def scan_lines_for_phrases(
                     )
                 )
     return hits
+
+
+# ============================================================================
+# F2.5: Phase 4「技術債務=發現」未附票號偵測（complete 時阻擋）
+# ============================================================================
+
+TECH_DEBT_FOUND_PATTERN = re.compile(r"技術債務\s*[=＝:：]\s*發現")
+SPAWNED_TICKETS_NONEMPTY = re.compile(
+    r"^spawned_tickets\s*:\s*(?:\[\s*\S.*\]|\n\s*-\s*\S)", re.MULTILINE
+)
+
+TECH_DEBT_UNFILED_MESSAGE = (
+    "[PC-093 阻擋 complete] Phase 4 結論「技術債務=發現」但同行與 spawned_tickets 都沒有票號。\n"
+    "發現須記成後續版本的票（quality-baseline 規則 2、5）。先建票，把票號寫進該行後再 complete：\n"
+    "  ticket create --version <後續版本> --source-ticket {ticket_id} ...\n"
+    "命中:"
+)
+
+
+PHASE4_SECTION_HEADING = re.compile(r"^#{1,6}\s.*(?:自檢結果|Phase\s*4)")
+ANY_HEADING = re.compile(r"^#{1,6}\s")
+PHASE4_CONCLUSION_LINE = re.compile(r"Phase\s*4\s*評估\s*[:：]|重構需要\s*[=＝:：]")
+
+
+def compute_phase4_conclusion_lines(lines: List[str]) -> set:
+    """Phase 4 結論範圍：自檢結果／Phase 4 標題的章節內，或形如結論的行（Phase 4 評估：／重構需要=）。
+
+    引述、日誌引文、討論段落不屬結論，不在此範圍。
+    """
+    scope: set = set()
+    in_section = False
+    for idx, raw in enumerate(lines, start=1):
+        if ANY_HEADING.match(raw):
+            in_section = bool(PHASE4_SECTION_HEADING.match(raw))
+        elif raw.strip() == "---":
+            in_section = False
+        if in_section or PHASE4_CONCLUSION_LINE.search(raw):
+            scope.add(idx)
+    return scope
+
+
+def find_untracked_tech_debt(lines: List[str]) -> List[Hit]:
+    """回傳 Phase 4 結論範圍內「技術債務=發現」且同行無票號的行；spawned_tickets 有值則整票視為已追蹤。
+
+    跳過 frontmatter、fenced、純註解、Context Bundle、[ref] 行；帶有效 PC-093-exempt marker 的行豁免。
+    """
+    fm_lines = compute_frontmatter_lines(lines)
+    fm_text = "\n".join(lines[i - 1] for i in sorted(fm_lines))
+    if SPAWNED_TICKETS_NONEMPTY.search(fm_text):
+        return []
+    skip = (
+        fm_lines
+        | compute_fenced_block_lines(lines)
+        | compute_comment_placeholder_lines(lines)
+        | compute_context_bundle_lines(lines)
+    )
+    scope = compute_phase4_conclusion_lines(lines)
+    markers = collect_exempt_markers(lines)
+    found: List[Hit] = []
+    for idx, raw in enumerate(lines, start=1):
+        if idx in skip or idx not in scope or REF_LINE_PATTERN.match(raw):
+            continue
+        m = TECH_DEBT_FOUND_PATTERN.search(raw)
+        if not m or TICKET_ID_PATTERN.search(EXEMPT_MARKER_STRIP.sub("", raw)):
+            continue
+        hit = Hit(line_no=idx, rule_id="D1", level="BLOCK", text=m.group())
+        if not is_hit_exempted(hit, markers):
+            found.append(hit)
+    return found
 
 
 # ============================================================================
@@ -1249,6 +1327,17 @@ def _scan_ticket(ticket_id, mode, event_name, effort, logger, chain_written) -> 
             ticket_id, mode, len(blocked), len(warned), len(info), len(exempted_hits)
         )
     )
+
+    if mode == "residual_gate":
+        debt = find_untracked_tech_debt(lines)
+        if debt:
+            sys.stderr.write(
+                TECH_DEBT_UNFILED_MESSAGE.format(ticket_id=ticket_id) + "\n"
+                + "\n".join("  line {}: 「{}」".format(h.line_no, h.text) for h in debt) + "\n"
+            )
+            sys.stderr.flush()
+            logger.info("residual_gate 技術債務=發現且無票號 hits=%d，阻擋 complete", len(debt))
+            return 2
 
     if blocked and mode == "residual_gate":
         # complete 前不以延後話術退件：驗收只審三項固定檢查

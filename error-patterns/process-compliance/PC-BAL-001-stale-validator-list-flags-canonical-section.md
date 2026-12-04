@@ -50,7 +50,7 @@ BAL 專案某張 ticket 執行中，`acceptance-gate-hook` 回報 ticket body �
 
 ## 相關
 
-- 工具預設行為勝過文件規範：`.claude/rules/core/opinionated-default-design.md` 主張 1（本 pattern 是其反面案例——執行者信文件層的警告而非工具層的實際行為）
+- 工具預設行為勝過文件規範：`.claude/pm-rules/opinionated-default-design.md` 主張 1（本 pattern 是其反面案例——執行者信文件層的警告而非工具層的實際行為）
 - 工具輸出信任判據：`.claude/rules/core/tool-output-trust-rules.md` 規則 3（關鍵事實用固定值交叉驗證；本案的固定值是清單成員的 grep 命中）
 - 失敗案例學習原則：`.claude/rules/core/quality-baseline.md` 規則 6（錯誤歸因已寫入 ticket，採更正而非回退）
 

@@ -2,7 +2,7 @@
 name: line-board
 description: "多線開發看板 plugin：在 Pane 顯示用戶待辦、每條線的現行佇列、各 session 狀態與合併閘門最近紀錄，並註冊模型可呼叫的 line_status 工具（各線接續狀態與過期項）。Use when: 查看多線並行進度、啟用或關閉看板、設定協調票、看板或 line_status 顯示異常。"
 metadata:
-  version: 0.15.0
+  version: 0.16.0
 ---
 
 # line-board
@@ -37,6 +37,16 @@ metadata:
 | CLI 不可用（python3 缺、無法執行、輸出不可解析）或 CLI 回報 error | `/board` 顯示「協調票解析失敗」與原因 | 同原因 |
 
 標記補上後，下次 session 啟動即自動開 Pane；同一 session 內補上後，再輸入 `/board` 開始讀取。
+
+## 閒置無進度門檻（選用設定）
+
+線的 session 為 idle 超過門檻、佇列有未完成的票、又沒有等用戶或等候標記時，看板線標題標 `［閒置無進度 <n> 分］`，`line_status` 列過期項「閒置無進度」；兩處取同一個判定（`hooks/waiting.ts` 的 `laneIdleNoProgress`），條件全文見 `references/board-screens.md`〈線群組的標題〉。
+
+門檻預設 30 分鐘。要改時在主 checkout 的 `.claude/project-integration/multi-session.json` 加 `idleNoProgressMinutes`（正數，單位分鐘）；設定檔不存在即用預設值，值不是正數或 JSON 無效時也用預設值並寫 debug log。看板與 `line_status` 在讀協調票的同一輪讀這個值。
+
+```json
+{ "idleNoProgressMinutes": 45 }
+```
 
 ## 合併閘門套件
 

@@ -1,6 +1,6 @@
 # 要交出物件，不要交出關於物件的判斷
 
-> **角色**：本卡是 `multi-round-review` 的支撐型原則（principle）、被「整合 finding 跟 fix 工作流」的質疑步驟引用。
+> **角色**：本卡是 `multi-round-review` 的支撐型原則（principle）、被「整合 finding 跟 fix 工作流」的質疑步驟與 `declaring-findings-resolved.md` 的核對派法引用。
 >
 > **何時讀**：一個 finding 宣稱某件事不可能、超標或不成立，而要決定該追問什麼時。
 

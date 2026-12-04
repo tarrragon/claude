@@ -110,7 +110,7 @@ ticket 收尾時，把「某代理人的報告未落地」這個產出面觀察�
 | 優先序 | 機械點 | 說明 |
 |-------|-------|------|
 | 1（直擊實際損害） | ticket complete 或 session Stop hook 讀 teams config `members[]`，比對已完工／已 shutdown 名單，提示尚未回收的代理人 | 殭屍存活的損害來自無人回收。回收提示不依賴書寫是否正確，比掃狀態詞更根本 |
-| 2（源頭 opinionated default） | 多視角審查表格由 ticket CLI 產生時，缺席理由欄限定枚舉（未落地／未回報／逾時／不適用），不開放自由文字寫狀態詞 | 符合 `.claude/rules/core/structured-content-generation.md`「結構由工具生成」，特例從源頭消失 |
+| 2（源頭 opinionated default） | 多視角審查表格由 ticket CLI 產生時，缺席理由欄限定枚舉（未落地／未回報／逾時／不適用），不開放自由文字寫狀態詞 | 符合 `.claude/pm-rules/structured-content-generation.md`「結構由工具生成」，特例從源頭消失 |
 | 3（第 3 層保險） | commit 或 complete 時掃 ticket body 變更行的狀態詞，命中且同段無查證紀錄則 WARNING | 誤攔可再以 `subprocess`、`不存在於` 等詞收窄 |
 
 第 3 點的誤攔量級已實測（2026-08-18，掃描該專案工作日誌目錄下 857 份 markdown）：

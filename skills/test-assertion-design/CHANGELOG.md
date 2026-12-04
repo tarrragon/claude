@@ -1,6 +1,10 @@
 # test-assertion-design 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.10.1（2026-12-04）— SKILL.md 收斂到第 2 層 5000 tokens 以內（skill-body-size-check-hook 估算式），判斷標準未改。去空白：無（5735 → 5735）；內容外移：5735 → 4613。〈判讀範例〉的後三則（類型 8 快照粒度、類型 6 一般隨機與密碼學安全隨機、元件執行期行為）逐字移到新檔 `references/worked-examples-by-type.md`，入口檔留一段路由；聚焦性、判斷軸、類型 9 三則留在入口檔。〈語言包〉表與路由未動。
+
+**Version**: 1.10.0（2026-12-04）— 併入 `dart-test-async-guardian`（已廢止）：新增跨語言核心判準 `references/async-resource-cleanup.md`、Dart 語言包 `references/dart.md`（逐字移入，僅更新腳本路徑）與案例檔 `references/dart-async-cleanup-patterns.md`；掃描腳本 `scripts/async_resource_scanner.py` 與 `hooks/pre-test-scan.py` 以 git mv 移入；SKILL.md 補一列路由與〈語言包〉表，description 加入 Dart。注意：SKILL.md 在本次前已逾 5k tokens（估 5613，本次 +約 120），體量處置另票追蹤
 
 **Version**: 1.9.3（2026-11-15）— 移除框架檔內的專案層級票號（規則 8 存量清理），改為自足敘述或佔位符；行為不變
 

@@ -1,6 +1,6 @@
 # 主線程角色行為準則（完整 substance）
 
-本檔為 `.claude/rules/core/pm-role.md` 的完整 substance。該 stub 保留角色辨識、核心禁令表、行為循環速查、情境觸發路由與檢查清單；本檔承載邊界判準、情境 SOP，以及部分條款的 Why/Consequence 論證。
+本檔為 `.claude/pm-rules/pm-role.md`（主線程 PM 於 session 啟動與決策時按需讀取）的完整 substance。該 stub 保留角色辨識、核心禁令表、行為循環速查、情境觸發路由與檢查清單；本檔承載邊界判準、情境 SOP，以及部分條款的 Why/Consequence 論證。
 
 > **讀取時機**：見 stub 的「何時讀完整版」路由表。日常派發與驗收依 stub 即可，遇到邊界爭議或首次執行某情境流程時讀本檔對應章節。
 
@@ -204,4 +204,4 @@ SOP 詳見 `.claude/references/agent-dispatch-template.md`「tests/ 修改派發
 **Version**: 1.3.0 — 〈Session-start 全量清點〉下新增〈代理人可派清單比對（每次啟動都做）〉：期望清單由 `.claude/agents/*.md` 的 frontmatter `name` 推算，與可派清單逐一比對；不完整時請用戶重開，最多 3 次，仍不完整則不派自訂代理人也不改派；另寫明啟動時完整不保證之後可派。依據：2026-11 實測。
 **Version**: 1.2.0 — 〈產品程式碼與測試的寫入邊界〉companion doc 路徑由 `tickets/` 下改為版本目錄的 `companions/`，並補三明示（`tickets/` 受 ticket 檔案守衛管轄，原路徑 Write 被擋）。
 **Version**: 1.1.0 — 〈tests/ 修改派發 SOP〉加註已被 `.claude/pm-rules/parallel-dispatch.md`〈禁止在共用主工作樹切換或建立分支（強制）〉取代，改路由至〈派發位置判準（強制）〉（框架 issue 101）。
-**Version**: 1.0.0 — 初始建立：承接 `rules/core/pm-role.md` 外移的 substance（職責邊界完整判準、行為循環執行細節、Caveat 判讀、Session-start 清點、Re-center Protocol）。外移依據 `rules/README.md`「自動載入預算原則」與 `references/auto-load-stub-conventions.md` 外移 SOP。
+**Version**: 1.0.0 — 初始建立：承接 `pm-rules/pm-role.md`（當時位於 rules/core/）外移的 substance（職責邊界完整判準、行為循環執行細節、Caveat 判讀、Session-start 清點、Re-center Protocol）。外移依據 `rules/README.md`「自動載入預算原則」與 `references/auto-load-stub-conventions.md` 外移 SOP。

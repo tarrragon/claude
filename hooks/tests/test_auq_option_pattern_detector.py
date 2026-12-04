@@ -278,7 +278,7 @@ class TestBoundary:
         text = (
             "修改 .claude/pm-rules/decision-tree.md 與 "
             ".claude/pm-rules/askuserquestion-rules.md 和 "
-            ".claude/rules/core/pm-role.md：\n"
+            ".claude/pm-rules/pm-role.md：\n"
             "A. 新增規則\nB. 修改措辭\nC. 刪除舊條款\n"
             "要選哪個？"
         )

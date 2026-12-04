@@ -367,11 +367,11 @@ PM 必須使用 AskUserQuestion 確認：
 根據專案規範（ticket-lifecycle.md v5.2.0），此時應確認
 是否需要建立改進 Ticket 來解決這些已識別的問題。
 
-PM 必須使用 AskUserQuestion 選擇下一步：
+PM 必須使用 AskUserQuestion 選擇下一步（依本票內容判斷，不預設推薦）：
 
-1. 建立改進 Ticket（Recommended）
-   - 為新增/修改的 error-pattern 建立修復或防護 Ticket
-   - 後續版本排程解決
+1. 建立改進 Ticket
+   - 本票新增或修改的 error-pattern 帶有待落地的教訓
+   - 為其建立修復或防護 Ticket，後續版本排程解決
 
 2. 已有對應 Ticket
    - error-pattern 相關修復已在現有 Ticket 中
@@ -380,6 +380,9 @@ PM 必須使用 AskUserQuestion 選擇下一步：
 3. 延後處理
    - 記錄到 todolist.yaml，後續版本排程
    - 但建議至少建立 Ticket 追蹤
+
+4. 機械式改寫，無教訓，不建票
+   - 本票只改 error-pattern 的出處、版本、欄位等，沒有新的教訓要落地
 
 提示: ToolSearch("select:AskUserQuestion") 載入後使用。
 詳見: .claude/rules/flows/ticket-lifecycle.md（場景 #17）

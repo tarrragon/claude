@@ -75,7 +75,7 @@ PreToolUse:Bash 偵測 `git commit` 命令時，若 staged diff 含 emoji range 
 
 - `.claude/rules/core/language-constraints.md` 規則 3 — 禁用 emoji
 - `.claude/rules/core/document-writing-style.md` — 二次審查強制執行
-- `.claude/rules/core/agent-definition-standard.md` — 代理人禁止行為章節
+- `.claude/pm-rules/agent-definition-standard.md` — 代理人禁止行為章節
 
 ---
 

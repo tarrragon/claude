@@ -22,6 +22,7 @@ import {
 import { GROUP_BORDER_COLUMNS } from '../hooks/lanesView'
 import { GROUP_INDENT, MERGE_GATE_GROUP_ID, SESSIONS_GROUP_ID, groupToggleKey, laneGroupId } from '../hooks/layout'
 import { MERGE_LOG_PATH } from '../hooks/mergeGate'
+import { IDLE_CONFIG_PATH } from '../hooks/waiting'
 import {
   COORDINATION_TICKET,
   COORDINATION_TICKET_FILE,
@@ -318,6 +319,45 @@ describe('Pane', () => {
       expect(title?.[0]).not.toContain(QUEUE_NO_TICKET_LABEL)
     }
     await ui.unmount()
+  })
+
+  describe('閒置無進度：看板線標題與 line_status 過期項同一份判定', () => {
+    // d7 為 idle 且 statusUpdatedAt 在 2 小時前（paneHarness SESSION_FILES），f9 為 busy
+    const coordination = [
+      '## Solution',
+      '**L7 現行佇列**（graph-project-docs-manager-d7）：351',
+      '**L8 現行佇列**（graph-project-docs-manager-d7）：352',
+      '**L9 現行佇列**（graph-project-docs-manager-f9）：353',
+      '',
+    ].join('\n')
+    const holdingTicket = ['---', 'status: in_progress', '---', '## Solution', '**等候**：主控｜整合裁定', ''].join('\n')
+    const idleFiles = (extra: Record<string, string> = {}) =>
+      sessionStub({
+        [`/repo/${COORDINATION_TICKET_FILE}`]: coordination,
+        [`/repo/${TICKET_FOLDER}/0.5.0-W1-351.md`]: ticketFile('in_progress'),
+        [`/repo/${TICKET_FOLDER}/0.5.0-W1-352.md`]: holdingTicket,
+        [`/repo/${TICKET_FOLDER}/0.5.0-W1-353.md`]: ticketFile('in_progress'),
+        ...extra,
+      })
+
+    test('E2 正向對照：idle 超過門檻且無標記的線標［閒置無進度］，line_status 列同一條線；有等候標記與 busy 的線兩處都不列（E1 對照）', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
+      const { ui } = await startBoard($, on, idleFiles())
+      expect((await titleOf(ui, laneGroupId(7)))?.[0]).toContain('［閒置無進度 120 分］')
+      for (const lane of [8, 9]) expect((await titleOf(ui, laneGroupId(lane)))?.[0]).not.toContain('閒置無進度')
+      const text = await callLineStatus($)
+      expect(text).toContain('- L7 閒置無進度：session idle 已 120 分鐘（門檻 30 分鐘），佇列仍有 1 張未完成的票，且沒有等用戶或等候標記')
+      expect(text).not.toContain('L8 閒置無進度')
+      expect(text).not.toContain('L9 閒置無進度')
+      await ui.unmount()
+    })
+
+    test('門檻覆寫：multi-session.json 的 idleNoProgressMinutes 為 180 時兩處都不列', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
+      const config = { [`/repo/${IDLE_CONFIG_PATH}`]: '{"idleNoProgressMinutes":180}' }
+      const { ui } = await startBoard($, on, idleFiles(config))
+      expect((await titleOf(ui, laneGroupId(7)))?.[0]).not.toContain('閒置無進度')
+      expect(await callLineStatus($)).not.toContain('閒置無進度')
+      await ui.unmount()
+    })
   })
 })
 

@@ -103,9 +103,19 @@
 | 阻擋語意 | 父 ticket 被未完成 children 阻擋 complete |
 | Runqueue 影響 | 子 ticket 受 blockedBy 機制間接影響（本欄位本身不直接過濾） |
 | 序號規則 | 自動子序號（如 `<id>.1`） |
-| 版本歸屬 | 必與父票同版本（子票 ID 含父票 ID）；要落在其他版本的工作改用 `source_ticket` |
+| 版本歸屬 | 必與父票同版本（子票 ID 含父票 ID）；要落在其他版本的工作改用 `source_ticket`。例外見下方〈跨版本遷移後與 chain.parent 不同源〉 |
 | CLI 寫入 | `--parent <PARENT-ID>` |
 | CLI 互斥 | 與 `--source-ticket` 互斥 |
+
+**跨版本遷移後與 chain.parent 不同源**：`ticket migrate` 把子票跨版本遷移成根票形式的 ID（新 ID 不含父票 ID）時，`parent_id` 保留原父票，`chain.parent` 由新 ID 推導為 `null`。兩欄位在這種票上不相等，`parent_id` 也會指向另一個版本的票。血緣判定以 `parent_id` 為準，`chain` 是由 ID 推導的衍生欄位。
+
+| 遷移情境 | `parent_id` | `chain.parent` |
+|------|------|------|
+| 跨版本遷移成根票形式 | 保留原父票 | `null` |
+| 同版本改號成根票形式（刻意重排階層） | `null` | `null` |
+| 其他（新 ID 仍在父票 ID 之下） | 與 `chain.parent` 相同 | 由新 ID 推導 |
+
+**Why**：跨版本遷移只換版本，父子關係沒有變，清掉 `parent_id` 會讓父票的 `children` 與子票失去對應。**Consequence**：新增的檢查若假設 `parent_id == chain.parent`，會把每張跨版本遷移過的子票誤報為血緣不一致。**Action**：寫血緣相關的檢查或查詢時讀 `parent_id`，不以 `chain.parent` 代替。
 
 ### children（陣列，array of IDs）
 

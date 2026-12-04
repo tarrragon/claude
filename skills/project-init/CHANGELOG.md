@@ -1,6 +1,8 @@
 # project-init 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`、`project_init/__init__.py` 的 `__version__`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.7.1（2026-12-04）— 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。開頭句列出衍生住址。
 
 **Version**: 1.7.0（2026-11-18）— 新增子命令 `project-init gitignore-entries`：逐行印出專案 `.gitignore` 必要條目，與 SessionStart gitignore 檢查同源（manifest 的 `required_gitignore_entries()` 加票庫 lock 項）。manifest 載入失敗（舊版框架）時不印清單、stderr 說明、非 0 結束；只缺 lock 模組時印出 manifest 條目、stderr 註明 lock 項無法判定、非 0 結束。`.claude/README.md` 安裝第 5 步改用 `uv run --project .claude/skills/project-init project-init gitignore-entries`，取代 `python3 -c` 匯入內部模組；同時拿掉「另外加上 `coverage/` 與 `docs/work-logs/**/*.md.lock`」的手動補充，因為子命令已包含這兩項。`onboard_checker` 新增 `collect_required_gitignore_entries()` 供子命令使用。
 - 對齊版號住址：`pyproject.toml` 的 `version`（1.1.0）與 `project_init/__init__.py` 的 `__version__`（0.1.0）改為 1.7.0。

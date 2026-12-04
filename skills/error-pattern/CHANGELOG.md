@@ -1,6 +1,8 @@
 # error-pattern 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.13.1（2026-12-04）— token 收斂：`SKILL.md` 6766 -> 4976 tokens（去表格對齊空白 6766 -> 6747；內容外移 6747 -> 4976）。逐字搬到三份新 reference，正文留路由：`references/severity-inventory.md`（severity 存量現況、三類補值方向、機械鏡射口徑）、`references/add-details.md`（步驟 7〈多線並行〉、步驟 8〈既有列的刷新路徑〉的 `--refresh` 改動範圍、〈步驟 8 的 Python API〉、〈輸出與步驟 8 的相容性〉）、`references/upstream-status.md`（sync-pull 結束摘要的四類判準）。行為無變更。
 
 **Version**: 1.13.0 — 新增 `lib/upstream_status.py`：比對本地與 sync-pull 已 clone 的上游 error-patterns 樹，分已收錄／同號不同內容／已回報／待回報四類；`sync-claude-pull.py` 結束摘要印出待回報（逐則附 `intake_draft.py` 指令）、同號不同內容（逐則）、已回報（總數與 issue 號），已收錄不列。新增〈上游狀態比對〉一節。
 

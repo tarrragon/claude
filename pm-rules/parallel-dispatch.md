@@ -134,7 +134,7 @@ PM 前台自己修改檔案時同樣適用本表的禁止事項：豁免路徑�
 ticket track conflicts
 ```
 
-比對範圍為**當前所有 `pending`/`in_progress` 票**，不限本輪待派發各票；PM 前台自身在途工作（尚未 commit 的框架檔案編輯）比照代理人在途工作，同樣須先以 ticket 認領登記 `where.files`（見 `.claude/rules/core/pm-role.md` PM 可寫路徑範圍），使其可被本檢查涵蓋。前置提醒：`where.files` 若含目錄級宣告會被 `create`/`set-where` 發出 WARNING（PC-BAL-040），先修正為精確路徑再執行本檢查，避免目錄級宣告造成過度序列化誤判。
+比對範圍為**當前所有 `pending`/`in_progress` 票**，不限本輪待派發各票；PM 前台自身在途工作（尚未 commit 的框架檔案編輯）比照代理人在途工作，同樣須先以 ticket 認領登記 `where.files`（見 `.claude/pm-rules/pm-role.md` PM 可寫路徑範圍），使其可被本檢查涵蓋。前置提醒：`where.files` 若含目錄級宣告會被 `create`/`set-where` 發出 WARNING（PC-BAL-040），先修正為精確路徑再執行本檢查，避免目錄級宣告造成過度序列化誤判。
 
 只需確認**本輪待派發的特定幾票**是否互撞時，改用針對性查詢，免人工在全量輸出裡逐行找：
 
@@ -556,6 +556,34 @@ Ticket 的 `what` / `how` 含以下任一特徵即屬於驗證類：
 
 ---
 
+## 分線時線的義務（強制）
+
+本節適用於擔任「線」的 session：收到主控派工、在協調票有現行佇列行的同儕 session。主控的操作流程在 `.claude/skills/multi-session-orchestration/SKILL.md`；線要遵守的規則收在本節，主控的 skill 與派工訊息只引用本節位置。下表每條只寫主張，格式、判讀與例外見出處欄（`<skill>` 指 `.claude/skills/multi-session-orchestration/`）。
+
+**Why**：這些規則原本只寫在主控讀的 skill，線讀不到；「回合結束時沒續做也沒寫標記」則在任何載體都沒有條文。**Consequence**：線在回合結束後停擺，或把回報寄到別的專案的主控，主控要等用戶問起才發現。**Action**：接到派工時讀本節；每回合結束前對照第 12 條。
+
+| # | 義務 | 出處 |
+|---|------|------|
+| 1 | 停下等用戶時，同一步在所持票的 Solution 寫等用戶標記並傳訊主控；用戶回應後同一步寫解除行 | `<skill>/references/line-continuity.md` §2〈等用戶〉 |
+| 2 | 回報只寄派工訊息或協調票寫的 `主控 [<ref>]`，或來訊的 `from`；不寄裸名稱「主控」 | `<skill>/references/session-naming.md`〈主控的定址〉 |
+| 3 | 改動共用資源（合併閘門、守衛、測試名額）的對外可觀測面屬行為變更，合併前回報主控；放寬類附正向對照 | `<skill>/SKILL.md` §2〈行為變更的判準與分級〉 |
+| 4 | 與他線之間的事實交接直接互傳，不經主控 | `<skill>/SKILL.md`〈核心原則〉「只把需要裁決的事留在 PM」 |
+| 5 | 本線佇列的票被移給他線時，已開工的由本線直接交接給接手線 | `<skill>/SKILL.md` §1〈線空出時移票〉 |
+| 6 | 驗收需要本線的分支先合併時，由本線自行合併，結果直接傳給驗收方 | `<skill>/SKILL.md` §1〈驗收需要他線的分支先合併〉 |
+| 7 | 非票面的修改一律在 worktree 做；閘門紅燈時先在 main 跑同一個失敗測試，判定是 main 既有回歸還是本分支造成 | `<skill>/SKILL.md` §3；`<skill>/references/shared-resources.md` §1、§4 |
+| 7a | 合併閘門持有名額期間，或主控通知暫停推送時，只推只改票面的 commit，其他檔案先不推 main，至主控解除 | `<skill>/references/shared-resources.md` §1〈暫停推送的寫法〉 |
+| 8 | 合併後在主 checkout 收尾 complete 時以 PM 身份申報（先 set-who，再 complete --as） | 本檔〈PM 側 worktree 合入與驗收三軸（強制）〉 |
+| 9 | 階段收尾時在所持票寫〈階段收尾狀態〉並回報主控 | `<skill>/references/wrap-up-and-handoff.md` §1、§2 |
+| 10 | 主軸不變時（續做、轉階段、context 達門檻），收尾後在原 session `/clear`，不關閉重開 | `<skill>/references/session-naming.md` §1、§4 |
+| 11 | 寫有程式讀者的行（等用戶標記、等候標記、解除行）時守格式約定 | `<skill>/references/line-continuity.md` §2 |
+| 12 | 回合結束時佇列還有可做的票就續做；不能續做時，在所持票寫等用戶或等候標記並傳訊主控 | `<skill>/references/line-continuity.md` §2〈等候〉 |
+
+**第 7a 條與強制層的銜接**：目前靠線自律。合併閘門持有名額期間由 reference-transaction 守衛阻擋非豁免檔推進 target 分支的強制層落地時，實作該守衛的票同步把本條出處改為該守衛，本條改寫為「被守衛擋下時等閘門釋放名額」。
+
+**第 12 條的「可做」**：票的 blockedBy 已全部完成、不在等用戶或等他方結果、檔案不與他線在途的票衝突。三項都成立就續做，不等主控再派。
+
+---
+
 ## 相關文件
 
 - .claude/references/agent-dispatch-template.md - 派發 prompt 權威骨架與情境變體（強制引用）
@@ -574,6 +602,8 @@ Ticket 的 `what` / `how` 含以下任一特徵即屬於驗證類：
 
 ---
 
+**Last Updated**: 2026-12-04
+**Version**: 4.40.0 - 新增〈分線時線的義務（強制）〉：線要遵守的 12 條規則（含新增的第 12 條「回合結束時續做或寫標記」與第 7a 條閘門持有期間暫停推送），每條只寫主張並路由到 multi-session-orchestration 的出處；第 7a 條寫明強制層落地前靠線自律
 **Last Updated**: 2026-11-19
 **Version**: 4.39.0 - 〈派發前 where.files 交集檢查〉「同一 skill 的版號行重疊」補一句：帶套件的 skill 另有 `pyproject.toml`、`__version__`、`uv.lock` 等衍生住址，重新取號時一起改，否則版號一致性檢查讓分支閘門紅燈；住址表在 skill-design-guide〈版號規則：合併時才取號〉
 **Version**: 4.38.0 - 〈派發前 where.files 交集檢查〉交集處置表後補一段路由：同一 skill 的版號行重疊不在派發時預留版號，合併前以主線當下版號重新取號，判準在 skill-design-guide〈版號規則：合併時才取號〉

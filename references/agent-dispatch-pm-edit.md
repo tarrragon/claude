@@ -16,12 +16,12 @@
 
 | 步驟 | 動作 | 跳過此步的成本 vs 執行此步的成本 |
 |------|------|----------------------------|
-| 1. Read SKILL | claim 後、Edit 前 Read `.claude/skills/compositional-writing/SKILL.md`（與該情境對應的 reference）。同 session 已 Read 過時可省略 | 跳過：違反原則 3 機率高（W17-060 實證），事後 Layer 2 補做約 5-10K token；執行：先讀 SKILL 約 2-3K token 換取首次撰寫品質 | <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+| 1. Read SKILL | claim 後、Edit 前 Read `.claude/skills/compositional-writing/SKILL.md`（與該情境對應的 reference）。同 session 已 Read 過時可省略 | 跳過：違反原則 3 機率高（已有未讀 SKILL 即撰寫而違反的實例），事後 Layer 2 補做約 5-10K token；執行：先讀 SKILL 約 2-3K token 換取首次撰寫品質 |
 | 2. 撰寫 | 依 SKILL 原則撰寫，重點：原則 3（機會成本語氣）+ 原則 6 第 3 輪 review（絕對主義詞翻 trade-off） | 規範性文字（template / hook 訊息 / claim 提示）以機會成本示範；事實陳述（描述歷史違規）可保留絕對語氣；兩者明確分區 |
-| 3. 派 Layer 2 | 派 `basil-writing-critic` 等獨立委員審查文字品質，明示審「絕對主義 vs 機會成本 / 正向 vs 負向表述」 | 規範性文字場景：PM 自做 Layer 1 + Layer 4 同主體失去獨立性風險高（PC-081），獨立委員約 3-5K token 換取盲區發現（W17-051 多視角審查盲區案例）；事實陳述場景：風險較低，可視範圍決定是否派發 | <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+| 3. 派 Layer 2 | 派 `basil-writing-critic` 等獨立委員審查文字品質，明示審「絕對主義 vs 機會成本 / 正向 vs 負向表述」 | 規範性文字場景：PM 自做 Layer 1 + Layer 4 同主體失去獨立性風險高（PC-081），獨立委員約 3-5K token 換取盲區發現（已有同主體審查漏掉、獨立委員才發現的實例）；事實陳述場景：風險較低，可視範圍決定是否派發 |
 | 4. 收報告 | 接收 Layer 2 報告，按 P0/P1/P2 分級判斷修正幅度 | P0 阻擋級值得修正；P1 視成本決定修正或建 follow-up；P2 可建 follow-up 批次處理 |
 | 5. 修正 | 依報告修正內容 | 修正幅度大時可選擇性再派一輪委員 |
-| 6. commit（建議） | commit msg 含「Layer 2 by [agent-name]」標記，便於後續追蹤 | 缺標記時 commit-msg hook 警告（依 W17-126 落地後生效）；標記讓後人快速判斷 commit 是否經獨立審查 | <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+| 6. commit（建議） | commit msg 含「Layer 2 by [agent-name]」標記，便於後續追蹤 | 缺標記時 commit-msg hook 警告（該 hook 落地後生效，見下方〈三層協同〉）；標記讓後人快速判斷 commit 是否經獨立審查 |
 
 ### Commit msg 標記規範
 
@@ -33,9 +33,9 @@ docs(<ticket-id>): <summary>
 Layer 2 by <agent-name> (audit <agentId 或 ticket ID>)
 ```
 
-實際範例（取自 W17-060 落地）： <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+實際範例：
 ```
-docs(0.18.0-W17-060): 新增 ai-communication-rules 規則 6
+docs(<ticket-id>): 新增 ai-communication-rules 規則 6
 
 Layer 2 by basil-writing-critic (agent ad93c61e88f1ff6e8)
 ```
@@ -57,19 +57,18 @@ Layer 2 不適用 by <理由>
 | typo 或 link 修正 | 可省略 Layer 2，commit msg 標「Layer 2 不適用 by typo」 | 預設可省略 |
 | 純結構重組（不改文字） | 可省略 Layer 2，標「Layer 2 不適用 by 結構重組」 | 預設可省略 |
 
-<!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
 ### 三層協同
 
 本流程是三層防護的 Layer C（紙本約束）。Layer A（hook 自動偵測）與 Layer B（claim 提示）為事前提醒，本 Layer 為事中規範與事後追蹤的紙本依據：
 
-| 時點 | 機制 | 落地 ticket |
+| 時點 | 機制 | 本段撰寫時的狀態 |
 |------|------|-----------|
-| 事前 | Hook 偵測 Edit framework 路徑時若無 SKILL 呼叫即警告 | W17-127（未來落地） | <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
-| 事前 | claim 時若 ticket where.files 含 framework 路徑即新增 S 問提示 | W17-125（未來落地） | <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
-| 事中 / 事後 | 本流程 + commit msg 標記規範 | W17-124（本 ticket） | <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
-| 事後追蹤 | commit-msg hook 偵測 framework commit 是否含 Layer 2 標記 | W17-126（未來落地） | <!-- rule8-exempt: relocation:自 .claude/references/agent-dispatch-template.md 逐字搬移 -->
+| 事前 | Hook 偵測 Edit framework 路徑時若無 SKILL 呼叫即警告 | 規劃中 |
+| 事前 | claim 時若 ticket where.files 含 framework 路徑即新增 S 問提示 | 規劃中 |
+| 事中 / 事後 | 本流程 + commit msg 標記規範 | 本文件 |
+| 事後追蹤 | commit-msg hook 偵測 framework commit 是否含 Layer 2 標記 | 規劃中 |
 
-四個 ticket 落地完成後，三層防護完整協同；任一層失效時其他層提供備援。
+四項機制皆落地後，三層防護完整協同；任一層失效時其他層提供備援。
 
 ---
 

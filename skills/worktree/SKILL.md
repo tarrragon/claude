@@ -4,7 +4,7 @@ description: "Use this skill for managing git worktrees for Ticket-based develop
 argument-hint: "<subcommand> [args]"
 allowed-tools: Bash, Read, Write, Edit
 metadata:
-  version: 1.12.0
+  version: 1.12.1
 ---
 
 # Worktree Management SKILL
@@ -24,7 +24,7 @@ metadata:
 cc runtime 派發 `isolation: "worktree"` 的 subagent 時自動建立隔離 worktree（`.claude/worktrees/agent-XXXXXXXX`，分支 `worktree-agent-XXXXXXXX`，附 PID lock），與本 SKILL 的人工 `/worktree create` 為不同來源。目的是讓 subagent 檔案改動與主 repo 解耦，避免並行派發互相覆蓋。
 
 | 議題 | 一行結論 | 詳見 references 節 |
-|------|---------|-----------------|
+|---|---|---|
 | worktree base 落點 | base 取自 `origin/main`（非 local main HEAD），落後時建在 stale 基底；派發前先 push | 〈Base ref 與隔離邊界〉 |
 | dart MCP 寫入洩漏 | daemon root 綁主 repo，worktree 內禁用 dart MCP 寫入工具，改 Bash `dart fix`/`dart format` 或 Edit | 〈Base ref 與隔離邊界〉 |
 | ticket 狀態該寫哪 | ticket md 讀寫恆落主倉庫（刻意設計，非洩漏）；程式碼提交才走 worktree 分支，`ticket track commit` 需帶 `--worktree` | 〈ticket 狀態統一寫入主倉庫〉 |
@@ -43,7 +43,7 @@ cc runtime 派發 `isolation: "worktree"` 的 subagent 時自動建立隔離 wor
 ### 三類典型非 git 狀態
 
 | 類別 | 說明 | 典型症狀（未補齊時） |
-|------|------|---------------------|
+|---|---|---|
 | gitignore 排除的產物 | 建置或套件管理工具產生但被 `.gitignore` 排除的檔案或目錄 | 測試/建置找不到對應資源，錯誤訊息通常不直接指向「worktree 缺此目錄」這個根因 |
 | 建置快取 | 編譯器/工具鏈的中介快取（非追蹤內容，重建耗時但非必要進 git） | 首次建置變慢，或依賴快取的步驟失敗 |
 | 依賴目錄 | 套件管理器安裝的第三方依賴（通常 `.gitignore` 排除，體積大不適合進 git） | 依賴解析/引用失敗 |
@@ -118,7 +118,7 @@ cc runtime 派發 `isolation: "worktree"` 的 subagent 時自動建立隔離 wor
 `worktree merge` 不可再以 `run-with-timeout.py` 包裝。外層計時器從啟動就開始計，會把閘門內的排隊時間算進逾時，排得久就會被外層中止；merge 內部套件的逾時從取得名額後才起算。pre-test-hook 會擋下這種包裝，並附上不包裝的寫法。需要長時間等待時，改用背景執行並把輸出寫檔。
 
 | 改動範圍（相對當下 main） | 跑的套件 |
-|--------------------------|---------|
+|---|---|
 | `lib/`、`test/`、`integration_test/`、`macos/`、`docs/`、`assets/`（票檔與版本日誌除外）、`pubspec.*` 等，且合併快照根目錄有 `pubspec.yaml`（無則這些路徑視為範圍外，只印 WARNING） | Flutter：`flutter test`（快照有 `.fvmrc` 或 `.fvm/fvm_config.json` 時為 `fvm flutter test`） |
 | `.claude/skills/<名稱>/`（該 skill 帶 `tests/`） | `skill:<名稱>`：有 `pyproject.toml` 跑 `uv --directory .claude/skills/<名稱> run pytest`；無則借 hooks 環境 `uv --directory .claude/hooks run pytest -p no:cacheprovider ../skills/<名稱>/tests` |
 | `.claude/scripts/` | scripts pytest：`uv --directory .claude/scripts run pytest` |
@@ -126,48 +126,16 @@ cc runtime 派發 `isolation: "worktree"` 的 subagent 時自動建立隔離 wor
 | `.claude/hooks/`、無 `tests/` 的 skill、rules、settings.json 等其他 `.claude/` 路徑 | hooks pytest：`uv --directory .claude/hooks run pytest`（hook 測試會讀這些檔） |
 | 只改票檔、版本日誌或其他範圍外路徑 | 免跑；範圍外路徑（豁免清單除外）以 `WARNING` 列出，超過 10 個截斷並附總數，部分免跑時同樣列出；只提醒，不改變放行與否 |
 
-**專案宣告（取代內建 Flutter 對應）**：專案可在 `.claude/project-integration/merge-gate.yaml`（根層 `project-integration/`，sync 雙向排除）宣告套件對應；閘門從合併快照（合併 commit）讀取，分支自身新增或修改的宣告對該分支即時生效。
+**專案宣告（取代內建 Flutter 對應）**：專案可在 `.claude/project-integration/merge-gate.yaml`（根層 `project-integration/`，sync 雙向排除）宣告套件對應；閘門從合併快照（合併 commit）讀取，分支自身新增或修改的宣告對該分支即時生效。欄位格式、取代與加選規則、格式錯誤判紅，見 `references/subcommands.md`〈專案宣告（merge-gate.yaml）〉。
 
-```yaml
-suites:
-  <套件名>:                     # 不可為 hooks、scripts 或 skill: 開頭（框架保留）
-    prefixes: [<路徑前綴>, ...]  # 與 files 至少一項
-    files: [<精確檔名>, ...]
-    command: [<argv>, ...]      # 相對快照根目錄執行
-    artifacts:                  # 選填；缺產物時先以 generate 生成
-      - path: <gitignored 產物路徑>
-        generate: [<argv>, ...]
-    summary: <正規式>           # 選填；摘要行（取輸出尾端最後一個命中行的命中片段）
-    failure: <正規式>           # 選填；失敗行（紅燈時列出所有命中行）
-    changed_files: <正規式>     # 選填；只檢查改動檔的套件（如格式檢查）
-```
-
-- 宣告檔存在：宣告的套件**取代**上表第一列的 Flutter 對應（不疊加）；`.claude/` 下的對應固定保留、不可宣告。宣告的前綴與檔名同時視為「已對應」，不列入未對應路徑警告。套件順序為宣告順序，排在 hooks、scripts、skill 之前。
-- `summary`／`failure` 有填時優先使用；未填沿用 pytest／flutter 規則，再退回輸出尾段（失敗項）或「無摘要」。宣告命令的輸出格式由專案決定（如 bun：`summary: '^\s*\d+ (pass|fail)'`、`failure: '\(fail\)'`）。
-- `changed_files`（選填正規式）：套件只在「本次改動中有路徑落在 `prefixes`／`files` 內且符合此正規式」時入選；執行時閘門把這些路徑中仍存在於快照者附加到 `command` 尾端。符合檔全數已刪除時該套件免跑，輸出一行 `套件 <名>：免跑｜...`（狀態字樣為「免跑」，與「綠燈」區分）。未宣告者 argv 不變。例：`command: [fvm, dart, format, --output=none, --set-exit-if-changed]` 搭配 `changed_files: '\.dart$'`。
-- 宣告檔本身被改動：閘門比對合併基準與合併 commit 的宣告，`prefixes`、`files`、`command`、`artifacts`、`changed_files` 任一不同（含新增）的套件加選，並印一行 `宣告檔改動了命令或範圍，加選套件：...`；只改註解或 `summary`／`failure` 不加選。基準宣告無法解析時加選宣告內全部套件，並印 WARNING 寫明原因。宣告了 `changed_files` 的套件，本次若無符合的改動檔，仍依上一條免跑。
-- 宣告檔不存在：沿用內建 Flutter 對應（僅合併快照根目錄有 `pubspec.yaml` 時生效），並印一行 `[合併前測試] INFO：未找到專案宣告 ...`。
-- 格式錯誤（YAML 無法解析、缺 `command`、`prefixes` 與 `files` 皆空、使用保留名、`artifacts` 缺 `generate`、`summary`／`failure`／`changed_files` 非字串或無法編譯為正規式）：閘門判紅（fail-closed），訊息指名檔案與欄位，不退回內建對應。
-
-skill 被 hooks 或 scripts 使用時加跑對應套件：改動涉及某 skill，且快照內 `.claude/hooks`、`.claude/scripts` 的 .py（1）行首 `from X`／`import X` 匯入該 skill 的頂層模組（skill 根與其 `scripts/` 下的 .py 模組名、帶 `__init__.py` 的套件名；`sys.path.insert` 之後的匯入同樣涵蓋），或（2）非測試檔含 `skills/<名稱>/` 路徑引用（讀 skill 檔案），就加跑 hooks／scripts 套件。未被使用的 skill 只跑自己的套件。通用模組名（如 `constants`）可能多報，只會多跑套件。
-
-skill 被其他 skill 匯入時加跑匯入者的套件：改動落在某 skill 的頂層目錄內（skill 根或其 `scripts/` 下的子目錄，如 `.claude/skills/ticket/ticket_system/`；依路徑判定，套件被刪除或改名時同樣涵蓋），且快照內其他帶 `tests/` 的 skill 有 .py 以行首（含縮排）`from X`／`import X` 匯入該目錄名，就加選該 skill 套件，並印一行 `[合併前測試] 跨 skill 匯入加選套件：skill:<名稱>（匯入 <套件名>）`；該套件沿用上次驗證結果而未實跑時，括號內加註「沿用」。單檔模組（skill 根或其 `scripts/` 下的 `.py`，如 `merge_gate.py`）只在模組名於快照各 skill 頂層唯一時比對，因此其他 skill 以 `sys.path.insert` 匯入的 `from merge_gate import ...` 會加選；各 skill 同名的 `constants.py`、`cli.py` 不會互相加選；已刪除的單檔照樣比對。改動不在頂層模組內（如 `SKILL.md`、`references/` 下的檔）時選擇結果不變。
+改動的 skill 被 hooks、scripts 或其他 skill 匯入時，閘門會加跑匯入者的套件，判定規則見 `references/subcommands.md`〈跨套件加選〉。
 
 多個套件依 flutter、hooks、scripts、skill（名稱排序）的固定順序執行，任一紅燈即停。
 
-- 快照內缺 `.dart_tool/package_config.json` 時先 `flutter pub get`（使用 FVM 的快照為 `fvm flutter pub get`，判定同上）；失敗則明確指出缺哪個產物。宣告檔中的 `command`、`generate` 由專案寫定，閘門不補 fvm 前綴。
-- CAS 重試：驗證狀態以套件為單位記錄。依「該套件上次驗過的 commit 到新 commit」的差異，套用上表的套件選擇規則：差異不觸及該套件就沿用其驗證結果，觸及就只重跑該套件；沒有驗證紀錄的套件（例如匯入掃描使套件集合變大）加跑。`RETRY_REUSE_EXEMPT_GLOBS`（`docs/work-logs/**/tickets/*.md`、`docs/work-logs/**/v*-main.md`、`docs/work-logs/topic-assignments.txt`）內的檔案仍不計入差異，語意不變。沿用的套件輸出 `[合併前測試] 套件 <名稱>：沿用｜沿用 <commit 前 12 碼> 的驗證結果｜耗時 0.0s`，重跑者為原本的綠燈／紅燈結果行；重試超過 `GATE_MAX_RETRIES`（預設 3）中止，ref 不變、分支保留。
-- 紅燈保留 ref：套件紅燈（exit 非 124／125）時，閘門在主 repo 建 `refs/merge-gate-failures/<完整合併 commit sha>`，讓 `.claude/logs/merge-gate-failures/` 旁置檔對應的 commit 在 `git gc` 後仍可回放；失敗理由多印一行 `合併 commit 回放 ref：<ref 名>`。保留期 30 天（以 commit 的 committer date 判定），每次建立新 ref 時順手清理過期者，免手動；手動清理用 `git update-ref -d refs/merge-gate-failures/<sha>`。建立或清理失敗只寫 stderr 與 `worktree-merge.log`，不改變閘門結果。
-- 每個套件結束輸出一行結果（套件名、狀態、pytest `N passed` 或 flutter `All tests passed` 等摘要、耗時；紅燈、逾時、中斷也記錄），同時寫入 stdout 與 `.claude/logs/worktree-merge.log`。
-- 每次閘門開始與結束各記一行，預檢無衝突時中間多記一行 `[合併閘門] 預檢｜target <分支>｜分支 <來源分支>｜commit <base HEAD 前 12 碼>｜結果 無衝突`（有衝突則無此行，直接記結束行「預檢衝突」；前綴 `[合併閘門]`，與套件結果行 `[合併前測試]` 刻意不同，名額預估的中位數取樣只認後者）：`[合併閘門] 開始｜target <分支>｜分支 <來源分支>｜commit <base HEAD 前 12 碼>`、`[合併閘門] 結束｜target <分支>｜分支 <來源分支>｜commit <前 12 碼>｜結果 <寫入|拒絕|紅燈|逾時|中止|預檢衝突>`。結束行的 commit 在結果為「寫入」時是合併 commit，其餘仍是 base HEAD。「拒絕」涵蓋持有者超出自身預估過久而放棄等待，以及持有期間子程序的名額等待逾時（兩者同為結束碼 125，無法再分）；「逾時」為套件逾時；「預檢衝突」為進場排隊前以 `merge-tree` 試算當下 main 與分支即有文字衝突（不排隊、不占名額，結束碼 1；已合併、空合併、ref 解析失敗放行，由取得名額後的既有路徑判定）；「中止」為取得名額後的 CAS 衝突（含排隊期間 main 前進產生的新衝突）、重試上限、非預期例外或中斷。
-- 持有者超出自身預估過久（疑似卡住）而放棄等待是預期內結果：只輸出名額閘門的一行說明，不印 traceback，`merge` 以 125 結束，ref 不變；非預期例外仍保留 traceback。佇列總等待不設上限，不再因前方預估過長而提早拒絕；進場與等待提示寫出「順位 N（持有者之後第 N 位，順位不含持有者），前方 M 筆，前方第一筆：<命令或分支>」與預估等待，呼叫端自行決定是否中止。持有者換人是先到者取得名額後後方遞補，不是插隊。
+- 產物補齊（`flutter pub get`）、CAS 重試沿用、紅燈回放 ref、每套件結果行、`[合併閘門]` 開始／預檢／結束行與結果字樣、持有者疑似卡住時的結束碼 125：見 `references/subcommands.md`〈閘門執行細節〉。
 - `--skip-gate <理由>`：略過閘門，理由必填並寫入 `.claude/logs/worktree-merge.log`。
 - 閘門不執行的合併前檢查：分支改到 `.claude/skills/line-board/` 時，PM 在執行 `merge` 前依 `.claude/skills/line-board/SKILL.md`〈合併前型別檢查（手動）〉跑 `tsc` 並讀 rc，未通過不合併。閘門不跑是因為平台型別只在互動式 `--plugin-dir` 啟動時產生，快照內沒有；這一步掛在合併收尾，不依賴派發 prompt 提醒。
-- **接行偵測（IMP-LLM-013，預設只警告）**：`MergeGate.__call__` 在算出改動範圍後、判定免跑與否之前，對 `base..合併 commit` 掃描（`scripts/line_join_scan.py`，改動不在全套件範圍內也掃）：(a) 同一 hunk 內被刪的相鄰兩行 a、b，新增行等於「a 的非空前綴 + b」即報 `join`；(b) 改過的 .py 做字串正規化後的 AST 比對，結構有變且被刪的程式行文字出現在新版註解報 `py-comment`，新版無法解析而舊版可解析報 `py-syntax`，只改字串或註解不報。輸出 `[合併前掃描] WARNING：疑似接行…｜<路徑>:<行>｜…` 到 stdout 與 stderr，**不改變閘門結果**。環境變數 `LINE_JOIN_SCAN=off` 關閉。掃描自身失敗寫 stderr 後放行。
-  - 看到警告時：PM 在合併前以 `git diff <base>..<分支> -- <路徑>` 看該行。真接行就回分支補回換行再合併；確屬刻意（合併兩行、把程式碼改成註解）則直接合併，不需豁免標記，警告僅供核對。
-  - 誤報來源：刻意把兩行合成一行的重排、刻意把程式行註解掉。
-  - 阻擋語意（警告改為擋合併）屬收緊，須先向主控申報、取得放行後才實作；目前未實作。
-  - 未涵蓋：Edit 插入時切斷一行、後半段錯置他處的反向變體。
+- **接行偵測（預設只警告，不改變閘門結果）**：輸出出現 `[合併前掃描] WARNING：疑似接行…` 時，合併前依 `references/subcommands.md`〈接行偵測（IMP-LLM-013）〉判讀並處置；`LINE_JOIN_SCAN=off` 關閉。
 
 ---
 

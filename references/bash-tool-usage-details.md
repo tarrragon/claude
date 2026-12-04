@@ -228,6 +228,17 @@ exit code 是整數固定值，**任何截斷、過濾、回吐都改不動它**
 
 不以 `[verify]` 行為主判據的理由：它包在 `try` / `except OSError: pass` 內，重讀檔案失敗時靜默不印，屬「幾乎總在」而非「保證總在」；exit code 無此例外。
 
+**管線中讀結束碼：zsh 用 `pipestatus`，沒有 `PIPESTATUS`**。zsh 的管線結束碼陣列是小寫 `pipestatus`，索引從 1 起算；bash 的 `PIPESTATUS` 在 zsh 中未定義，展開為空字串且不報錯。2026-12-03 主控以 `git push -q origin main 2>&1 | tail -5; echo push rc=${PIPESTATUS[0]}` 讀推送結束碼，印出 `push rc=`（空值），推送成敗無從分辨，最後以 `git rev-parse HEAD` 與 `git ls-remote` 比對 hash 才確認。最小重現（zsh 5.9）：
+
+```
+$ false | cat; echo "PIPESTATUS=[${PIPESTATUS[0]}] pipestatus=[${pipestatus[1]}]"
+PIPESTATUS=[] pipestatus=[1]
+$ bash -c 'false | cat; echo "PIPESTATUS=[${PIPESTATUS[0]}]"'
+PIPESTATUS=[1]
+```
+
+寫入類 CLI 優先用上方 `out=$(...); rc=$?` 的寫法，不經管線就不需要管線結束碼；必須經管線時，zsh 寫 `${pipestatus[1]}`，或在命令前加 `setopt pipefail`。此項不加列到自動載入層：Action 第 0 項的寫法已避開管線，加列只為少數必須經管線的情況付每回合成本。
+
 **這一項同時補上 `tool-output-trust` 規則 3 的一個覆蓋缺口**，值得單獨記一句：該規則要求「關鍵事實用無法腦補的固定值交叉驗證」，但其四個例子（`git rev-parse`／`test -f`／`grep -c`／`git status --porcelain`）**全部是唯讀查證，寫入這一側是空的**。三次事故的共通形態是「以輸出外觀判定自己的寫入是否成功」，而三次的救援都是事後才補做固定值查證（`grep -c` 回 0）。`rc` 只是把同一件事從事後前移到當下。此缺口屬規則 3 的適用範圍問題，不是規則二的子項。
 
 ### 輸出過濾泛化：grep 白名單／`-v` 同樣選擇性移除警告行（第二、三實例）
@@ -261,8 +272,22 @@ $ <上述命令> 2>&1 | tail -2
 | 過濾方式 | 風險 | 修正 |
 |---------|------|------|
 | `tail -N` | 錯誤前綴在頭部時被切掉 | 改 `head` 或 `head`+`tail` 兩段皆取 |
-| grep 白名單（只留符合詞的行） | 警告用詞與白名單詞不同時被濾掉 | 白名單須含 `WARNING\|Error\|Traceback` |
+| grep 白名單（只留符合詞的行） | 警告用詞與白名單詞不同時被濾掉；大小寫不同時同樣被濾掉 | 不分大小寫：`grep -i 'warning\|error\|traceback'` |
 | `grep -v`（濾掉符合詞的行） | 排除詞誤命中警告行的部分內容 | 排除規則收斂到已知的雜訊行樣式，不用寬鬆關鍵字 |
+
+**白名單要不分大小寫（第四實例，2026-11-19）**：argparse 的參數錯誤以小寫 `error:` 開頭，區分大小寫的白名單 `WARNING\|Error\|Traceback` 比對不到。主控以 `grep -E 'WARNING|Error|Traceback|OK'` 過濾 `ticket create` 的輸出，usage 行與 `error:` 行全被濾掉，只剩 `rc=2`，看不到缺哪個必填參數。最小重現：
+
+```
+$ python3 -c 'import argparse;p=argparse.ArgumentParser(prog="x");p.add_argument("--a",required=True);p.parse_args([])' > out.txt 2>&1; echo rc=$?
+rc=2
+$ cat out.txt
+usage: x [-h] --a A
+x: error: the following arguments are required: --a
+$ grep -c 'WARNING\|Error\|Traceback' out.txt
+0
+$ grep -i 'warning\|error\|traceback' out.txt
+x: error: the following arguments are required: --a
+```
 
 **適用邊界**：本節與上一節「截斷方向」共用同一機制（依內容特徵選擇性移除），上一節聚焦 `tail` 單一過濾手段，本節泛化至任何過濾手段；兩節合併適用範圍見主文 `bash-tool-usage-rules.md` 規則二「輸出過濾方向」條款。
 
@@ -283,6 +308,24 @@ $ <上述命令> 2>&1 | tail -2
 | 手動餵 hook payload | `printf '%s' "$P" \| <hook>`；先以 `printf '%s' "$P" \| python3 -m json.tool >/dev/null` 確認 payload 合法 |
 
 最小重現與 hook 層對照見 `IMP-LLM-019`。
+
+### zsh 特殊變數不可作迴圈變數或一般變數名
+
+**原則**：zsh 有一批與環境綁定的特殊參數，`for` 迴圈變數與一般變數不取這些名字：`path`（與 `PATH` 綁定的陣列）、`status`（唯讀，等同 `$?`）、`pipestatus`、`argv`、`cdpath`、`fpath`、`manpath`。命名改用帶語意的名字，例如 `file_path`、`rc`。
+
+**Why**：zsh 的 `path` 陣列與 `PATH` 雙向綁定，`for path in ...` 會把 `PATH` 改成最後一個迴圈值，之後同一 shell 的外部命令全部找不到；bash 沒有這個綁定，同一段寫法在 bash 正常。`status` 是唯讀，賦值直接報錯。
+
+**Consequence**：`PATH` 被覆寫後，`head`、`ticket` 等命令以 `command not found`（rc=127）失敗，錯誤出現在迴圈之後的命令，看起來像那個命令沒有安裝。
+
+**最小重現（zsh 5.9）**：
+
+```
+$ zsh -c 'for path in /tmp/a /tmp/b; do :; done; head -1 /etc/hosts; echo rc=$?'
+zsh:1: command not found: head
+rc=127
+$ zsh -c 'for status in 1; do :; done'
+zsh:1: read-only variable: status
+```
 
 ---
 
@@ -871,6 +914,36 @@ git -C "$D" show HEAD:a.txt              # v2 —— 內容被回滾，git log �
 
 ---
 
+## 規則七速查：邊界與收尾
+
+本節收 `bash-tool-usage-rules.md` 規則七的邊界與收尾情境，2026-12-04 自該檔逐字移入（自動載入預算收斂）。主檔只留禁令、正確替代與路由；各情境的機制與最小重現在本檔前面的〈規則七詳細〉各小節。
+
+### 收尾情境（原規則七速查列後半）
+
+**衝突合併的收尾提交同受本規則管轄**：`git merge` 產生衝突後以 `git add -A` / `git add .` / `git commit -a` 完成該合併，會把工作區內與本次合併無關的未暫存編輯一併寫進 merge commit；正確收尾：精確 `git add <衝突檔>` → `git diff --cached --name-only` 核對 index → `GIT_EDITOR=true git merge --continue`（存在 MERGE_HEAD 時 `bare-commit-guard-hook.py` 拒絕裸 `git commit`；`merge --continue` 不接受 `-m`／`--no-edit`，自訂訊息先寫入 `$(git rev-parse --git-path MERGE_MSG)`）。
+
+**cherry-pick、revert、rebase 進行中同理**：存在 CHERRY_PICK_HEAD、REVERT_HEAD，或 rebase 在衝突處停下時，守衛同樣拒絕裸 `git commit`，收尾分別用 `GIT_EDITOR=true git cherry-pick --continue`、`revert --continue`、`rebase --continue`；`rebase -i` 在 edit 停下時新增 commit 屬正常用法，守衛只提醒。非自己發起的進行中操作，停手回報，不代為收尾或放棄（機制見〈進行中操作的裸 commit 收尾〉）。
+
+**禁兩段式合併**：共用 checkout 的合併一步完成，不以 `git merge --no-commit` 開頭後把未收尾的合併留給另一個 session；合併報 `Unable to write index` 視為狀態不一致警報，不直接 commit 完成、不直接重跑合併，處置見 `PC-169`、`IMP-V1-005`。機制與檢查步驟見〈兩段式合併禁令（MERGE_HEAD 空窗）〉。
+
+### 邊界（原主檔三段引言）
+
+> **規則七與代理人票務提交的預設關係**：手動／無票務 CLI 之高衝突路徑仍用規則七三步或隔離索引 CAS（並列加強選項，`GIT_INDEX_FILE` 全程不觸碰共用 index，已驗證實作見 `ticket-md-auto-commit-hook.py`）；**代理人票務提交改以 `ticket track commit`（隔離索引）為預設**，規則七三步降為其 fallback（僅該命令環境性失敗且重跑仍失敗，或不可用時用；範圍判準拒絕不得走 fallback，見 `ticket` skill 的 track-command.md〈Fallback 條件〉）。配方、適用條件與分工見〈規則七詳細〉。
+
+> **規則七核對步驟的粒度邊界（檔案內夾帶）**：`git diff --cached --name-only` 只列檔名，核對粒度為檔案層級——`git add` 的最小單位即整個檔案，目標檔本身已含他人未 stage 的編輯時，該編輯隨精確 add 一併進入 index，核對必然通過，對此無鑑別力（機制與 PC-BAL-008「變體：檔案級共用」同源）。**不改變規則七既有禁止事項**，pathspec / `--only` / `-o` / `-i` 仍全數禁用。append-only 共用檔（如 `docs/work-logs/topic-assignments.txt`，每次 `ticket create` 皆追加一行，屬結構性熱點）建議：`git add --patch` 逐 hunk 挑選，或約定由單一方負責提交該檔。完整機制見〈規則七核對步驟的粒度邊界：檔案內夾帶〉。
+
+> **規則七核對步驟的版本邊界（過期 index 快照）**：核對步驟驗證 index 含哪些檔案，不驗證這些 entry 有多新。`git add` 後 HEAD 若由其他路徑前進（他方以隔離索引 CAS 提交同一檔案、`merge` / `rebase` / `pull`），既有 index entry 相對新 HEAD 即成舊版本，檔名層級與最新內容無從區分——核對通過、裸 commit 回滾檔案內容、`git log` 外觀正常，全程無訊號。此路徑不需任何一方違反規則七（另一條路徑是 pathspec 提交後不寫回共用 index，殘留過期 entry）。**偵測**：`git show :<path>` 與 `git show HEAD:<path>` 比對，難判斷時加 `cat <path>` 構成三平面。**處置**：`git restore --staged <path>` 重設回 HEAD 後重新精確 add。**不改變規則七既有禁止事項**。完整機制與最小重現見〈規則七核對步驟的版本邊界：過期 index 快照〉。**隔離索引 CAS 路徑不僅有同型風險、且會主動製造它**：CAS 推進 HEAD 後，共用 index 中與該次提交重疊的既有 entry 全部相對新 HEAD 過期，成因是自己剛完成的 CAS，非他方並行寫入；防線分別在配方步驟內（基準一律釘選 `$OLD_HEAD` 變數，不寫 `HEAD` 符號）與配方收尾（CAS 成功後清理過期 entry）。完整條文見〈隔離索引 CAS 的時間維度要件：基準釘選與收尾清理〉。
+
+### 檢查清單（原主檔統一檢查清單的規則七情境項）
+
+- [ ] 目標檔是 append-only 共用檔（如 `topic-assignments.txt`）且他人可能有未 stage 的行？→ 核對只驗檔名無法鑑別檔內夾帶，改用 `git add --patch` 挑 hunk 或約定單一方提交（規則七邊界）
+- [ ] `git merge` 產生衝突，準備以 `git add -A` / `git add .` / `git commit -a` 收尾？→ 廣域 staging 會把工作區內與本次合併無關的未暫存編輯寫進 merge commit，改精確 `git add <衝突檔>` + 核對 index + `GIT_EDITOR=true git merge --continue`（規則七）
+- [ ] 裸 `git commit` 被拒，訊息指出 cherry-pick、revert 或 rebase 進行中？→ 自己發起的改用對應的 `GIT_EDITOR=true git <操作> --continue`；非自己發起的停手回報，不收尾也不 `--abort`（規則七）
+- [ ] 準備 `git merge --no-commit`，或把未收尾的合併留給另一個 session？→ 合併一步完成；同一 session 解完衝突並以 `git merge --continue` 收尾屬合法，不用裸 `git commit`；合併報 `Unable to write index` 不直接 commit 或重跑，依 `PC-169`、`IMP-V1-005` 處置（規則七）
+- [ ] `git add` 與裸 commit 之間 HEAD 可能已被他方前進（並行環境常態）？→ 核對只驗檔名無法鑑別 index entry 過期，commit 前比對 `git show :<path>` 與 `git show HEAD:<path>`，判定過期則 `git restore --staged <path>` 後重新 add（規則七邊界）
+
+---
+
 ## 規則八詳細：CJK 資料聚合統計加 LC_ALL=C（locale collation 陷阱）
 
 ### 問題根源
@@ -940,6 +1013,9 @@ LC_ALL=C sort /tmp/t.txt | LC_ALL=C uniq -c
 
 ---
 
+**Last Updated**: 2026-12-04
+**Version**: 1.25.0 — 新增〈規則七速查：邊界與收尾〉：自 `bash-tool-usage-rules.md` 逐字移入規則七速查列的收尾情境、三段邊界引言與 5 條規則七情境檢查項（主檔自動載入預算收斂）；引言內原指向「details.md 某節」的引用改為本檔小節名
+**Version**: 1.24.0 — 規則二補三段：〈輸出過濾泛化〉的白名單改為不分大小寫並附 argparse 小寫 `error:` 的最小重現（第四實例）；〈Action 第 0 項〉補 zsh 管線結束碼用 `pipestatus`、沒有 `PIPESTATUS`；新增〈zsh 特殊變數不可作迴圈變數或一般變數名〉（`path` 覆寫 `PATH`、`status` 唯讀），各附最小重現。
 **Last Updated**: 2026-11-20
 **Version**: 1.23.0 — 規則二新增小節〈顯示與轉送擷取的輸出：用 `printf '%s'`，不用 `echo`〉：zsh 內建 `echo` 預設展開反斜線跳脫，顯示時反斜線路徑失真，轉送 JSON payload 時成為無效 JSON 而使 hook 輸出與放行同形；附三種用途的替代寫法，最小重現路由 `IMP-LLM-019`。
 **Last Updated**: 2026-10-30

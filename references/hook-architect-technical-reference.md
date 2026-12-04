@@ -770,6 +770,25 @@ exit 2  # 阻止操作（Hook 要求 CLI 不執行該動作）
 > **注意**：`__main__` 區塊是 CLI 測試入口，不經過 Hook 系統，exit 1 是正確的 CLI 語義。
 > Hook 執行路徑中不以 `sys.exit(1)` 表達業務結果（提醒走 `additionalContext`，阻擋走 exit 2），exit 1 保留給 hook 本身失敗。
 
+### 提醒與阻擋訊息標明依據的規則路徑
+
+**慣例**：hook 的提醒訊息與阻擋訊息，凡是在執行某條規則，就在訊息內寫出該規則檔的完整路徑（從 `.claude/` 起算）與條款名稱。寫法：`依據：.claude/rules/core/tool-selection.md 規則 1`。同一路徑另寫進模組 docstring 的「對應規則」一行。
+
+**Why**：規則條文改動後，執行它的 hook 訊息與判定可能隨之過期。hook 原始碼含規則檔路徑時，以該路徑字串搜尋 hook 原始碼即可找出受影響的 hook；不含路徑時，這個對照只能靠人記得。
+
+**Consequence**：訊息不標路徑的 hook，規則改了也找不到它。讀者（模型或用戶）看到阻擋時也無法回到條文確認判定是否仍然成立。
+
+**Action**：
+
+| 情況 | 寫法 |
+|------|------|
+| 執行 `rules/`、`pm-rules/` 或某個 SKILL.md 的條文 | 訊息與 docstring 都寫完整路徑加條款名稱 |
+| 依據只在 references、methodologies 或 error-pattern | 寫那份檔的完整路徑；error-pattern 編號可並列，但不取代路徑 |
+| 沒有成文規則（純技術防護，例如環境檢查） | docstring 寫「無規則依據」與防護理由，訊息不必標路徑 |
+| 一支 hook 執行多條規則 | 每種訊息各自標它依據的那一條，不在檔頭一次列全部 |
+
+新寫的 hook 照此撰寫；既有 hook 的補標另以盤點表排序處理，不在修改無關功能時順手補。
+
 ---
 
 ## 輸出模板
@@ -1010,7 +1029,8 @@ if __name__ == "__main__":
 
 ---
 
-**Last Updated**: 2026-11-12
+**Last Updated**: 2026-12-04
+**Version**: 「錯誤處理」新增「提醒與阻擋訊息標明依據的規則路徑」小節：hook 執行某條規則時，訊息與 docstring 寫出規則檔完整路徑與條款名稱，使規則改動後能以路徑字串反查受影響的 hook；無成文規則者在 docstring 寫「無規則依據」；既有 hook 依盤點表排序補標，不在無關修改時順手補。
 **Version**: 「deny 輸出失敗語意」的「fail_closed 只用於不可逆守衛」一列補判準邊界：能用 git 回復、只是移動成本高的不算不可逆；放行的變更落在多 session 共用主 checkout、可能被他 session 提交吸入而需跨 session 追查者，視同不可逆；經 dispatcher 分派或每次都執行的 hook 不整支宣告 fail_closed，改為確認高風險情境後只在該分支內判定失敗時阻擋（來源：具 DENY 能力 hook 的 fail-open 可逆性逐支盤點，主控裁定 2026-11-12）。
 **Version**: 新增「靜態解析命令的守衛：parser differential 的處置判準」章節：先確認守衛定位（防誤用層或對抗層），防誤用層對實際用過的繞過補偵測、僅刻意構造才觸發者記為殘留風險並以判定日誌稽核；配套要求判定日誌、擴大解析時模擬賦值生效條件、deny 訊息禁止換寫法重試、收緊前反查文件範例（來源：用戶裁定，2026-10-20）。
 **Version**: 「deny 輸出失敗語意」必載表補一列：經 hook-dispatcher 分派的 hook 增刪 `fail_closed=True` 時，同一 commit 同步 `FALLBACK_FAIL_CLOSED_GUARDS`，並於本機提交前執行 `tests/test_hook_dispatcher_fail_closed.py`（漏同步原本要到合併閘門才發現）；小節標題改為不寫死數量的「必載項目」。

@@ -249,7 +249,7 @@ catch (e) {
 ## 相關規則
 
 - .claude/rules/core/quality-baseline.md - 規則 4：Hook 失敗必須可見（異常雙通道）
-- .claude/references/quality-go.md - Go 後端可觀測性要求
+- `code-quality` skill 的 Go 語言包 - Go 後端可觀測性要求
 - .claude/references/quality-dart.md - Flutter 前端可觀測性要求
 - .claude/references/hook-system-reference.md「撰寫紀律：掃描 / 路徑 / 執行事實」紀律三 - 需要「是否執行過/執行了幾次」等執行事實時讀日誌內容或專用狀態檔，禁止以檔案數/存在性/mtime 等檔案系統狀態回推；與本文件規則 1（生命週期階段日誌）互補——規則 1 定義該寫什麼日誌，紀律三定義該讀日誌而非猜檔案系統狀態
 

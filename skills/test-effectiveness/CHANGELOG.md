@@ -1,6 +1,8 @@
 # test-effectiveness 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 2.1.1 — 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
 
 **Version**: 2.1.0 — 驗證手段章新增「免費的變異：修復前的紅綠分佈」小節：修 bug 時缺陷本身即變異，新測試修復前的紅綠界線與缺陷邊界是否重合可單獨作為測試有效性證據，且不需注入與還原；三種分佈的判讀與適用邊界一併寫明。
 **Last Updated**: 2026-08-03

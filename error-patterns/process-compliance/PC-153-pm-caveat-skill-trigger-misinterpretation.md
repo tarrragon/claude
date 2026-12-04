@@ -39,7 +39,7 @@ created: 2026-05-20
 
 ### L1（規則層缺口）
 
-`.claude/rules/core/pm-role.md` 原無 caveat 區塊訊號優先序的明文定義。PM 預設將 caveat 區塊視為單一決策單位（整段不回應），未要求逐一評估內部訊號。本 PC 觸發後已補入「Caveat 區塊訊號判讀規則」章節作為防護。
+`.claude/pm-rules/pm-role.md` 原無 caveat 區塊訊號優先序的明文定義。PM 預設將 caveat 區塊視為單一決策單位（整段不回應），未要求逐一評估內部訊號。本 PC 觸發後已補入「Caveat 區塊訊號判讀規則」章節作為防護。
 
 ### L2（訊號設計不對稱）
 

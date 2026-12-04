@@ -352,6 +352,16 @@ def _read_script(head: str, cwd: Optional[str], cd: Optional[str]) -> Optional[s
         return None
 
 
+def _read_scripts(head: str, env: dict, cwd: str, cd: Optional[str]) -> Optional[List[str]]:
+    """腳本路徑先依同命令賦值展開，再讀各可能路徑的原文。
+    展開超限、任一展開結果讀不到（含未定義變數、命令替換）時回 None，呼叫端維持阻擋側。"""
+    heads = _expand_text_variants(head, env)
+    if not heads:
+        return None
+    texts = [_read_script(h, cwd, cd) for h in heads]
+    return None if any(t is None for t in texts) else texts
+
+
 def _python_argvs(tokens: List[str], env: dict):
     """python 命令列引數（含 argv[0]）對所有可能值組合的展開，回傳 (argv 清單或 None, 是否超限)。
     非 stdin／-c 形態回 (None, False)。"""
@@ -372,13 +382,26 @@ def _python_argvs(tokens: List[str], env: dict):
     return [[head] + list(combo) for combo in itertools.product(*per_token)], False
 
 
-def _python_sources(tokens: List[str], bodies: List[str]) -> List[str]:
-    """python 陳述的可解析原始碼：-c 後的引數（引號已剝除）與 heredoc 正文。"""
+def _python_sources(tokens: List[str], bodies: List[str],
+                    expand: Optional[List[bool]] = None, env: Optional[dict] = None) -> tuple:
+    """python 陳述的可解析原始碼：-c 後的引數（引號已剝除）與 heredoc 正文。
+    -c 引數若非整個單引號（shell 會展開），依同命令賦值展開，每個可能結果各成一份。
+    回傳 (原始碼清單, 展開是否超限)；超限由呼叫端以必擋替身處理。"""
     sources = list(bodies)
+    overflow = False
     for i, tok in enumerate(tokens[:-1]):
         if tok == "-c" or (tok.startswith("-") and not tok.startswith("--") and tok.endswith("c")):
-            sources.append(tokens[i + 1])
-    return sources
+            code = tokens[i + 1]
+            if expand is not None and env is not None and expand[i + 1]:
+                variants = _expand_text_variants(code, env)
+                if variants is None:
+                    overflow = True
+                    sources.append(code)
+                else:
+                    sources.extend(variants)
+            else:
+                sources.append(code)
+    return sources, overflow
 
 _PYTHON_NAME = re.compile(r"python[\d.]*")
 _SHELL_NAMES = frozenset({"sh", "bash", "zsh"})
@@ -388,12 +411,14 @@ _HEREDOC_DELIM_STOP = frozenset(" \t\r\n;|&()<>")
 class _Statement:
     """一個以 | ; & 換行 ( ) 切出的陳述。"""
 
-    __slots__ = ("tokens", "targets", "bodies", "start", "end", "pre", "before", "after")
+    __slots__ = ("tokens", "expand", "targets", "bodies", "quoted", "start", "end", "pre", "before", "after")
 
     def __init__(self, start: int) -> None:
         self.tokens: List[str] = []    # 引號已剝除的 token（不含重導向目標）
+        self.expand: List[bool] = []   # 與 tokens 逐項對應：shell 是否會對該 token 做變數展開（整個 token 為單引號者為 False）
         self.targets: List[str] = []   # 輸出重導向目標
         self.bodies: List[str] = []    # 此陳述宣告的 heredoc 正文
+        self.quoted: List[bool] = []   # 與 bodies 逐項對應：結束標記是否加引號（加引號則正文不做 shell 展開）
         self.start = start
         self.end = start
         self.pre = ""                  # 此陳述之前累積的括號邊界字元（只含 "(" 與 ")"）
@@ -402,22 +427,25 @@ class _Statement:
 
 
 def _read_heredoc_delimiter(command: str, i: int):
-    """從 i 讀 heredoc 結束標記（去引號與反斜線），回傳 (word, 下一位置)。"""
+    """從 i 讀 heredoc 結束標記（去引號與反斜線），回傳 (word, 下一位置, 是否加引號)。"""
     n = len(command)
     word: List[str] = []
+    quoted = False
     while i < n and command[i] not in _HEREDOC_DELIM_STOP:
         c = command[i]
         if c not in "'\"\\":
             word.append(c)
+        else:
+            quoted = True
         i += 1
-    return "".join(word), i
+    return "".join(word), i, quoted
 
 
 def _read_heredoc_bodies(command: str, pos: int, pending):
     """自 pos（換行後）依序讀取每個 pending heredoc 的正文，回傳 (bodies, 新位置)。"""
     n = len(command)
     bodies: List[str] = []
-    for strip_tabs, word in pending:
+    for strip_tabs, word, _quoted in pending:
         lines: List[str] = []
         while pos <= n:
             eol = command.find("\n", pos)
@@ -445,10 +473,11 @@ def _parse_statements(command: str) -> List[_Statement]:
     pending: list = []
     parens = ""  # 尚未歸屬任何陳述的括號邊界字元
     seps = ""    # 尚未歸屬任何陳述的全部邊界字元
+    tok_expand = False  # 目前 token 含單引號以外的成分（shell 會展開變數）
     i = 0
 
     def flush() -> None:
-        nonlocal buf, has_tok, redirect
+        nonlocal buf, has_tok, redirect, tok_expand
         if not has_tok:
             return
         text = "".join(buf)
@@ -460,9 +489,11 @@ def _parse_statements(command: str) -> List[_Statement]:
             cur.targets.append(text)
         elif redirect != "skip":
             cur.tokens.append(text)
+            cur.expand.append(tok_expand)
         redirect = None
         buf = []
         has_tok = False
+        tok_expand = False
 
     def end_statement(end_pos: int, next_start: int, boundary: str = "") -> None:
         nonlocal cur, redirect, parens, seps
@@ -490,6 +521,7 @@ def _parse_statements(command: str) -> List[_Statement]:
         if m:
             buf.append(m.group())
             has_tok = True
+            tok_expand = True
             i = m.end()
         elif c == "'":
             j = command.find("'", i + 1)
@@ -503,16 +535,19 @@ def _parse_statements(command: str) -> List[_Statement]:
                 j += 2 if command[j] == "\\" else 1
             buf.append(command[i + 1:min(j, n)])
             has_tok = True
+            tok_expand = True
             i = j + 1
         elif c == "\\":
             if i + 1 < n and command[i + 1] != "\n":
                 buf.append(command[i + 1])
                 has_tok = True
+                tok_expand = True
             i += 2
         elif c == "\n":
             if pending:
                 bodies, nxt = _read_heredoc_bodies(command, i + 1, pending)
                 cur.bodies.extend(bodies)
+                cur.quoted.extend(q for _t, _w, q in pending)
                 pending = []
                 end_statement(i, nxt)
                 i = nxt
@@ -551,8 +586,8 @@ def _parse_statements(command: str) -> List[_Statement]:
                 i += 1 if strip_tabs else 0
                 while i < n and command[i] in " \t":
                     i += 1
-                word, i = _read_heredoc_delimiter(command, i)
-                pending.append((strip_tabs, word))
+                word, i, quoted = _read_heredoc_delimiter(command, i)
+                pending.append((strip_tabs, word, quoted))
             else:
                 flush()
                 redirect = "skip"
@@ -988,6 +1023,8 @@ _MAX_COMBINATIONS = 16  # 可能值組合數上限；超過視為命中（保守
 # 超限時的替身候選：本身即落在 lib/ 受限範圍，使超限必然被擋下
 _OVERFLOW_PATH = "lib/_bash_guard_combination_overflow"
 _SLOT = re.compile(r"^~(?=/|$)|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+# 文字內的變數參照（不含 ~，跳過反斜線跳脫的 \$）：shell 對不加引號 heredoc 正文的展開範圍
+_TEXT_SLOT = re.compile(r"(?<!\\)\$\{([A-Za-z_][A-Za-z0-9_]*)\}|(?<!\\)\$([A-Za-z_][A-Za-z0-9_]*)")
 # 複合命令（賦值可能不執行或重複執行）的開頭／結尾字，及其子句連接字
 _COMPOUND_OPEN = frozenset({"if", "while", "until", "for", "select", "case", "{"})
 _COMPOUND_CLOSE = frozenset({"fi", "done", "esac", "}"})
@@ -1008,10 +1045,11 @@ def _slot_options(m, env: dict) -> List[str]:
     return list(dict.fromkeys(out))
 
 
-def _expand_all(raw: str, env: dict) -> Optional[List[str]]:
+def _expand_all(raw: str, env: dict, pattern=None) -> Optional[List[str]]:
     """raw 內所有 $VAR／${VAR}／開頭 ~ 對各變數可能值的全部組合展開。
-    組合數超過 _MAX_COMBINATIONS 或牽涉超限變數時回傳 None（呼叫端視為命中）。"""
-    matches = list(_SLOT.finditer(raw))
+    組合數超過 _MAX_COMBINATIONS 或牽涉超限變數時回傳 None（呼叫端視為命中）。
+    pattern 預設為 _SLOT（含開頭 ~）；多行文字（heredoc 正文）改傳 _TEXT_SLOT。"""
+    matches = list((pattern or _SLOT).finditer(raw))
     if not matches:
         return [raw]
     options = [_slot_options(m, env) for m in matches]
@@ -1032,6 +1070,12 @@ def _expand_all(raw: str, env: dict) -> Optional[List[str]]:
         parts.append(raw[pos:])
         results.append("".join(parts))
     return list(dict.fromkeys(results))
+
+
+def _expand_text_variants(text: str, env: dict) -> Optional[List[str]]:
+    """文字（如不加引號 heredoc 正文）依同命令先前賦值做 shell 變數展開，回傳全部可能結果。
+    超限時回傳 None，由呼叫端以必擋替身處理。可共用於其他「文字內含變數」的入口。"""
+    return _expand_all(text, env, _TEXT_SLOT)
 
 
 def _expand_candidate(raw: str, env: dict) -> List[str]:
@@ -1118,6 +1162,24 @@ def _inline_script(toks: List[str]) -> Optional[str]:
     return None
 
 
+def _heredoc_texts(stmt, env: dict) -> tuple:
+    """陳述的 heredoc 正文；不加引號者依 env 展開（每個可能結果各成一份），
+    加引號者原樣保留。回傳 (正文清單, 展開是否超限)。"""
+    texts: List[str] = []
+    overflow = False
+    for i, body in enumerate(stmt.bodies):
+        quoted = stmt.quoted[i] if i < len(stmt.quoted) else True
+        variants = None if quoted else _expand_text_variants(body, env)
+        if quoted:
+            texts.append(body)
+        elif variants is None:
+            overflow = True
+            texts.append(body)
+        else:
+            texts.extend(variants)
+    return texts, overflow
+
+
 def _collect_candidates(command: str, depth: int, dirs: Optional[List[Optional[str]]] = None,
                         base_cd: Optional[str] = "",
                         opaque: Optional[List[str]] = None,
@@ -1155,26 +1217,32 @@ def _collect_candidates(command: str, depth: int, dirs: Optional[List[Optional[s
             candidates.extend(_expand_candidate(c, env))
         names = [_basename(t) for t in stmt.tokens]
         if any(_PYTHON_NAME.fullmatch(name) for name in names):
-            for text in [command[stmt.start:stmt.end]] + stmt.bodies:
+            bodies, body_overflow = _heredoc_texts(stmt, env)
+            if body_overflow:
+                candidates.append(_OVERFLOW_PATH)
+            for text in [command[stmt.start:stmt.end]] + bodies:
                 candidates.extend(_python_write_targets(text))
             # ast 追蹤變數持有的字面路徑；解析失敗時只保留上列 regex 結果（不放寬、不改擋）
             argvs, overflow = _python_argvs(stmt.tokens, env)
             if overflow:
                 candidates.append(_OVERFLOW_PATH)
-            sources = _python_sources(stmt.tokens, stmt.bodies)
+            sources, source_overflow = _python_sources(stmt.tokens, bodies, stmt.expand, env)
+            if source_overflow:
+                candidates.append(_OVERFLOW_PATH)
             parts = _python_argv_parts(stmt.tokens)
             head = _script_head(parts)
             # 未給 cwd（日誌輔助、第二層檢查）時無從判斷腳本是否讀得到，不走腳本分支
             if head is not None and cwd is not None:
-                script_text = _read_script(head, cwd, cur_cd)
-                if script_text is not None:
+                script_texts = _read_scripts(head, env, cwd, cur_cd)
+                if script_texts is not None:
                     # 腳本檔只採可判定的寫入目標（常數或 argv 展開）。目標不明的寫入
                     # （如狀態檔的 os.replace(tmp, path)）不走命令 token 線索：既有腳本
                     # 的參數常含 .claude/ 路徑，套用線索會誤擋 run-with-timeout 等例行包裝
-                    for argv in (argvs if argvs is not None else [None]):
-                        analysis = _ast_analyze(script_text, argv)
-                        if analysis is not None:
-                            candidates.extend(analysis[0])
+                    for script_text in script_texts:
+                        for argv in (argvs if argvs is not None else [None]):
+                            analysis = _ast_analyze(script_text, argv)
+                            if analysis is not None:
+                                candidates.extend(analysis[0])
                 else:
                     # 腳本讀不到：無從分析寫入呼叫，argv 中落在受限範圍的字面路徑納入候選
                     candidates.extend(_scope_evidence(_clue_texts(parts[1], env)))

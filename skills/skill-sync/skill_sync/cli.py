@@ -997,8 +997,65 @@ def _reject_override_pull(skill_dir: Path, name: str, discard_local: bool) -> No
     sys.exit(1)
 
 
-def _read_sync_base(skill_dir: Path) -> str | None:
-    """讀取上次同步基準雜湊；從未成功 pull/push 過的 skill（無此檔）回傳 None。"""
+SYNC_HISTORY_MAX = 50
+SYNC_HISTORY_RELPATH = Path("skill-sync") / "sync-history.json"
+
+
+def _sync_history_file(skill_dir: Path) -> Path | None:
+    """共用同步歷史檔路徑：<git common dir>/skill-sync/sync-history.json。
+
+    所有 linked worktree 與主 checkout 共用同一個 common dir，worktree 內 pull 記下的
+    基準因此不隨 worktree 清理消失。以 skill_dir 的父目錄為 git 查詢起點（不依賴 cwd，
+    與 `_resolve_shared_state_root` 同一個 common-dir 判準）；非 git 環境、查詢失敗或
+    common dir 不是目錄時回傳 None，呼叫端退回 skill 目錄內的 `.skill-sync-base`。
+    """
+    start = skill_dir.parent
+    if not start.is_dir():
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=start,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        print(
+            f"Warning: git rev-parse --git-common-dir failed ({type(e).__name__}: {e}); "
+            f"sync history falls back to {SKILL_SYNC_BASE_MARKER}",
+            file=sys.stderr,
+        )
+        return None
+    if result.returncode != 0:
+        return None  # 非 git 環境屬預期情形，靜默退回舊行為
+    common = Path(result.stdout.strip())
+    if not common.is_absolute():
+        common = start / common
+    common = common.resolve()
+    if not common.is_dir():
+        return None
+    return common / SYNC_HISTORY_RELPATH
+
+
+def _load_history_file(path: Path) -> dict[str, list[str]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        print(f"Warning: cannot read {path} ({type(e).__name__}: {e}); ignoring", file=sys.stderr)
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        k: [h for h in v if isinstance(h, str)]
+        for k, v in data.items()
+        if isinstance(v, list)
+    }
+
+
+def _read_legacy_base(skill_dir: Path) -> str | None:
     base_file = skill_dir / SKILL_SYNC_BASE_MARKER
     if not base_file.is_file():
         return None
@@ -1009,9 +1066,47 @@ def _read_sync_base(skill_dir: Path) -> str | None:
     return text or None
 
 
+def _read_sync_history(skill_dir: Path) -> list[str]:
+    """已同步雜湊清單（舊到新）：既有 `.skill-sync-base`（視為最舊一筆）∪ 共用清單。"""
+    history: list[str] = []
+    legacy = _read_legacy_base(skill_dir)
+    if legacy:
+        history.append(legacy)
+    path = _sync_history_file(skill_dir)
+    if path is not None:
+        for h in _load_history_file(path).get(skill_dir.name, []):
+            if h in history:
+                history.remove(h)
+            history.append(h)
+    return history
+
+
+def _read_sync_base(skill_dir: Path) -> str | None:
+    """讀取本 checkout 的同步基準（per-checkout base，skill 目錄內標記）；無則 None。"""
+    return _read_legacy_base(skill_dir)
+
+
 def _write_sync_base(skill_dir: Path, content_hash: str) -> None:
-    """寫入同步基準雜湊。呼叫端須先確認本次 pull/push 已成功再呼叫。"""
+    """記錄同步基準：寫本 checkout 的 `.skill-sync-base`，git 環境另 append 到共用清單。
+
+    呼叫端須先確認本次 pull/push 已成功再呼叫。
+    """
+    previous_base = _read_legacy_base(skill_dir)
     (skill_dir / SKILL_SYNC_BASE_MARKER).write_text(content_hash + "\n", encoding="utf-8")
+    path = _sync_history_file(skill_dir)
+    if path is None:
+        return
+    data = _load_history_file(path)
+    existing = data.get(skill_dir.name, [])
+    if previous_base and previous_base not in existing:
+        existing = [previous_base, *existing]  # 遷移：舊標記先併入清單再被覆寫
+    entries = [h for h in existing if h != content_hash]
+    entries.append(content_hash)
+    data[skill_dir.name] = entries[-SYNC_HISTORY_MAX:]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _record_sync_base(skill_dir: Path) -> None:
@@ -1053,21 +1148,43 @@ def _refresh_stale_sync_base(skills_dir: Path, up_to_date_names: Iterable[str]) 
 
 
 def _resolve_diverge_direction(
-    base_hash: str | None, local_hash: str, remote_hash: str
+    base_history: str | list[str] | None,
+    local_hash: str,
+    remote_hash: str,
+    checkout_base: str | None = None,
 ) -> str:
-    """依同步基準，將一組已知分歧（local_hash != remote_hash）的雙方雜湊判定方向。
+    """依同步歷史（已同步雜湊清單，舊到新），將已知分歧的雙方雜湊判定方向。
 
-    回傳 "pull" / "push" / "conflict" / "unknown" 四態之一：無 base（從未同步過）
-    -> "unknown"，維持現行「方向未知，需人工判斷」輸出；local 未變（仍等於 base）
-    而 remote 變了 -> "pull"；反向 -> "push"；兩邊皆偏離 base -> "conflict"（雙方
-    各自獨立演化，非單向落後，才是真正需要人工比對內容的情況）。呼叫端須確保
-    local_hash != remote_hash（本函式不重複這項前置判斷，只處理已知分歧的情況）。
+    回傳 "pull" / "push" / "conflict" / "unknown"：清單空 -> unknown；local 在清單、
+    remote 不在 -> pull；反之 -> push；兩者皆在：remote 較新 -> pull，否則 conflict
+    （遠端回到較舊的已同步版）；兩者皆不在 -> conflict。傳入單一字串視為單筆清單
+    （與舊單 base 語意相同）。呼叫端須確保 local_hash != remote_hash。
     """
-    if base_hash is None:
+    if base_history is None:
         return "unknown"
-    if local_hash == base_hash:
+    if isinstance(base_history, str):
+        history = [base_history]
+        checkout_base = base_history
+    else:
+        history = list(base_history)
+    if not history:
+        return "unknown"
+    if local_hash not in history:
+        # 共用清單不能證明「remote 沒動過」是相對於本 checkout，只看 per-checkout base
+        if checkout_base is None:
+            return "unknown"
+        return "push" if remote_hash == checkout_base else "conflict"
+    local_in = True
+    remote_in = remote_hash in history
+    if local_in and remote_in:
+        # local 是最新一筆時與舊單 base 語意一致（local==base -> pull），遠端回退到較舊
+        # 版本由 [SUSPECT REVERT] 後續檢查接手標示；local 非最新時才比位置
+        if local_hash == history[-1]:
+            return "pull"
+        return "pull" if history.index(remote_hash) > history.index(local_hash) else "conflict"
+    if local_in:
         return "pull"
-    if remote_hash == base_hash:
+    if remote_in:
         return "push"
     return "conflict"
 
@@ -1245,6 +1362,105 @@ def _remote_extras_deleted_locally(
         return False
 
 
+def _git_blob_sha(content: bytes) -> str:
+    """與 `git hash-object --no-filters` 相同的 blob 雜湊，不呼叫 git。"""
+    header = f"blob {len(content)}\0".encode("ascii")
+    return hashlib.sha1(header + content).hexdigest()
+
+
+def _remote_path_blob_history(repo_url: str, skill_name: str) -> dict[str, set[str]]:
+    """發佈庫歷史中該 skill 每個路徑出現過的 blob sha：{相對路徑: {blob sha}}。
+
+    以 `--filter=blob:none --no-checkout` clone 完整歷史（只取 commit 與 tree
+    metadata，不下載檔案內容），再以 `git log --raw --no-renames` 一次取出每次
+    變更前後的 blob sha。成本與 `_cloned_skill_history` 相同，隨發佈庫全庫歷史
+    長度成長；呼叫端只在本地有遠端沒有的檔時才呼叫。失敗時拋 RuntimeError。
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir) / "repo"
+        clone = subprocess.run(
+            ["git", "-c", "core.autocrlf=false", "clone",
+             "--filter=blob:none", "--no-checkout", repo_url, str(tmp)],
+            capture_output=True, text=True, timeout=REMOTE_FETCH_TIMEOUT_SECONDS,
+        )
+        if clone.returncode != 0:
+            raise RuntimeError(f"git clone failed: {clone.stderr.strip()}")
+        log = subprocess.run(
+            ["git", "-c", "core.quotePath=false", "log", "--raw", "--no-renames",
+             "--no-abbrev", "--format=", "--", f"{skill_name}/"],
+            cwd=tmp, capture_output=True, text=True, timeout=REMOTE_FETCH_TIMEOUT_SECONDS,
+        )
+        if log.returncode != 0:
+            raise RuntimeError(f"git log failed: {log.stderr.strip()}")
+    return _parse_raw_log_blobs(log.stdout, skill_name)
+
+
+def _parse_raw_log_blobs(raw_log: str, skill_name: str) -> dict[str, set[str]]:
+    """解析 `git log --raw --no-renames --no-abbrev` 輸出為 {相對路徑: {blob sha}}。
+
+    每行形如 `:<舊 mode> <新 mode> <舊 sha> <新 sha> <狀態>\\t<路徑>`；新增與刪除
+    的一側為全零 sha，不納入。
+    """
+    prefix = f"{skill_name}/"
+    null_sha = "0" * 40
+    history: dict[str, set[str]] = {}
+    for line in raw_log.splitlines():
+        if not line.startswith(":") or "\t" not in line:
+            continue
+        meta, path = line.split("\t", 1)
+        if not path.startswith(prefix):
+            continue
+        shas = {sha for sha in meta.split()[2:4] if sha != null_sha}
+        history.setdefault(path[len(prefix):], set()).update(shas)
+    return history
+
+
+def _classify_local_only(
+    target: Path, local_only: list[str], history: dict[str, set[str]]
+) -> tuple[list[str], list[str]]:
+    """把只存在本地的檔分成（遠端已刪且本地未改, 遠端已刪但本地改過）。
+
+    歷史上從未出現的路徑屬本地自有檔，兩個清單都不列。本地內容與歷史上任一版
+    blob 相同即視為未改：base 標記只存雜湊、不存檔案清單，無法得知「上次同步時
+    的那一版」，退而以「曾是發佈庫的某一版」判定，本地自行改過的檔不會命中。
+    """
+    deletable: list[str] = []
+    modified: list[str] = []
+    for rel in local_only:
+        known = history.get(rel)
+        if not known:
+            continue
+        try:
+            content = (target / rel).read_bytes()
+        except OSError as e:  # 讀不到就無從證明未改，歸為保留
+            print(f"  [WARNING] cannot read {rel} ({e}); kept", file=sys.stderr)
+            modified.append(rel)
+            continue
+        if _git_blob_sha(content) in known:
+            deletable.append(rel)
+        else:
+            modified.append(rel)
+    return deletable, modified
+
+
+def _remote_deleted_files(
+    repo_url: str, name: str, target: Path, local_only: list[str]
+) -> tuple[list[str], list[str]]:
+    """查發佈庫歷史分類本地多出的檔；查詢失敗時寫 stderr 並全數保留（原行為）。"""
+    if not local_only:
+        return [], []
+    try:
+        history = _remote_path_blob_history(repo_url, name)
+    except Exception as e:  # 歷史查詢是加值判斷，失敗退回「全部保留」
+        print(
+            f"  [WARNING] could not read the publish repo history of '{name}' "
+            f"({type(e).__name__}: {e}); all local-only files are kept",
+            file=sys.stderr,
+        )
+        return [], []
+    return _classify_local_only(target, local_only, history)
+
+
 def _check_suspect_revert(repo_url: str, skill_name: str) -> str | None:
     """對已判定方向為 "pull" 的 skill，檢查 remote 目前內容是否命中該 skill
     某個非最新歷史提交（即回退回一個更舊的版本），命中則回傳可顯示的摘要
@@ -1393,7 +1609,10 @@ def _print_divergence_warning(
     if local_hash is None or remote_hash is None or local_hash == remote_hash:
         return False
     direction = _resolve_diverge_direction(
-        _read_sync_base(local_skill_dir), local_hash, remote_hash
+        _read_sync_history(local_skill_dir),
+        local_hash,
+        remote_hash,
+        _read_sync_base(local_skill_dir),
     )
     warning = _diverge_warning(direction, expected)
     if warning:
@@ -1858,22 +2077,80 @@ def cmd_pull(args: argparse.Namespace) -> None:
         _print_divergence_warning(
             target, compute_content_hash(target), compute_content_hash(source), "pull"
         )
-        print_diff_preview(diff, direction="pull", src=source, dst=target)
+        deletable, modified_kept = _remote_deleted_files(
+            repo_url, name, target, diff["dst_only"]
+        )
+        removed_from_kept = set(deletable) | set(modified_kept)
+        preview = dict(diff)
+        preview["dst_only"] = [rel for rel in diff["dst_only"] if rel not in removed_from_kept]
+        print_diff_preview(preview, direction="pull", src=source, dst=target)
+        _print_remote_deleted(deletable, modified_kept)
 
-        if not diff["added"] and not diff["modified"]:
+        if not diff["added"] and not diff["modified"] and not deletable:
             print(f"\n'{name}' is up to date.")
             _record_sync_base(target)
             return
 
-        if diff["dst_only"]:
-            print(f"\n  Note: {len(diff['dst_only'])} local-only file(s) will be preserved.")
+        kept = len(preview["dst_only"]) + len(modified_kept)
+        if kept:
+            print(f"\n  Note: {kept} local-only file(s) will be preserved.")
 
         if not force:
             _confirm_or_abort()
 
         copied = overlay_copy(source, target, diff)
+        deleted = _delete_remote_deleted(target, deletable)
         _record_sync_base(target)
-        print(f"\nPulled '{name}' to {target} ({copied} file(s) updated)")
+        print(
+            f"\nPulled '{name}' to {target} ({copied} file(s) updated, "
+            f"{deleted} file(s) deleted)"
+        )
+
+
+def _delete_remote_deleted(target: Path, deletable: list[str]) -> int:
+    """刪除 pull 判定可刪的檔，再移除因此變空的上層目錄（只到 skill 根為止）。
+
+    不沿用 push 的 `prune_dst_only`：那支會清掉整棵樹的所有空目錄，在使用者的
+    工作目錄裡會連帶刪掉使用者自建、與本次刪檔無關的空目錄。實際刪除數與預覽
+    承諾數不符時寫 stderr。
+    """
+    deleted = 0
+    for rel in deletable:
+        path = target / rel
+        try:
+            path.unlink()
+        except OSError as e:
+            print(f"  [WARNING] could not delete {rel} ({e})", file=sys.stderr)
+            continue
+        deleted += 1
+        parent = path.parent
+        while parent != target:
+            try:
+                parent.rmdir()  # 非空時拋 OSError，停止往上
+            except OSError:
+                break
+            parent = parent.parent
+    if deleted != len(deletable):
+        print(
+            f"  [WARNING] deleted {deleted} file(s) but preview promised {len(deletable)}",
+            file=sys.stderr,
+        )
+    return deleted
+
+
+def _print_remote_deleted(deletable: list[str], modified_kept: list[str]) -> None:
+    """列出 pull 將刪除的檔，與遠端已刪但本地改過、因此保留的檔。"""
+    if deletable:
+        print(f"  [DEL] {len(deletable)} file(s) deleted on remote, unchanged locally:")
+        for rel in deletable:
+            print(f"    - {rel}")
+    if modified_kept:
+        print(
+            f"  [KEEP] {len(modified_kept)} file(s) deleted on remote but modified locally "
+            "(not deleted; decide whether to delete them by hand):"
+        )
+        for rel in modified_kept:
+            print(f"    ! {rel}")
 
 
 def cmd_push(args: argparse.Namespace) -> None:
@@ -2184,9 +2461,10 @@ def sync_status_report(
     diverged_skills: list[DivergedSkill] = []
     for name, local_display, remote_display in diverged:
         direction = _resolve_diverge_direction(
-            _read_sync_base(skills_dir / name),
+            _read_sync_history(skills_dir / name),
             local_manifest[name]["hash"],
             remote_manifest[name]["hash"],
+            _read_sync_base(skills_dir / name),
         )
         suspect_revert_commit = None
         # 只對已判定為 "pull" 的候選額外查驗——多數健康報告（up_to_date、

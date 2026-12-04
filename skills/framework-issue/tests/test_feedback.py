@@ -82,6 +82,14 @@ def gh_ready(monkeypatch):
     monkeypatch.setattr(gh_common, "check_gh_authenticated", lambda: True)
 
 
+@pytest.fixture(autouse=True)
+def isolated_state(monkeypatch, tmp_path):
+    """狀態檔預設寫到 tmp，測試不寫進 repo 的 docs/。"""
+    path = tmp_path / "feedback-check.json"
+    monkeypatch.setattr(feedback, "DEFAULT_STATE", path)
+    return path
+
+
 def _run_json(capsys, argv, gh):
     rc = feedback.main(argv + ["--json"], gh=gh)
     out = capsys.readouterr().out
@@ -228,3 +236,75 @@ def test_json_flag_changes_output(monkeypatch, capsys, todolist):
     assert json.loads(as_json)["issues"][0]["number"] == 60
     with pytest.raises(json.JSONDecodeError):
         json.loads(text)
+
+
+# --- 上一次回饋檢查的時間窗 ---
+
+LAST_CHECK = "2026-11-09T12:00:00Z"  # 早於 TAG_TIME（2026-11-10T04:00:00Z）
+IN_GAP = "2026-11-09T18:00:00Z"  # 上一次檢查之後、上一版 tag 之前
+
+
+def _write_state(path, checked_at):
+    path.write_text(json.dumps({"checked_at": checked_at}), encoding="utf-8")
+
+
+def test_report_between_last_check_and_tag_is_listed(monkeypatch, capsys, todolist, isolated_state):
+    """E2 正向對照：上一次檢查之後、上一版 tag 之前建立的回報出現在預設輸出。"""
+    monkeypatch.setattr(feedback, "local_tag_time", lambda v: TAG_TIME)
+    _write_state(isolated_state, LAST_CHECK)
+    rc, data = _run_json(capsys, ["--todolist", str(todolist)], FakeGh([_issue(70, IN_GAP)], {70: []}))
+    assert rc == 0
+    assert data["since"] == feedback.parse_time(LAST_CHECK).isoformat()
+    assert data["since_source"].startswith("上一次回饋檢查")
+    assert [r["number"] for r in data["issues"]] == [70]
+
+
+def test_same_report_without_state_falls_outside_window(monkeypatch, capsys, todolist):
+    """E1 對照：同一 fixture 不給狀態檔時界線是 tag，該回報不列出。"""
+    monkeypatch.setattr(feedback, "local_tag_time", lambda v: TAG_TIME)
+    rc, data = _run_json(capsys, ["--todolist", str(todolist)], FakeGh([_issue(70, IN_GAP)], {70: []}))
+    assert rc == 0
+    assert data["since_source"] == "本地 tag"
+    assert data["issues"] == []
+
+
+def test_last_check_later_than_tag_keeps_tag(monkeypatch, capsys, todolist, isolated_state):
+    monkeypatch.setattr(feedback, "local_tag_time", lambda v: TAG_TIME)
+    _write_state(isolated_state, AFTER)
+    rc, data = _run_json(capsys, ["--todolist", str(todolist)], FakeGh())
+    assert rc == 0
+    assert data["since_source"] == "本地 tag"
+
+
+def test_malformed_state_warns_and_uses_tag(monkeypatch, capsys, todolist, isolated_state):
+    monkeypatch.setattr(feedback, "local_tag_time", lambda v: TAG_TIME)
+    isolated_state.write_text("{not json", encoding="utf-8")
+    rc = feedback.main(["--todolist", str(todolist), "--json"], gh=FakeGh())
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert json.loads(captured.out)["since_source"] == "本地 tag"
+    assert "讀不到上一次回饋檢查時間" in captured.err
+
+
+def test_run_records_check_time_and_no_record_skips(monkeypatch, capsys, todolist, isolated_state):
+    """E1：同一 fixture 傳與不傳 --no-record，狀態檔有無寫入不同。"""
+    monkeypatch.setattr(feedback, "local_tag_time", lambda v: TAG_TIME)
+    now = feedback.parse_time("2026-11-20T00:00:00Z")
+    assert feedback.main(["--todolist", str(todolist), "--no-record"], gh=FakeGh(), now=now) == 0
+    assert not isolated_state.exists()
+    assert feedback.main(["--todolist", str(todolist)], gh=FakeGh(), now=now) == 0
+    capsys.readouterr()
+    saved = json.loads(isolated_state.read_text(encoding="utf-8"))
+    assert saved["checked_at"] == now.isoformat()
+    assert saved["since_version"] == "3.2.1"
+
+
+def test_recorded_check_moves_next_boundary(monkeypatch, capsys, todolist, isolated_state):
+    """兩次檢查串起來：第一次記下的時間成為下一版 tag 之後那次檢查的界線。"""
+    monkeypatch.setattr(feedback, "local_tag_time", lambda v: TAG_TIME)
+    first = feedback.parse_time(LAST_CHECK)
+    feedback.main(["--todolist", str(todolist), "--since", "2026-11-01T00:00:00Z"], gh=FakeGh(), now=first)
+    capsys.readouterr()
+    rc, data = _run_json(capsys, ["--todolist", str(todolist)], FakeGh([_issue(71, IN_GAP)], {71: []}))
+    assert rc == 0
+    assert [r["number"] for r in data["issues"]] == [71]

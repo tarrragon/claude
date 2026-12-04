@@ -4,7 +4,14 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import { session } from './fixtures'
 import { continuityTicketIds, formatLineStatus, lastSourceOf, lineStatusReport, parseSourceLog } from '../hooks/continuity'
-import { parseWaitingMark, ticketStatusOf } from '../hooks/waiting'
+import {
+  IDLE_NO_PROGRESS_DEFAULT_MINUTES,
+  laneIdleNoProgress,
+  parseHoldMark,
+  parseIdleThresholdMinutes,
+  parseWaitingMark,
+  ticketStatusOf,
+} from '../hooks/waiting'
 import { endedForm, parseLaneLines, parseLanes } from '../hooks/lanes'
 import { parseUserTodos } from '../hooks/userTodos'
 import type { ContextUsageRecord, LaneLine, SessionState, SourceLogEntry, TicketStatus } from '../types'
@@ -269,7 +276,14 @@ describe('ticketStatusOf：票檔原文組成佇列票狀態（readers.ts 讀到
       status: 'in_progress',
       title: '示例',
       waiting: '開 --debug 重啟',
+      holding: null,
     })
+  })
+
+  test('E2 正向對照：Solution 末行為等候標記時，holding 為事項，與等用戶各自判定', () => {
+    const status = ticketStatusOf('0.5.0-W1-200', ticketText('**等用戶**：開 --debug 重啟', '**等候**：L7｜0.5.0-W1-150 合併'))
+    expect(status.holding).toBe('L7｜0.5.0-W1-150 合併')
+    expect(status.waiting).toBe('開 --debug 重啟')
   })
 
   test('負向對照：Solution 末行為解除行時，waiting 為 null', () => {
@@ -327,7 +341,129 @@ describe('等用戶偵測', () => {
   })
 })
 
+describe('parseHoldMark：等候標記（line-continuity.md §2〈等候〉）', () => {
+  const ticketText = (...solution: string[]) =>
+    ['---', 'status: in_progress', '---', '## Problem Analysis', '**等候**：Solution 之外', '## Solution', ...solution, '## Test Results'].join('\n')
+
+  test('取 Solution 段最後一行等候標記；解除行後為 null；解除後再標記重新列出', () => {
+    expect(parseHoldMark(ticketText('**等候**：主控｜整合裁定'))).toBe('主控｜整合裁定')
+    expect(parseHoldMark(ticketText('**等候**：主控｜整合裁定', '**等候解除**：已裁定'))).toBeNull()
+    expect(parseHoldMark(ticketText('**等候**：a', '**等候解除**：b', '**等候**：L3｜合併'))).toBe('L3｜合併')
+  })
+
+  test('等用戶標記與解除行不影響等候；Solution 之外、縮排與 fenced code block 內的不算', () => {
+    expect(parseHoldMark(ticketText('**等候**：主控｜裁定', '**等用戶解除**：已回覆'))).toBe('主控｜裁定')
+    expect(parseHoldMark(ticketText('**等用戶**：開 session'))).toBeNull()
+    expect(parseHoldMark(ticketText('  **等候**：縮排', '```', '**等候**：<對象>｜<事項>', '```'))).toBeNull()
+  })
+
+  test('冒號後沒寫事項照樣成立', () => {
+    expect(parseHoldMark(ticketText('**等候**：'))).toBe('標記未附事項')
+  })
+})
+
+describe('parseIdleThresholdMinutes：閒置無進度門檻設定', () => {
+  test('沒有設定檔或沒有該鍵時取預設值 30 分鐘', () => {
+    expect(IDLE_NO_PROGRESS_DEFAULT_MINUTES).toBe(30)
+    expect(parseIdleThresholdMinutes(null)).toEqual({ minutes: 30, warning: null })
+    expect(parseIdleThresholdMinutes('{"coordinationTicket":"0.5.0-W1-349"}')).toEqual({ minutes: 30, warning: null })
+  })
+
+  test('正數覆寫預設值', () => {
+    expect(parseIdleThresholdMinutes('{"idleNoProgressMinutes":45}')).toEqual({ minutes: 45, warning: null })
+  })
+
+  test('JSON 無效或值不是正數時退回預設值並附警告', () => {
+    for (const text of ['{', '{"idleNoProgressMinutes":0}', '{"idleNoProgressMinutes":"45"}', '[]']) {
+      const result = parseIdleThresholdMinutes(text)
+      expect(result.minutes).toBe(30)
+      expect(result.warning).not.toBeNull()
+    }
+  })
+})
+
+describe('閒置無進度（idle-no-progress）', () => {
+  const NOW = 10_000_000
+  const MINUTE = 60_000
+  const idleFor = (minutes: number, status = 'idle') =>
+    session({ name: 'a', status, pid: 100, cwd: '/repo', sessionId: 'aaaaaaaa-0', statusUpdatedAt: NOW - minutes * MINUTE })
+  const log = [entry('t', 'startup', 'aaaaaaaa')]
+  const open = (id: string, fields: Partial<TicketStatus> = {}): TicketStatus => ({ id, status: 'in_progress', waiting: null, holding: null, ...fields })
+  const idleStale = (input: { queue?: string; session?: SessionState; tickets?: TicketStatus[]; nowMs?: number; idleThresholdMinutes?: number }) =>
+    lineStatusReport({
+      lanes: [lane(1, 'a', input.queue ?? '100 → 200')],
+      sessions: [input.session ?? idleFor(31)],
+      log,
+      tickets: input.tickets ?? [open('0.5.0-W1-100'), open('0.5.0-W1-200')],
+      prefix: PREFIX,
+      nowMs: 'nowMs' in input ? input.nowMs : NOW,
+      idleThresholdMinutes: input.idleThresholdMinutes,
+    }).stale.filter(item => item.kind === 'idle-no-progress')
+
+  test('E2 正向對照：idle 超過門檻、佇列有未完成票、無任何標記時列出，detail 寫閒置分鐘數與門檻', () => {
+    expect(idleStale({})).toEqual([
+      { lane: 1, kind: 'idle-no-progress', detail: 'session idle 已 31 分鐘（門檻 30 分鐘），佇列仍有 2 張未完成的票，且沒有等用戶或等候標記' },
+    ])
+  })
+
+  test('反向：佇列內未完成的票有等用戶標記（S1）或等候標記時不列', () => {
+    expect(idleStale({ tickets: [open('0.5.0-W1-100'), open('0.5.0-W1-200', { waiting: '開 --debug' })] })).toEqual([])
+    expect(idleStale({ tickets: [open('0.5.0-W1-100', { holding: '主控｜裁定' }), open('0.5.0-W1-200')] })).toEqual([])
+  })
+
+  test('反向：佇列行有等用戶註記（S3）或 session 為 waiting（S2）、busy 時不列', () => {
+    expect(idleStale({ queue: '100（等用戶開 --debug）→ 200' })).toEqual([])
+    expect(idleStale({ session: idleFor(31, 'waiting') })).toEqual([])
+    expect(idleStale({ session: idleFor(120, 'busy') })).toEqual([])
+  })
+
+  test('反向：未達門檻、佇列全 completed、未提供判定時間時不列', () => {
+    expect(idleStale({ session: idleFor(30) })).toEqual([])
+    expect(idleStale({ tickets: [open('0.5.0-W1-100', { status: 'completed' }), open('0.5.0-W1-200', { status: 'completed' })] })).toEqual([])
+    expect(idleStale({ nowMs: undefined })).toEqual([])
+  })
+
+  test('已 completed 的票上的標記不算數：其餘未完成票無標記時照列', () => {
+    const tickets = [open('0.5.0-W1-100', { status: 'completed', holding: '主控｜裁定' }), open('0.5.0-W1-200')]
+    expect(idleStale({ tickets }).map(item => item.detail)).toEqual([
+      'session idle 已 31 分鐘（門檻 30 分鐘），佇列仍有 1 張未完成的票，且沒有等用戶或等候標記',
+    ])
+  })
+
+  test('等候解除行之後恢復列出（票面原文經 ticketStatusOf）', () => {
+    const text = (...solution: string[]) => ['---', 'status: in_progress', '---', '## Solution', ...solution].join('\n')
+    const holding = ticketStatusOf('0.5.0-W1-100', text('**等候**：L7｜合併'))
+    const released = ticketStatusOf('0.5.0-W1-100', text('**等候**：L7｜合併', '**等候解除**：L7 已合併'))
+    expect(idleStale({ queue: '100', tickets: [holding] })).toEqual([])
+    expect(idleStale({ queue: '100', tickets: [released] }).length).toBe(1)
+  })
+
+  test('門檻覆寫生效：15 分鐘閒置在門檻 10 時列出、預設門檻時不列', () => {
+    expect(idleStale({ session: idleFor(15), idleThresholdMinutes: 10 }).map(item => item.detail)).toEqual([
+      'session idle 已 15 分鐘（門檻 10 分鐘），佇列仍有 2 張未完成的票，且沒有等用戶或等候標記',
+    ])
+    expect(idleStale({ session: idleFor(15) })).toEqual([])
+  })
+
+  test('看板用的同一個函式：附說明的收線寫法、未標 session、statusUpdatedAt 缺少時為 null', () => {
+    const base = { tickets: [open('0.5.0-W1-100')], sessions: [idleFor(31)], nowMs: NOW, thresholdMinutes: 30 }
+    const tokens = parseLanes('## Solution\n**L1 現行佇列**（a）：100', PREFIX)[0]?.tokens ?? []
+    expect(laneIdleNoProgress({ session: 'a', tokens }, base)).toEqual({ idleMinutes: 31, thresholdMinutes: 30, openCount: 1 })
+    expect(laneIdleNoProgress({ session: 'a', tokens, ended: 'with-note' }, base)).toBeNull()
+    expect(laneIdleNoProgress({ session: null, tokens }, base)).toBeNull()
+    expect(laneIdleNoProgress({ session: 'a', tokens }, { ...base, sessions: [session({ name: 'a', status: 'idle' })] })).toBeNull()
+  })
+})
+
 describe('formatLineStatus', () => {
+  test('過期項「閒置無進度」的顯示文字', () => {
+    const text = formatLineStatus(
+      { lanes: [], stale: [{ lane: 2, kind: 'idle-no-progress', detail: 'd' }], todos: [], waiting: [] },
+      { coordinationTicket: 'c', readAt: 't' },
+    )
+    expect(text).toContain('- L2 閒置無進度：d')
+  })
+
   test('未收線各線一行、已收線合併一行、過期項逐條、等用戶逐條、末行為判讀規則路由', () => {
     const text = formatLineStatus(
       {

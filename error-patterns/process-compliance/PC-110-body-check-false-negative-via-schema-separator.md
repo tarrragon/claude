@@ -42,7 +42,7 @@ IMP ticket complete 成功但實際 Schema 必填章節（`Problem Analysis` / `
 
 當 agent 寫 `## 實作摘要` 作為 H2 章節（而非 `## Solution` 下的 H3），schema section 擷取範圍被切斷在 `## 實作摘要` 之前，僅含 schema note + 分隔符。結合根因 A 的漏洞，整張 ticket 繞過 body-check。
 
-Agent 行為偏離來源：`.claude/rules/core/agent-definition-standard.md` v1.1.0「執行責任：Ticket body 填寫」條款可能未對 agent 明示「禁止自定義 H2 章節，必須用 schema 章節 + 視需要用 H3 子章節」。
+Agent 行為偏離來源：`.claude/pm-rules/agent-definition-standard.md` v1.1.0「執行責任：Ticket body 填寫」條款可能未對 agent 明示「禁止自定義 H2 章節，必須用 schema 章節 + 視需要用 H3 子章節」。
 
 ## 暫時應變（根因 ANA 完成前）
 
@@ -73,7 +73,7 @@ Agent 行為偏離來源：`.claude/rules/core/agent-definition-standard.md` v1.
 
 ### 根因 B 防護：Agent 行為層 + 偵測 Hook
 
-**1. Agent 行為層條款**：`.claude/rules/core/agent-definition-standard.md` v1.2.0「章節結構規則」明示：
+**1. Agent 行為層條款**：`.claude/pm-rules/agent-definition-standard.md` v1.2.0「章節結構規則」明示：
 
 - 禁止自定義 H2 章節（`## 實作摘要` / `## 驗證指令與結果` 等）
 - 實作內容必須寫在 Schema 章節下
@@ -109,7 +109,7 @@ Agent 行為偏離來源：`.claude/rules/core/agent-definition-standard.md` v1.
 ## 相關文件
 
 - `.claude/skills/ticket/ticket_system/lib/ticket_validator.py` — bug 位置
-- `.claude/rules/core/agent-definition-standard.md` v1.1.0 — 「執行責任：Ticket body 填寫」條款
+- `.claude/pm-rules/agent-definition-standard.md` v1.1.0 — 「執行責任：Ticket body 填寫」條款
 - `.claude/pm-rules/ticket-body-schema.md` — type-aware body schema 定義
 - `.claude/rules/core/quality-baseline.md` 規則 5+6 — 所有發現必須追蹤 + 失敗案例學習原則
 

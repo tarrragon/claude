@@ -18,8 +18,9 @@
 # 1. 確認當前分支
 git branch
 
-# 2. 確保在 feature/vX.Y 分支
-git checkout feature/v0.19
+# 2. 在 feature/vX.Y 分支的 worktree 內執行（主 checkout 不換 HEAD）
+git worktree add ../project-v0.19 feature/v0.19
+cd ../project-v0.19
 
 # 3. 或明確指定版本
 uv run .claude/skills/version-release/scripts/version_release.py check --version 0.19

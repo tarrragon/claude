@@ -1184,3 +1184,49 @@ class TestDetectionStageInputDefense:
             hook_module._is_host_repo_commit("git -C /tmp/a\x00b commit", "/tmp")
             is False
         )
+
+
+class TestBudgetTruncatedTimeout:
+    """預算截斷的逾時判 unverified；真正卡住（limit == PER_FILE_TIMEOUT）仍判 timeout。"""
+
+    @staticmethod
+    def _fake_pytest_timeout(*args, **kwargs):
+        return hook_module._STATUS_TIMEOUT, "測試逾時"
+
+    def _run_all(self, monkeypatch, tmp_path, remaining):
+        monkeypatch.setattr(hook_module, "_run_pytest", self._fake_pytest_timeout)
+        monkeypatch.setattr(hook_module.time, "monotonic", lambda: 1000.0)
+        return hook_module._run_all_tests(
+            {"a-hook.py": tmp_path / "test_a.py"},
+            tmp_path,
+            MagicMock(),
+            deadline=1000.0 + remaining,
+        )["a-hook.py"][0]
+
+    def _run_wall(self, monkeypatch, tmp_path, remaining):
+        monkeypatch.setattr(hook_module, "_run_pytest", self._fake_pytest_timeout)
+        monkeypatch.setattr(hook_module.time, "monotonic", lambda: 1000.0)
+        return hook_module._run_wallclock_tests(
+            {"test_w.py": tmp_path / "test_w.py"},
+            tmp_path,
+            MagicMock(),
+            1000.0 + remaining,
+        )["test_w.py"][0]
+
+    def test_stuck_file_stays_timeout(self, monkeypatch, tmp_path):
+        """E2 正向對照：預算充足（limit == PER_FILE_TIMEOUT）逾時仍紅燈。"""
+        remaining = hook_module.PER_FILE_TIMEOUT + 30
+        assert self._run_all(monkeypatch, tmp_path, remaining) == "timeout"
+
+    def test_budget_truncated_is_unverified(self, monkeypatch, tmp_path):
+        """E1：預算截短（limit < PER_FILE_TIMEOUT）逾時改判 unverified。"""
+        remaining = hook_module.PER_FILE_TIMEOUT - 10
+        assert self._run_all(monkeypatch, tmp_path, remaining) == "unverified"
+
+    def test_wallclock_stuck_stays_timeout(self, monkeypatch, tmp_path):
+        remaining = hook_module.PER_FILE_TIMEOUT + 30
+        assert self._run_wall(monkeypatch, tmp_path, remaining) == "timeout"
+
+    def test_wallclock_budget_truncated_is_unverified(self, monkeypatch, tmp_path):
+        remaining = hook_module.PER_FILE_TIMEOUT - 10
+        assert self._run_wall(monkeypatch, tmp_path, remaining) == "unverified"

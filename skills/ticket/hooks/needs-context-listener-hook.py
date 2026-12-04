@@ -70,7 +70,7 @@ EXIT_SUCCESS = 0
 
 # 視窗掃描比對的 token 子序列（語句內任意位置）：
 # ticket track append-log <id> --section NeedsContext
-_APPEND_LOG_PATTERN_LEN = 6
+_APPEND_LOG_PREFIX_LEN = 3
 _SECTION_FLAG_TOKEN = "--section"
 _NEEDS_CONTEXT_SECTION_TOKEN = "NeedsContext"
 
@@ -93,18 +93,38 @@ def _match_append_log_needscontext(tokens: List[str]) -> Optional[str]:
     hook 誤判只多一則提醒，且仍須合法 ticket ID 與 `--section NeedsContext`，
     成功回音檢查在 main_logic。
     """
-    for i in range(len(tokens) - _APPEND_LOG_PATTERN_LEN + 1):
-        window = tokens[i : i + _APPEND_LOG_PATTERN_LEN]
-        if window[0] != "ticket" or window[1] != "track" or window[2] != "append-log":
+    for i in range(len(tokens) - _APPEND_LOG_PREFIX_LEN + 1):
+        if tokens[i : i + _APPEND_LOG_PREFIX_LEN] != ["ticket", "track", "append-log"]:
             continue
-        if window[4] != _SECTION_FLAG_TOKEN:
+        ticket_id = _parse_append_log_args(tokens[i + _APPEND_LOG_PREFIX_LEN :])
+        if ticket_id is not None:
+            return ticket_id
+    return None
+
+
+def _parse_append_log_args(args: List[str]) -> Optional[str]:
+    """依 argparse 語意解析 append-log 之後的 token：ticket ID 與 --section 值
+    不限順序，支援 `--section X` 與 `--section=X`。section 為 NeedsContext 且
+    有合法格式 ticket ID 時回傳 ID，否則回傳 None。
+    """
+    section: Optional[str] = None
+    ticket_id: Optional[str] = None
+    skip_next = False
+    for idx, tok in enumerate(args):
+        if skip_next:
+            skip_next = False
             continue
-        if window[5] != _NEEDS_CONTEXT_SECTION_TOKEN:
+        if tok == _SECTION_FLAG_TOKEN:
+            section = args[idx + 1] if idx + 1 < len(args) else None
+            skip_next = True
+        elif tok.startswith(_SECTION_FLAG_TOKEN + "="):
+            section = tok[len(_SECTION_FLAG_TOKEN) + 1 :]
+        elif tok.startswith("-"):
             continue
-        ticket_id = window[3]
-        if not FULL_ANCHORED_RE.match(ticket_id):
-            # 排除字面佔位符（如 <ticket-id>）等非合法 ID 格式
-            continue
+        elif ticket_id is None and FULL_ANCHORED_RE.match(tok):
+            # 字面佔位符（如 <ticket-id>）不符格式，不會被採用
+            ticket_id = tok
+    if section == _NEEDS_CONTEXT_SECTION_TOKEN:
         return ticket_id
     return None
 

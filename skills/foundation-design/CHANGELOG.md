@@ -1,6 +1,8 @@
 # foundation-design 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 6.13.1 — SKILL.md 收斂到第 2 層 5000 tokens 以內（skill-body-size-check-hook 估算式：6130 → 4945），判斷標準未改。逐字外移三組選路之後才用到的段落到新檔 `references/inventory-ticket-review-and-degradation.md`：〈與 orchestration 的協作〉表後的「交回下游」與「盤點票的驗收條件與完成定義」兩段、〈工作流〉步驟 5 的人工複核三項與「驗收訊息須指名判斷標準所在的層」段、〈移植前置條件〉的降級段；入口檔各處留一句主張加路由，〈按需讀取〉表加一列。〈本 skill 不做什麼〉的四類載體表與引導句逐字移到 `references/entry-point-rationale.md` 開頭，入口檔留一句。`references/examples-process.md` 兩則依據句的出處由「〈工作流〉步驟 5」改指新檔〈人工複核與驗收訊息〉。〈工作流〉步驟 5 的「首次接入執法載體必然大量失敗」段留在入口檔（`dart-style-guardian` 與 `references/handoff-mode.md` 指向它），只壓縮括號說明。其餘為敘事壓縮：開頭框架綁定說明、〈問作用，不問存在〉的「實跑證實這個區別會翻轉答案」、「無」與「待定」段重述「待定」列禁令的那一句、「框架內確實無承接者」列的資料庫 seed 沿革（見 6.8.0）、形態 4 的重排觸發說明、步驟 4 與 `version-sequencing` 分界的步驟名（交界全文在 `references/adjacent-assets-boundary.md`）、工作流「改寫產物」行的括號說明（同一句在〈權威缺席時〉形態 2）、與 `references/dimension-product-notes.md` 路由列重複的「複合產物……」指路句。
 
 **Version**: 6.13.0 — 把寫成執行者自問自答的判定改寫成陳述：SKILL.md〈問作用，不問存在〉的「每一條判斷標準都問……」改成「照本 skill 的每一條判斷標準，要檢查的是……」（原句的主詞是判斷標準，判斷標準不能問也不能檢查，做檢查的是照標準判的人）；推導問句的完成條件「答得出具體形狀即完成」「答不出時不得填」改成「寫出了具體形狀即完成」「沒有寫出具體形狀時不得填」（SKILL.md 兩處、`dimension-product-notes.md`、`examples.md` 的依據句引文跟著改）；`dimension-product-notes.md` 的「問法固定是」「先答這一問」「答得出對象……的具體對應」改成「推導問句固定是」「先寫出這個失效在本專案的形狀」「指出了對象……的具體對應」。完成條件從「答得出」改成「寫出了」：判定看的是產物裡有沒有那個形狀，不看填表的人自認答不答得出。「推導問句」這個名字與段名〈問作用，不問存在〉沒有改，名字所指的那一句問句保留問號。
 

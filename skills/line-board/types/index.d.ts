@@ -36,9 +36,10 @@ export type LaneContinuity = { lane: number; session: string | null; state: Cont
 /**
  * 過期項：ended-with-note 票序以收線記號開頭但後面還有文字（看板不視為收線）、
  * orphan 名稱不在存活 session 中但仍有佇列、all-done 佇列的票全部 completed 但還沒收線、
- * no-ticket 票序只有文字沒有任何票號且不是收線記號（不當成收線）。
+ * no-ticket 票序只有文字沒有任何票號且不是收線記號（不當成收線）、
+ * idle-no-progress 該線 session idle 超過門檻、佇列有未完成票且沒有等用戶或等候標記（waiting.ts laneIdleNoProgress）。
  */
-export type StaleKind = 'ended-with-note' | 'orphan' | 'all-done' | 'no-ticket'
+export type StaleKind = 'ended-with-note' | 'orphan' | 'all-done' | 'no-ticket' | 'idle-no-progress'
 
 export type StaleItem = { lane: number; kind: StaleKind; detail: string }
 
@@ -109,6 +110,11 @@ export type LanesResult =
       lines: LaneLine[]
       /** 仍待用戶處理的待辦（U1，parseUserTodos）。 */
       todos: UserTodo[]
+      /**
+       * 閒置無進度的門檻（分鐘，waiting.ts parseIdleThresholdMinutes）：與協調票同一輪讀取，看板與 line_status 都取這個值。
+       * hot reload 前的舊 snapshot 沒有此欄（undefined），視同預設值。
+       */
+      idleThresholdMinutes?: number
     }
   | { kind: 'error'; message: string }
 
@@ -116,8 +122,9 @@ export type LanesResult =
  * 佇列中一張票在主 checkout 的狀態與 title（同一次讀檔解析）；票檔讀不到或沒有 status 欄時 status 為 'unknown'，
  * 讀不到或沒有 title 欄時 title 為 null。title 為選填：hot reload 前的舊 snapshot 沒有此欄（undefined），視同讀不到。
  * waiting 為 Solution 段最後一行等用戶標記的事項（S1）；沒有標記、最後一行是解除行、或讀不到時為 null，選填理由同 title。
+ * holding 為 Solution 段最後一行等候標記的事項（`<對象>｜<事項>`）；判讀與 waiting 相同、各自判定，選填理由同 title。
  */
-export type TicketStatus = { id: string; status: string; title?: string | null; waiting?: string | null }
+export type TicketStatus = { id: string; status: string; title?: string | null; waiting?: string | null; holding?: string | null }
 
 /**
  * 一行 `[合併閘門] 開始／結束` 的欄位：time 為 `HH:MM:SS`，branch 為完整分支名（顯示時才縮短），

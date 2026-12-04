@@ -1,6 +1,10 @@
 # tdd 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 2.17.2（2026-12-04）— `references/phase3/flutter-phase3b-flow.md` 四行 `run-with-timeout.py` 命令的行尾加 `skill-residue-exempt` 標記。2.17.1 為了通過可攜性閘門把這四行改成只寫檔名，推送前的殘留引用閘門因此判定檔案不存在，擋下推送。兩道閘門對同一行的要求相反，這一版先以標記放行；內容與判斷標準沒有改。
+
+**Version**: 2.17.1（2026-12-04）— 修正 2.17.0 新增的 `references/phase3/flutter-phase3b-flow.md` 與 `references/phase3-implementation.md` 的可攜性違規（`skill-sync push` 可攜性閘門回報 19 處）。讀者要讀的資料改以身分指名（`worktree` skill、`dart-domain-modeling` skill、元件庫雙向約束方法論、專案的 Ticket ID 規範等）；本 skill 內的 reference 以檔名指名；`run-with-timeout.py` 保留檔名不寫全路徑；工作日誌命名範例的專案票號改為 `<ticket-id>` 佔位。判斷標準與處置沒有改。
 
 **Version**: 2.17.0（2026-11-27）— 合併兩方各自取號的 2.15.0。發佈庫方（遠端 2.15.0、2.16.0）：「機械」直譯改寫與 `layered-test-strategy.md` 的檢查句改成陳述，照收。本地方（原本地 2.15.0）：新增 `references/phase3/flutter-phase3b-flow.md`（自 parsley 代理人定義移入的 Flutter Phase 3b 流程：Dart MCP／Serena 執行步驟、i18n 與常數規範、成功指標），`references/phase3-implementation.md` 的 Phase 3b 節加一行路由，兩者保留。為避開發佈庫已用的 2.16.0，取號 2.17.0。
 

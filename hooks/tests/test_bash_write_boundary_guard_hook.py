@@ -556,6 +556,21 @@ def _scope(cmd, cwd, logger):
     return hook_module._find_scope_violation(cmd, str(cwd), logger)
 
 
+class TestUnquotedHeredocVariableExpansion:
+    """3.7.0-W1-128：不加引號 heredoc 先做同命令變數展開（正向對照 + 加引號負向對照）。"""
+
+    _BODY = 'p = "$W/lib/x.dart"\nopen(p, "w").write("x")\n'
+
+    def _cmd(self, root, delimiter):
+        return f"W={root}; python3 - <<{delimiter}\n{self._BODY}EOF\n"
+
+    def test_unquoted_denied(self, checkout, logger):
+        assert _scope(self._cmd(checkout, "EOF"), checkout, logger) == "lib/x.dart"
+
+    def test_quoted_not_expanded(self, checkout, logger):
+        assert _scope(self._cmd(checkout, "'EOF'"), checkout, logger) is None
+
+
 class TestScopeViolationDenied:
     """正向對照：範圍內路徑對任何呼叫身份（主線程、代理人）皆 deny。"""
 
@@ -1779,6 +1794,52 @@ class TestPythonScriptFileTargets:
         assert _scope(cmd, checkout, logger) == "lib/a.dart"
 
 
+class TestAssignedVariableScriptPath:
+    """3.7.0-W1-130：腳本路徑含同命令賦值變數時先展開再讀腳本（E2：仍擋輸入各斷言為擋）。"""
+
+    _WRAP = (
+        "import os, tempfile\n"
+        "path = os.path.join(tempfile.gettempdir(), 'state')\n"
+        "os.replace(path + '.tmp', path)\n")
+
+    def _wrap(self, checkout):
+        path = checkout / "tool" / "wrap.py"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(self._WRAP)
+
+    @pytest.mark.parametrize("sub", ["", "sub"])
+    def test_assigned_script_path_wrapper_allowed(self, sub, checkout, logger):
+        self._wrap(checkout)
+        cwd = checkout / sub if sub else checkout
+        cwd.mkdir(exist_ok=True)
+        cmd = "W=%s; python3 $W/tool/wrap.py 600 -- uv --directory $W/.claude/skills/doc run pytest" % checkout
+        assert _scope(cmd, cwd, logger) is None
+
+    def test_literal_path_wrapper_allowed(self, checkout, logger):
+        self._wrap(checkout)
+        cmd = "python3 %s/tool/wrap.py 600 -- uv --directory .claude/skills/doc run pytest" % checkout
+        assert _scope(cmd, checkout, logger) is None
+
+    def test_assigned_redirect_still_denied(self, checkout, logger):
+        self._wrap(checkout)
+        assert _scope("W=%s; echo x > $W/.claude/a.md" % checkout, checkout, logger) == ".claude/a.md"
+
+    def test_assigned_missing_script_still_denied(self, checkout, logger):
+        cmd = "W=%s; python3 $W/tool/none.py --claude-dir $W/.claude" % checkout
+        assert _scope(cmd, checkout, logger) is not None
+
+    def test_literal_wrapper_cp_still_denied(self, checkout, logger):
+        cmd = "python3 tool/run-with-timeout.py 600 -- cp /tmp/a .claude/x.md"
+        assert _scope(cmd, checkout, logger) is not None
+
+    @pytest.mark.parametrize("assign", ["", "W=$(pwd); ", "W=`pwd`; "])
+    def test_expansion_failure_blocks(self, assign, checkout, logger):
+        """未定義變數、命令替換：路徑無法展開，落阻擋側。"""
+        self._wrap(checkout)
+        cmd = "%spython3 $W/tool/wrap.py 600 -- uv run pytest .claude/hooks/tests" % assign
+        assert _scope(cmd, checkout, logger) == ".claude/hooks/tests"
+
+
 class TestMoveSourceAndRemoveTargets:
     """mv 的來源與 rm／unlink 的引數：移出與刪除同樣改變受限路徑。"""
 
@@ -1925,3 +1986,18 @@ class TestAssignmentValueAsClue:
         targets = hook_module._extract_candidate_paths(self._incident("%s/.claude" % checkout))
         assert not any(t.startswith("W=") for t in targets)
         assert "%s/.claude" % checkout in targets
+
+
+class TestDoubleQuotedDashCVariableExpansion:
+    """3.7.0-W1-131：雙引號 python -c 先做同命令變數展開（正向對照 + 單引號負向對照）。"""
+
+    _SRC = "open('$W/.claude/zz.md','w')"
+
+    def _cmd(self, root, quote):
+        return f"W={root}; python3 -c {quote}{self._SRC}{quote}"
+
+    def test_double_quoted_denied(self, checkout, logger):
+        assert _scope(self._cmd(checkout, '"'), checkout, logger) == ".claude/zz.md"
+
+    def test_single_quoted_not_expanded(self, checkout, logger):
+        assert _scope(self._cmd(checkout, "'"), checkout, logger) != ".claude/zz.md"

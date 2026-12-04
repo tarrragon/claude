@@ -516,9 +516,9 @@ ANA 結論要求的落地，不可建立為無血緣的兄弟票；血緣怎麼�
 
 | 場景 | 血緣選擇 | 命令 | ANA complete 時點 |
 |------|---------|------|------------------|
-| **ANA 結論的落地，屬本版範圍**（規劃期建立，或執行期讓本版跑不起來而帶 `--scope-blocker`） | **children**（PC-091 路線） | `--parent <ANA-id>`（自動子序號） | children 全部終態 |
+| **ANA 結論的落地，屬本版範圍**（規劃期票面寫明本版實作的決策點 ANA：ANA 在凍結前已選入本版範圍，且票面的 acceptance、`how.strategy` 或子主題範圍清單在凍結前已寫明落地於本版，落地票不論規劃期或執行期建立；或執行期讓本版跑不起來而帶 `--scope-blocker`） | **children**（PC-091 路線） | `--parent <ANA-id>`（自動子序號） | children 全部終態 |
 | **ANA 結論的落地，依〈兩期〉排入後續版本** | 目標版本的根票，以 `source_ticket` 保留血緣 | `--version <目標版本> --source-ticket <ANA-id>`；目標版本未登記先登記（`.claude/pm-rules/version-progression.md`〈版本登記規則〉），不得停在當前凍結版本 | 落地票建立後即可 complete（步驟 2.5.2 以 `spawned_tickets` 計入落地數） |
-| 規劃波建立的本版執行期票 | 不是 ANA 的落地，是版本契約的工作：本版根票，可附 `--source-ticket <規劃票>` 保留血緣 | 必要票的 `scope_blocker` 由 `.claude/pm-rules/version-progression.md`〈版本生命週期〉「凍結程序」回溯標記（理由寫對應契約項） | 規劃票於凍結時結案；必要票的完成由發版檢查（`scope_blocker`）保證 |
+| 規劃波建立的本版執行期票（來源是規劃票，不是 ANA；來源是規劃期完成分析的 ANA 時照第 1 列） | 不是 ANA 的落地，是版本契約的工作：本版根票，可附 `--source-ticket <規劃票>` 保留血緣 | 必要票的 `scope_blocker` 由 `.claude/pm-rules/version-progression.md`〈版本生命週期〉「凍結程序」回溯標記（理由寫對應契約項） | 規劃票於凍結時結案；必要票的完成由發版檢查（`scope_blocker`）保證 |
 | 執行 Ticket 過程中發現獨立 bug / 技術債（與當前 ticket 無因果，結論未要求） | spawned_tickets | `--source-ticket <CURRENT-ID>`（CLI 自動雙向追加）；版本依〈兩期〉決定 | 不影響來源票 |
 | 完全獨立的新需求（非任何上游觸發） | sibling | 不指定 `--parent` / `--source-ticket` | — |
 
@@ -729,7 +729,8 @@ how:
 
 ---
 
-**Last Updated**: 2026-11-12
+**Last Updated**: 2026-12-04
+**Version**: 6.8.0 — 〈ANA Ticket 落地下游血緣選擇〉第 1 列寫明「屬本版範圍」含規劃期票面寫明本版實作的決策點 ANA（凍結前已選入範圍且票面寫明本版落地，落地票不論何時建立）；第 3 列補分界：來源是規劃票才照該列，來源是規劃期完成分析的 ANA 照第 1 列。判準與 version-progression〈兩期〉〈規劃票與 ANA 落地的版本歸屬〉一致。來源：一次 minor 凍結時第 1 列與第 3 列在同一情境都讀得通，執行線停手等裁定。
 **Version**: 6.7.1 — 〈ANA Solution Spawn 規劃落地〉強制層段與兩處步驟 2.5.2 引用對齊 checker 現行判定：適用 ANA 與 DOC、落地確認區段不計入規劃數、回指本票的票計入落地、部分落地亦阻擋、豁免逐項扣抵。
 **Version**: 6.7.0 — 〈ANA Ticket 落地下游血緣選擇〉加版本維度：本版範圍的落地用 `--parent`（children 全部終態才 complete）；依〈兩期〉排入後續版本的落地在目標版本以 `--source-ticket` 建根票（建好即可 complete，目標版本未登記先登記）；規劃波建的本版執行期票為本版根票，規劃票於凍結時結案；後續版本落地票被放棄時，關票理由寫明對來源 ANA 結論的處置並回寫來源 ANA。〈ANA 子分類〉兩表與 Action、〈建立後審核流程〉觸發條件同步。來源：用戶裁定（2026-11-09）。
 **Version**: 6.6.0 — 「建立後審核流程」：移除 creation_accepted 認領閘門（該閘門註冊於 UserPromptSubmit，從未檢查到真實 claim），建票通過硬閘門即寫 true；審核由「強制」改為依觸發條件必審（P0/P1、跨模組、框架資產、ANA 落地 IMP），其餘由 PM 判斷，並補 Why／Consequence／Action（用戶經 WRAP 裁決）。

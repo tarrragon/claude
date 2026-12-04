@@ -41,7 +41,7 @@
 - `.claude/skills/ticket/SKILL.md` 無 runqueue 章節
 - `.claude/skills/ticket/references/track-command.md` 無 runqueue 說明
 - `.claude/pm-rules/session-switching-sop.md` 未引用 runqueue
-- `.claude/rules/core/pm-role.md` Re-center Protocol 未含 runqueue
+- `.claude/pm-rules/pm-role.md` Re-center Protocol 未含 runqueue
 - `docs/` 用戶文件零提及
 
 **後果**：功能全綠但「系統不知道怎麼使用」——PM 迷失方向時仍手工組合 `list + blockedBy filter + priority 排序` 五步驟，不知 `runqueue` 一命令搞定。

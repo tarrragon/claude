@@ -1,6 +1,8 @@
 # saas-tech-selection 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.15.1 — SKILL.md 收斂到第 2 層 5000 tokens 以內（skill-body-size-check-hook 估算式），判斷標準未改。去空白：6073 → 4800（Core Pillars、觸發路由、Success Criteria 三張表的欄寬對齊空白與 Directory Index 註解的對齊空白；估算式把 ASCII 空白每 4 個算 1 token，非空白字元逐字不變）；內容壓縮：4800 → 4761（Stage 2 commodity domain check 括號內的逐能力問題摘要移除，全文已在 `references/domain-event-modeling.md`，Directory Index 該檔註解補「commodity 逐能力買 vs 建問題集」）。之後若以 Prettier 一類格式化工具重新對齊表格，體量會回到超標。
 
 **Version**: 1.15.0 — 內文的優化、在線、補丁依所指換成台灣用語（最佳化、強化、改善；線上、在線上、同時執行；修補、修補檔、更新檔）。
 

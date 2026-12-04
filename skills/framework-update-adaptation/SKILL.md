@@ -2,7 +2,7 @@
 name: framework-update-adaptation
 description: "Aligns a consumer project after a framework sync-pull: reads the last-adapted version, lists the delta, classifies each item with judgment questions, files tickets per class. Triggers: 框架更新適應, sync-pull 後, 框架 delta, 本地特化被覆寫, 上游廢除."
 metadata:
-  version: 1.1.0
+  version: 1.1.1
 ---
 
 # 框架更新適應

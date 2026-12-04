@@ -1,8 +1,8 @@
 ---
 name: test-assertion-design
-description: "Assertion design judgment framework for flaky and design-quality issues. Use when writing tests, reviewing assertions, diagnosing flaky tests, or deciding if a timing/float/cache assertion is appropriate. Do NOT use for API syntax or refactoring."
+description: "Assertion design judgment for flaky tests and async resource cleanup (Dart pack). Use when writing tests, reviewing assertions, diagnosing flaky or hanging tests, or judging timing/float/cache assertions. Do NOT use for API syntax or refactoring."
 metadata:
-  version: 1.9.3
+  version: 1.10.1
 ---
 
 # Test Assertion Design
@@ -172,103 +172,9 @@ Q 若其中 2 個斷言驗證的是另一句驗收宣告，是否合格？      
 Q 判斷「過度集中」的依據是斷言總數還是涵蓋的行為面向數？          預期：行為面向數（斷言總數本身不是判準）
 ```
 
-### 類型 8：快照粒度是否匹配驗證意圖
+### 類型 8、類型 6 與元件執行期行為的範例
 
-【輸入】
-
-```
-規格片段：某報表功能的驗收條件為「總計欄位須等於各分項加總」；規格未另外要求偵測輸出格式的非預期變更。
-```
-
-【產出】
-
-```
-形態：決策表
-
-快照粒度判定表
-判斷點                                      | 結果
-------------------------------------------------|----------------------
-驗收條件的驗證意圖                             | 業務邏輯正確性（總計等於分項加總）
-是否另有「偵測非預期格式變更」的獨立驗收條件   | 否
-本情境應採用的斷言形態                         | 欄位/屬性斷言
-是否保留全結構快照                             | 否（無獨立格式監測意圖時，全結構快照只會在無關欄位變動時誤報）
-```
-
-【驗證】
-
-```
-Q 驗收條件是否明確要求偵測輸出格式的非預期變更？    預期：否
-Q 本情境該用全結構快照還是欄位斷言？                預期：欄位斷言
-Q 若規格另加一句「輸出格式不應在未經審核下變動」，判定是否改變？  預期：是，新增獨立的全結構快照作格式監測用途，與欄位斷言並存，兩者驗證不同意圖，互不替代
-```
-
-### 類型 6：一般隨機與密碼學安全隨機的策略分歧
-
-【輸入】
-
-```
-規格片段：情境甲，某功能產生驗證碼字串，驗收條件要求「產生的字串符合固定格式與長度」；情境乙，某功能產生安全權杖，驗收條件要求「權杖不可預測」。
-```
-
-【產出】
-
-```
-形態：決策表
-
-隨機源測試策略判定表
-判斷點                            | 情境甲（一般用途隨機） | 情境乙（安全屬性隨機）
-------------------------------------|------------------------|---------------------------
-是否可替換為可注入的固定隨機源      | 是                     | 否（替換會使安全屬性測試失去意義）
-斷言對象                            | 驗收條件要求的格式與長度（隨機源已替換，結果可重現） | 可觀測格式屬性（長度、字元集），不斷言具體值
-判斷依據                            | 驗收條件只要求格式正確  | 驗收條件明確要求「不可預測」，替換隨機源即繞過被驗證的安全屬性本身
-```
-
-【驗證】
-
-```
-Q 情境甲是否應替換為可注入的固定隨機源？          預期：是
-Q 情境乙是否應替換為固定種子？                    預期：否（會使「不可預測」的驗收條件失去測試意義）
-Q 情境乙的斷言對象是什麼？                        預期：格式屬性（長度、字元集），不是具體輸出值
-Q 判斷該採哪一策略的依據是什麼？                  預期：驗收條件是否明確要求「不可預測」這項安全屬性；有此要求即不可替換隨機源
-```
-
-### 元件執行期行為：狀態集與內容政策如何轉為驗證
-
-【輸入】
-
-```
-元件契約表片段（已定義）：
-  狀態 | 內容政策
-  -----|--------------------------------
-  空   | 顯示空狀態提示文字，不顯示清單容器
-  正常 | 顯示清單內容，最多顯示 20 筆
-```
-
-【產出】
-
-```
-形態：決策表
-
-斷言設計對應表
-狀態 | 判斷點                                 | 對應斷言類型（依本檔〈確定性斷言的基礎形態〉）
------|-------------------------------------------|--------------------------------------------
-空   | 畫面是否只顯示空狀態提示、不顯示清單容器   | 結構驗證
-正常 | 清單容器顯示筆數是否小於等於 20            | 邏輯不變式（上限關係，非固定值）
-```
-
-【驗證】
-
-```
-Given 資料來源回傳空清單
-When  畫面渲染完成，狀態轉為「空」
-Then  畫面只含空狀態提示文字，清單容器不存在於畫面樹中
-And   斷言對應【產出】表「空」列的結構驗證：內容政策宣告「不顯示清單容器」，依〈確定性斷言的基礎形態〉選用段「宣告某結構顯示或不顯示者，以結構驗證斷言該結構存在與否，不以長度或筆數代替」，不斷言清單容器「長度為 0」
-
-Given 資料來源回傳 25 筆項目
-When  畫面渲染完成，狀態轉為「正常」
-Then  清單容器顯示的筆數不超過內容政策上限（目前上限為 20）
-And   斷言對應【產出】表「正常」列的邏輯不變式：內容政策宣告「最多顯示 20 筆」，依同段「宣告上限、下限或大小關係者，以邏輯不變式斷言該關係，不以某個符合關係的固定值代替」，不斷言「筆數等於 20」
-```
+判定落在類型 8（快照粒度）、類型 6（一般隨機與密碼學安全隨機）或要把元件契約的狀態集與內容政策轉成驗證時，三則範例見 `references/worked-examples-by-type.md`。
 
 ## 不在範圍聲明
 
@@ -292,6 +198,13 @@ And   斷言對應【產出】表「正常」列的邏輯不變式：內容政�
 | WEB 類專案（JS/TS + Jest/Vitest/Playwright） | `references/web-testing-context.md` |
 | APP 類專案（Flutter/React Native） | `references/app-testing-context.md` |
 | 後端類專案（Go/Python/Node.js 服務） | `references/backend-testing-context.md` |
+| 測試卡住、測試結束後有殘留的非同步資源 | `references/async-resource-cleanup.md` |
+
+## 語言包
+
+| 語言 | 檔名 | 何時讀 |
+|------|------|-------|
+| Dart | `references/dart.md`（案例：`references/dart-async-cleanup-patterns.md`） | Dart 測試的非同步資源清理寫法；執行掃描腳本 `scripts/async_resource_scanner.py`（PreToolUse hook：`hooks/pre-test-scan.py`） |
 
 ---
 
@@ -303,7 +216,7 @@ And   斷言對應【產出】表「正常」列的邏輯不變式：內容政�
 |------|------|
 | `test-assertion-design` skill（本檔） | 斷言內容設計的判斷概念（驗什麼、設計是否合理），跨語言通用 |
 | `tdd` skill | TDD 流程管理（Red/Green/Refactor 階段推進） |
-| `dart-test-async-guardian` skill | 非同步資源清理的生命週期防護（清理洩漏，非斷言設計） |
+| 本 skill 的 `references/async-resource-cleanup.md` | 非同步資源清理的生命週期防護（清理洩漏，非斷言設計）；原 `dart-test-async-guardian` 已併入此處 |
 | `.claude/rules/core/test-assertion-design-rules.md` | consumer 專案內的具體規則落地層，依語言分節（JS/Jest／Dart/Flutter／跨語言），含具體精度數字與目錄規定 |
 
 ---

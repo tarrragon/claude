@@ -361,3 +361,38 @@ def test_scenario_10_multi_skill_only_unsynced_reported(capsys):
     context = payload["hookSpecificOutput"]["additionalContext"]
     assert "[doc]" in context
     assert "[ticket]" not in context
+
+
+# ----------------------------------------------------------------------------
+# 反向對照（3.7.0-W1-151.2）：規則 / SKILL.md 改動 -> 引用該路徑的 hook
+# ----------------------------------------------------------------------------
+
+
+def _ctx(out: str) -> str:
+    return json.loads(out)["hookSpecificOutput"].get("additionalContext", "")
+
+
+def test_reverse_tool_selection_lists_guard_hook(capsys):
+    """正向對照：改 tool-selection.md -> 列出引用它的 mcp-write-tool guard hook"""
+    stdin = _make_input('git commit -m "docs: edit rule"', "1 file changed, 2 insertions(+)")
+    # 固定專案根為本測試所在 checkout，避免 get_project_root 解析到其他 checkout
+    with patch.object(hook, "get_project_root", return_value=hooks_path.parent.parent):
+        rc, out = _run_main(stdin, [".claude/rules/core/tool-selection.md"], capsys)
+    assert rc == 0
+    assert "mcp-write-tool-on-text-file-guard-hook" in _ctx(out)
+
+
+def test_reverse_unreferenced_rule_no_output(capsys):
+    stdin = _make_input('git commit -m "docs: edit rule"', "1 file changed, 2 insertions(+)")
+    rc, out = _run_main(stdin, [".claude/rules/core/zz-no-such-rule-xyz.md"], capsys)
+    assert rc == 0
+    assert "additionalContext" not in json.loads(out)["hookSpecificOutput"]
+
+
+def test_reverse_fixture_dir_and_skill_md(tmp_path):
+    (tmp_path / "a-hook.py").write_text('P = ".claude/skills/foo/SKILL.md"\n')
+    (tmp_path / "b-hook.py").write_text("nothing\n")
+    res = hook.find_hooks_referencing_docs(
+        [".claude/skills/foo/SKILL.md", ".claude/pm-rules/none.md", "src/x.py"], tmp_path
+    )
+    assert res == {".claude/skills/foo/SKILL.md": ["a-hook.py"]}

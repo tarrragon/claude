@@ -20,7 +20,7 @@ import { LANE_ENDED, endedForm, isQueueWithoutTicket, parseQueue } from './lanes
 import { findSessionByName } from './sessions'
 import { COMPLETED_STATUS } from './shared'
 import { userTodoRows } from './userTodos'
-import { lanesWaiting } from './waiting'
+import { IDLE_NO_PROGRESS_DEFAULT_MINUTES, laneIdleNoProgress, lanesWaiting } from './waiting'
 
 /** SessionStart 來源紀錄檔，相對各 checkout（worktree 內啟動的 session 寫入該 worktree 自己的檔）。 */
 export const SOURCE_LOG_PATH = '.claude/hook-logs/session-source-diagnostic/diagnostic.log'
@@ -50,6 +50,7 @@ const STALE_LABELS: Readonly<Record<StaleItem['kind'], string>> = {
   orphan: '無人持有',
   'all-done': '佇列已完成未收線',
   'no-ticket': '佇列無票號',
+  'idle-no-progress': '閒置無進度',
 }
 
 /** 解析來源紀錄：不符格式的行略過（例如手動註記）；保留原順序。 */
@@ -135,6 +136,7 @@ export type LineStatusContextInput = {
  * 判讀每條線的接續狀態與過期項。收線（含附說明的收線寫法）判為已收線，不再判持有者；
  * 附說明的收線寫法另列過期項，因為看板只認整段為收線記號的寫法，否則仍把該線顯示為離線。
  * 提供 context 時，未收線的線另帶用量段，判定取看板線標題同一個函式（laneContextLabel，經 laneContextStatus）。
+ * 提供 nowMs 時，未收線的線另判閒置無進度過期項，判定取看板線標題同一個函式（laneIdleNoProgress）。
  */
 export function lineStatusReport(input: {
   lanes: readonly LaneLine[]
@@ -145,6 +147,10 @@ export function lineStatusReport(input: {
   tickets: readonly TicketStatus[]
   prefix: string
   context?: LineStatusContextInput
+  /** 判定時間（毫秒）：閒置無進度以此減 statusUpdatedAt；省略時不判閒置無進度。 */
+  nowMs?: number
+  /** 閒置無進度門檻（分鐘，LanesResult.idleThresholdMinutes）；省略時取預設值。 */
+  idleThresholdMinutes?: number
 }): LineStatusReport {
   const tickets = new Map(input.tickets.map(ticket => [ticket.id, ticket]))
   const lanes: LaneContinuity[] = []
@@ -166,9 +172,28 @@ export function lineStatusReport(input: {
     const context = input.context === undefined ? null : liveLaneContext(lane, input, input.context)
     lanes.push(context === null ? state : { ...state, context })
     stale.push(...liveLaneStale(lane, state, tickets, input.prefix))
+    const idle = input.nowMs === undefined ? null : liveLaneIdle(lane, input, input.nowMs)
+    if (idle !== null) stale.push(idle)
   }
   // 等用戶直接取看板用的同一個函式，「line_status 與看板同一份判定」由呼叫結構保證
   return { lanes, stale, todos: [...(input.todos ?? [])], waiting: lanesWaiting(input) }
+}
+
+/** 一條未收線的線的閒置無進度過期項：判定取看板線標題同一個函式（waiting.ts laneIdleNoProgress）。 */
+function liveLaneIdle(
+  lane: LaneLine,
+  input: { sessions: readonly SessionState[]; tickets: readonly TicketStatus[]; prefix: string; idleThresholdMinutes?: number },
+  nowMs: number,
+): StaleItem | null {
+  const thresholdMinutes = input.idleThresholdMinutes ?? IDLE_NO_PROGRESS_DEFAULT_MINUTES
+  const tokens = parseQueue(lane.queue, input.prefix)
+  const idle = laneIdleNoProgress({ session: lane.session, tokens }, { tickets: input.tickets, sessions: input.sessions, nowMs, thresholdMinutes })
+  if (idle === null) return null
+  return {
+    lane: lane.lane,
+    kind: 'idle-no-progress',
+    detail: `session idle 已 ${idle.idleMinutes} 分鐘（門檻 ${idle.thresholdMinutes} 分鐘），佇列仍有 ${idle.openCount} 張未完成的票，且沒有等用戶或等候標記`,
+  }
 }
 
 /** 一條未收線的線的用量段：佇列 token 與票狀態交給 laneContextStatus 判定是否持有 in_progress 票。 */

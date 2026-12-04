@@ -52,7 +52,7 @@ Skill 可附帶私有 Hook（僅服務於該 Skill 的觸發場景），與框�
 | 層級 | 位置 | 服務範圍 | 範例 |
 |------|------|---------|------|
 | **框架共用 Hook** | `.claude/hooks/<name>.py` | 跨 Skill / 全 session 通用攔截 | `boundary-validation-hook.py`、`agent-dispatch-validation-hook.py` |
-| **Skill 私有 Hook** | `.claude/skills/<skill>/hooks/<name>.py` | 僅該 Skill 觸發場景使用 | `.claude/skills/dart-test-async-guardian/hooks/pre-test-scan.py` |
+| **Skill 私有 Hook** | `.claude/skills/<skill>/hooks/<name>.py` | 僅該 Skill 觸發場景使用 | `.claude/skills/test-assertion-design/hooks/pre-test-scan.py` |
 
 **判斷標準**：
 
@@ -75,7 +75,7 @@ Skill 可附帶私有 Hook（僅服務於該 Skill 的觸發場景），與框�
 **理由**：
 
 - 框架共用層無路徑載體攜帶歸屬訊息，故 `<domain>-<action>-hook.py` 自帶語意（從檔名即可判斷觸發場景與類別）。
-- Skill 私有 Hook 路徑已含 Skill 名稱（如 `dart-test-async-guardian/hooks/`），檔名再加 Skill 前綴造成冗餘；簡化為 `<action>-<scope>.py` 即可，閱讀時自然從路徑得知歸屬。
+- Skill 私有 Hook 路徑已含 Skill 名稱（如 `test-assertion-design/hooks/`），檔名再加 Skill 前綴造成冗餘；簡化為 `<action>-<scope>.py` 即可，閱讀時自然從路徑得知歸屬。
 
 ### 3.3 註冊流程
 
@@ -90,7 +90,7 @@ Skill 私有 Hook **必須在 `settings.json` 註冊**才會被觸發。**Why**:
         "hooks": [
           {
             "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/skills/dart-test-async-guardian/hooks/pre-test-scan.py"
+            "command": "$CLAUDE_PROJECT_DIR/.claude/skills/test-assertion-design/hooks/pre-test-scan.py"
           }
         ]
       }

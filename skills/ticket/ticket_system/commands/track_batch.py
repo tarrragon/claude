@@ -25,6 +25,7 @@ if __name__ == "__main__":
 
 
 import argparse
+import functools
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -61,6 +62,7 @@ from ticket_system.lib.ticket_ops import (
     resolve_ticket_path,
 )
 from ticket_system.lib import git_utils
+from ticket_system.commands.lifecycle import _find_non_terminal_by_id
 from ticket_system.lib.ui_constants import SEPARATOR_PRIMARY
 from ticket_system.lib.worklog_appender import (
     _build_worklog_path,
@@ -238,13 +240,20 @@ def _process_batch_claim(ticket: Dict[str, Any], ticket_id: str) -> Tuple[bool, 
     return True, format_msg(TrackBatchMessages.CLAIM_SUCCESS_FORMAT, ticket_id=ticket_id)
 
 
-def _process_batch_complete(ticket: Dict[str, Any], ticket_id: str) -> Tuple[bool, str]:
+def _process_batch_complete(
+    ticket: Dict[str, Any], ticket_id: str, version: Optional[str] = None
+) -> Tuple[bool, str]:
     """
     處理單一 Ticket 的完成操作
+
+    含未完成 children 檢查（比照單張 complete 的 Step 3.7）。批次無 --force：
+    不提供旁路，有未完成 children 的票一律失敗。子票以批次清單順序先完成者，
+    因已存檔而被計入。
 
     Args:
         ticket: Ticket 資料字典
         ticket_id: Ticket ID
+        version: 版本號（children 檢查用；None 則跳過檢查）
 
     Returns:
         Tuple[bool, str]: (是否成功, 訊息)
@@ -276,6 +285,13 @@ def _process_batch_complete(ticket: Dict[str, Any], ticket_id: str) -> Tuple[boo
 
     if not criteria_complete:
         return False, format_msg(TrackBatchMessages.ACCEPTANCE_INCOMPLETE_FORMAT, ticket_id=ticket_id, count=len(incomplete_items))
+
+    # 未完成 children 阻擋（與單張 complete 同源的判定）
+    if version:
+        pending = _find_non_terminal_by_id(ticket.get("children") or [], version)
+        if pending:
+            listing = ", ".join(f"{cid}({st})" for cid, st in pending)
+            return False, f"{ticket_id} 有 {len(pending)} 個未完成 children：{listing}"
 
     # 更新狀態
     ticket["status"] = STATUS_COMPLETED
@@ -445,5 +461,5 @@ def execute_batch_complete(args: argparse.Namespace, version: str) -> int:
         operation="complete",
         operation_name="Complete",
         result_message_key=InfoMessages.BATCH_COMPLETE_RESULTS,
-        processor=_process_batch_complete,
+        processor=functools.partial(_process_batch_complete, version=version),
     )

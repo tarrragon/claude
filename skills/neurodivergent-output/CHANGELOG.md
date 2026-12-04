@@ -1,6 +1,8 @@
 # neurodivergent-output 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.10.1 — 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
 
 **Version**: 1.10.0 — 取回 1.9.0 的散文改寫，疊在 1.8.1 的版本紀錄外移結構上。本檔的版本紀錄從 1.8.0 起，中間缺 1.9.0 一節，因為 1.9.0 只存在於框架庫而未進本檔。
 

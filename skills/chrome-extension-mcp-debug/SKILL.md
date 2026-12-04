@@ -3,7 +3,7 @@ name: chrome-extension-mcp-debug
 description: "Chrome Extension 實機測試與 debug 工作流，以 chrome-devtools-mcp 為核心工具。Use when: (1) 完成功能後實機驗證 / manual test / 試看看 / 跑看看 / verify feature, (2) extension debug / popup 不作動 / content script 不注入 / service worker 報錯 / background 出問題, (3) 安裝 unpacked extension / load unpacked / 載入未封裝, (4) 看 console / 看 network / 看 log / view console / inspect requests, (5) 功能更新後重新載入 extension / rebuild reload / reload extension。涵蓋 Manifest V3 service worker / content script / popup / options page 的 chrome-devtools-mcp 工具呼叫流程。不取代 Puppeteer / Playwright 自動化 E2E（CI 用），定位為開發期手動驗證與 LLM-assisted debug。"
 license: MIT
 metadata:
-  version: 1.1.1
+  version: 1.1.2
   category: chrome-extension-engineering
 ---
 
@@ -180,21 +180,7 @@ reload 後 `list_extensions` 顯示新 version 號或 SW 重啟時間。
 
 ### 書庫類專案：套用既有 checklist 模板
 
-提取書目的 Extension 專案通常含多步驟流程（登入 → 觸發提取 → storage 寫入 → overview 顯示 → 匯出）。本 SKILL 不重複每書城具體步驟，改引用專案 reference：
-
-| 書城 | Reference 路徑 | 狀態 |
-|------|--------------|------|
-| Readmoo | `docs/bookstores/readmoo.md` 含「MCP E2E 驗證 Checklist」7 步驟 | 已實作 |
-| 博客來 / Kindle / Kobo | — | 未實作 |
-
-**新書城擴充流程**：依 `docs/bookstores/README.md` 模板新增 `<bookstore>.md`，含基本資訊 / 測試 URL / 登入流程 / Content Script 注入點 / debug 觀察點五章節。
-
-**Workflow C 在書庫類專案的標準呼叫**：書庫類專案不另發明步驟，固定按對應 reference 走 4 步驟：
-
-1. 讀對應書城 reference 取得測試 URL、登入需求、SPA 觀察點
-2. 依該 reference 的「MCP E2E Checklist」7 步驟跑（install → navigate → 登入 → 瀑布流 → popup → storage 驗證 → overview）
-3. 失敗時對照 reference 的 Common pitfalls 表診斷
-4. 結果寫入 ticket Solution 或 worklog
+書庫類 Extension 專案不另發明步驟，按對應書城 reference 的 checklist 走；書城對照表、新書城擴充流程與標準呼叫的四個步驟見 `references/project-test-targets.md`〈書庫類專案：套用既有 checklist 模板〉。
 
 ---
 
@@ -338,18 +324,7 @@ network 看到 4xx/5xx 後，回頭看對應時間點的 console log 確認應�
 
 ## 專案測試目標（書城 / 站點特定 URL）
 
-本 SKILL 提供**通用**工作流；具體要測哪些 URL、是否需登入、書城特有的 DOM / API 觀察點屬**專案特定知識**，分離存放：
-
-| 內容 | 位置 |
-|------|------|
-| 通用 install / reload / verify / debug 流程（本 SKILL） | `.claude/skills/chrome-extension-mcp-debug/SKILL.md` |
-| 專案測試 URL、書城登入流程、特定 debug 觀察點 | 各專案 `docs/bookstores/<bookstore>.md`（書庫類專案）或 `docs/test-targets/<site>.md`（其他擴充情境） |
-
-**書庫類 Extension 專案的擴充模式**：一書城一檔（如 `docs/bookstores/readmoo.md` / `books-com-tw.md` / `kindle.md` / `kobo.md`），各檔遵循統一模板（基本資訊 / 測試 URL / 登入流程 / Content Script 注入點 / debug 觀察點）。本專案範例：`docs/bookstores/README.md`（含模板與擴充指引）。
-
-**忽略書城 reference 的後果**：直接套用書城官方首頁 URL 啟動 Workflow C 時，content script 雖能注入但目標頁面不含書目 DOM，`chrome-devtools__evaluate_script` 取不到資料，會被誤判為 content script 注入失敗或 selector 過時，浪費 debug 時間。
-
-**Workflow C 開始驗證前**：先讀對應書城 reference 確認測試 URL 正確。例：Readmoo 書目資料在 `https://read.readmoo.com/#/library` 而非首頁 `https://readmoo.com/`。
+本 SKILL 只提供通用工作流；測試 URL、登入需求、站點特有的 DOM / API 觀察點屬專案知識，放在各專案 `docs/bookstores/<bookstore>.md` 或 `docs/test-targets/<site>.md`。**Workflow C 開始驗證前先讀對應檔確認測試 URL**：用首頁 URL 時 content script 取不到資料，會被誤判為注入失敗。存放分工與書庫類專案的擴充模式見 `references/project-test-targets.md`〈測試目標的存放分工〉。
 
 ---
 

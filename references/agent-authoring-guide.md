@@ -105,7 +105,7 @@ memory: local
 | `PostToolUse` | 代理人工具呼叫返回之後 | 驗證工具輸出、自動觸發後續動作 |
 | `Stop` | 代理人任務結束時 | 清理資源、自動 complete ticket、寫 worklog |
 
-**範例（Stop Hook 自動 complete ticket）**：
+**範例（Stop Hook 宣告格式）**：
 
 ```yaml
 ---
@@ -115,9 +115,11 @@ hooks:
     - matcher: ""
       hooks:
         - type: command
-          command: "python3 .claude/hooks/auto-complete-on-stop.py"
+          command: "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/<your-stop-hook>.py"
 ---
 ```
+
+`<your-stop-hook>.py` 為佔位，框架目前未提供代理人層 Stop hook。含 PEP 723 依賴的 hook 以 `uv run --quiet` 呼叫，不用 `python3`（`python3` 不會安裝腳本宣告的依賴）。
 
 **注意**：Agent-level hooks 與全域 `settings.json` hooks 共存，不互相覆蓋。代理人層 hooks 僅在該代理人執行期間生效。
 
@@ -329,6 +331,44 @@ effort: low
 
 ---
 
+## Bash allow 規則撰寫判準
+
+`permissions.allow` 的 Bash 規則只能用尾端萬用字元、以子命令層級放行，發佈、推送、安裝與寫入類子命令一律不放行。
+
+**Why**：官方權限文件（https://code.claude.com/docs/en/permissions.md）載明 Bash 規則的 `*` 匹配任意文字，包含空白。寫在規則中段的 `*` 因此不只匹配一個參數，而是可吃進任意數量的參數。例：`Bash(git -C * status*)` 會放行 `git -C . -c core.fsmonitor=<script> status`，`-c core.fsmonitor` 可執行任意程式；官方文件的同類例子是 `Bash(git * main)` 匹配 `git -c core.fsmonitor=<script> diff main`。
+
+**Consequence**：中段萬用字元的規則在外觀上像是放行一個唯讀查詢，實際放行範圍是該前綴後接任意命令列。consumer 自行補 allow 規則時照「看起來安全」的直覺寫，會在無提示下放行任意程式執行，且沒有任何訊號。
+
+**Action**：依下表撰寫與驗證。
+
+| 判準 | 要求 | 反例 |
+|------|------|------|
+| 萬用字元位置 | 只用尾端 `*`；規則內不得出現第二個 `*` 或中段 `*` | `Bash(git -C * status*)`、`Bash(uv --directory * run *)` |
+| 放行粒度 | 以子命令為單位放行（`Bash(<cli> <子命令> *)`），只讀子命令才可放行；整支 CLI 放行（`Bash(<cli> *)`）限所有子命令皆屬框架例行操作者 | 對同時含讀寫子命令的 CLI 寫 `Bash(<cli> *)` |
+| 發佈、推送、安裝、寫入類 | 不放行，保留逐次確認 | `skill-sync push`、`version-release release`、`project-init setup` |
+| 需要中段參數的寫法 | 不以 allow 規則處理；改用不帶中段參數的形式，或保留提示 | `git -C <path> <子命令>` 改由唯讀 `git <子命令>` 的內建放行處理 |
+| 尾端 `*` 前的空白 | 空白屬規則的一部分：`Bash(ticket *)` 不匹配 `ticketx`；尾端 `*` 為唯一萬用字元時也匹配裸命令 | — |
+
+**驗證方式**：
+
+1. 無介面驗證時加 `--permission-mode default`。使用者層 `defaultMode` 為 `auto` 時，未加此旗標會由分類器放行，看不出 allow 規則本身是否生效。
+2. 驗證環境不得有 `settings.local.json`，避免其他 allow 來源混入結果。
+3. 基準對照：拿掉該規則時，同一命令要求核可。
+4. 正向對照：規則存在時，應被擋的命令（如中段帶入 `-c core.fsmonitor=...`、發佈類子命令）仍要求核可或被 hook deny。
+
+**範例**：框架 `.claude/settings.json` 的例行 CLI 規則（2026-11-13 落地）。
+
+| 規則 | 理由 |
+|------|------|
+| `Bash(ticket *)`、`Bash(worktree *)`、`Bash(doc *)`、`Bash(mermaid-ascii *)` | 子命令全屬框架例行操作 |
+| `Bash(project-init check *)`、`Bash(project-init --version)` | 只放行查詢子命令；`setup`／`onboard` 會改寫環境 |
+| `Bash(skill-sync list *)` | 只放行查詢；`push` 須逐次確認、`pull` 寫入 `.claude/` |
+| `Bash(version-release check *)` | 只放行檢查；`release` 推送發佈庫並打 tag |
+
+刻意未放行：`git -C <path> …` 與 `uv --directory <dir> run …`、`uv run --project <dir> …`，因為需要中段 `*`，可帶入 `-c core.fsmonitor` 或 `python -c` 等任意程式。
+
+---
+
 ## 檢查清單（新增／修改代理人時）
 
 - [ ] 代理人 `tools` 含 `Edit` 或 `Write`？→ 必須加 `permissionMode: bypassPermissions`
@@ -385,13 +425,15 @@ effort: low
 
 - `.claude/error-patterns/process-compliance/PC-059-agent-tools-vs-runtime-permission.md` — 完整錯誤模式
 - `.claude/agents/AGENT_PRELOAD.md` — 代理人共用前置知識
-- `.claude/rules/core/pm-role.md` — PM 派發角色邊界
+- `.claude/pm-rules/pm-role.md` — PM 派發角色邊界
 - permissionMode 與 worktree 路徑的歷史修復紀錄（詳見 PC-059）
 - 代理人 model 重新評估歷史：2026-04-16
 
 ---
 
-**Last Updated**: 2026-10-05
+**Last Updated**: 2026-12-04
+**Version**: 1.5.1 — 〈hooks — 代理人生命週期 Hook〉範例移除指向已不存在的 `auto-complete-on-stop.py`，改為佔位路徑並以 `uv run --quiet` 呼叫
+**Version**: 1.5.0 — 新增「Bash allow 規則撰寫判準」：只用尾端萬用字元（中段 `*` 匹配任意文字，可帶入 `-c core.fsmonitor` 等任意程式）、子命令層級放行、發佈推送安裝寫入類不放行、無介面驗證須 `--permission-mode default` 並排除 `settings.local.json`；附框架 settings.json 例行規則為範例
 **Version**: 1.4.0 — Model 選擇指南改為路由至 `agent-model-selection.md`（移除與權威檔矛盾的分級表與過時分類統計）；frontmatter 範例與欄位表的 model 值改為 `sonnet[1m]`／`opus[1m]`
 **Version**: 1.3.0 — 「檢查清單」的「引用 AGENT_PRELOAD.md？」項改述：單純加 `@-import` 引用行不構成有效載入（已實測不展開為內容），改要求 `initialPrompt` 顯式 `Read` 指令
 **Version**: 1.2.0 — 新增 CC 2.1.x 完整 frontmatter 欄位說明（8 欄位：initialPrompt/memory/permissionMode 確認/hooks/background/effort/maxTurns/disallowedTools，每欄位含場景範例）+ 代理人升級建議清單（13 個代理人，含優先序分級）

@@ -188,6 +188,23 @@ expect(secondResult).toBe(firstResult); // Object.freeze 單例，快取不重�
 
 **對照環境要求**：以舊版程式碼做正向對照（E2，或上表的突變確認）時，被測程式碼與測試檔必須同屬一棵目錄樹，並以被測模組的 `__file__` 確認實際 import 的是舊版。在舊版目錄下以絕對路徑跑另一棵樹的測試檔不算對照：pytest 依測試檔位置決定 rootdir 與 `pythonpath`，import 的仍是新版，對照會誤報全綠。正確做法是複製套件後只換回被測檔，或把測試檔放進舊版的 worktree 內執行。症狀、根因與 `__file__` 驗證步驟見 `.claude/error-patterns/test/TEST-LLM-004.md`。
 
+**換回舊版與還原的步驟**：在同一棵工作樹內把被測檔換回舊版做對照前，新改動必須先提交；還原時以提交點的 hash 為來源，不寫 `HEAD` 符號。
+
+**Why**：常見寫法是以 `git checkout main -- <檔>` 換回舊版，再以 `git checkout HEAD -- <檔>` 還原。修改尚未提交時，`HEAD` 與 `main` 指向同一個 commit，「還原」取回的仍是舊版。
+
+**Consequence**：新改動被舊版覆蓋，指令以 0 結束、沒有任何警告。之後的全套測試跑的是舊版，結果是綠燈，讀者會以為新改動已通過驗證。
+
+**Action**：
+
+| 步驟 | 做法 |
+|------|------|
+| 1. 先提交 | 把新改動提交（或以 `git stash` 暫存），記下 commit hash：`NEW=$(git rev-parse HEAD)` |
+| 2. 換回舊版 | `git checkout <舊版 commit> -- <檔>`，跑對照，確認目標案轉紅 |
+| 3. 以提交點還原 | `git checkout "$NEW" -- <檔>`（用 stash 時改 `git stash pop`）；不寫 `git checkout HEAD -- <檔>` |
+| 4. 確認改動仍在 | `git diff "$NEW" -- <檔>` 無輸出，且 `git status --porcelain` 不含對照期間的殘留；再重跑全套轉綠 |
+
+不想動到工作樹時，改用上段的做法：把測試檔放進舊版的 worktree 內執行，新改動所在的工作樹全程不換檔。
+
 ---
 
 ## 與 quality-baseline 的交叉引用
@@ -214,7 +231,8 @@ expect(secondResult).toBe(firstResult); // Object.freeze 單例，快取不重�
 
 ---
 
-**Last Updated**: 2026-11-20
+**Last Updated**: 2026-12-04
+**Version**: 1.3.0 — 〈延伸路由：測試晚於實作時，以突變確認補鑑別力的證據〉補「換回舊版與還原的步驟」：換回舊版前須先提交或 stash，還原以提交點 hash 為來源而非 `HEAD` 符號（未提交時 `HEAD` 等於 `main`，還原後新改動無訊號遺失），還原後以 `git diff` 確認改動仍在。
 **Version**: 1.2.0 — 〈延伸路由：測試晚於實作時，以突變確認補鑑別力的證據〉補「對照環境要求」一段：正向對照須讓被測程式碼與測試檔同屬一棵目錄樹，並以 `__file__` 確認 import 來源；路由至 TEST-LLM-004。相關文件同步增列。
 **Version**: 1.1.0 — 新增〈延伸路由：測試晚於實作時，以突變確認補鑑別力的證據〉：晚寫的測試沒有 RED 觀察，鑑別力以「一個突變打一個行為、確認只有目標案轉紅、還原驗證乾淨、寫進票面」四步取得；反向案需另做突變。
 **Version**: 1.0.0 — 從 `.claude/rules/core/test-assertion-design-rules.md` v1.3.0 主文外移（auto-load token 收斂試水溫首檔），substance 零刪失。歷史版本演進見原 stub 檔 footer 與 git log。

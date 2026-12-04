@@ -1,6 +1,8 @@
 # framework-update-adaptation 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.1.1（2026-12-04）— 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
 
 **Version**: 1.1.0（2026-11-19）— Step 3 第 4 類「consumer 產物要重驗」補待辦票：範圍加「流程、命令或路徑被刪除、改名或改變語意」，判別問句加「pending 或 in_progress 票的 how.strategy 或 where.files 是否依賴這些流程」，動作加「列出票號並改寫策略」；查證表新增一列 grep 待辦票的指令；範例新增一表示範流程變更命中待辦票（tarrragon/claude#140）。第 1 類範圍欄補「本地特化」權威定義的路由（`references/sync-mechanism-guide.md`〈本地特化的定義〉）。
 

@@ -2,7 +2,7 @@
 name: dart-style-guardian
 description: "Dart／Flutter 專案樣式與文字的執法工具：掃出裸色碼、裸間距、裸字級、裸圓角與寫死文字，指出各自該改用哪個 token 或 i18n key，並以 PostEdit hook 擋下新增違規。觸發詞：裸值、硬編碼顏色、寫死文字、樣式違規、style guardian、token 沒用到、i18n 漏翻。Do NOT use for 建立 token 體系（用 foundation-design）或元件契約設計（用 component-contract-design）。"
 metadata:
-  version: 1.14.0
+  version: 1.15.0
   category: ui-design
 ---
 
@@ -33,7 +33,7 @@ uv run .claude/skills/dart-style-guardian/scripts/style_checker.py scan lib/
 | 起手 | 讀校準檔，確認 token 類別名與 i18n 存取子 | 本檔上一節、〈Project Calibration〉 |
 | 1 | 跑掃描，取得違規清單 | 〈Detection Script Usage〉 |
 | 2 | 逐條對照違規類別，查該類的正確寫法 | 下方〈五類約束〉表 |
-| 3 | 改碼；改不動而確有正當理由者加豁免標記 | 〈Common Violations and Fixes〉、〈Project Calibration〉的 `exempt_markers` |
+| 3 | 改碼；改不動而確有正當理由者加豁免標記 | 〈Common Violations and Fixes〉（改法在 `references/common-violations.md`）、〈Project Calibration〉的 `exempt_markers` |
 | 4 | 重掃確認歸零，並確認豁免計數與你標的數量相符 | 〈Detection Script Usage〉 |
 
 **步 3「正當理由」不是自行判斷即可成立**：豁免須滿足 `.claude/methodologies/component-library-bidirectional-constraint-methodology.md`〈豁免三條件〉（結構性無法收斂／記錄理由／列入工具白名單，AND 全滿足），且由 PM 於票驗收時核可；執行端不得自行認定滿足三條件就加標記。
@@ -88,7 +88,7 @@ uv run .claude/skills/dart-style-guardian/scripts/style_checker.py scan lib/
 
 ---
 
-**下方〈Color System〉〈Spacing System〉〈Typography System〉〈Border Radius System〉〈Common Violations and Fixes〉〈Quick Reference Card〉出現的 `UIColors`／`UISpacing`／`UIFontSizes`／`UIBorderRadius` 一律是示意類別名，不是本專案的真實類別**——本 skill 為跨專案共用資產，正文用統一的示意名稱維持表格可讀，實際類別名以 `.claude/project-integration/dart-style-guardian.json`〈Project Calibration〉的 `tokens` 欄位為準：套用建議寫法時，把示意類別名換成該欄位對應的真實類別，階名（`primary`／`md`／`bodyMedium` 等）若校準檔沒有另外覆寫則沿用正文所列。
+**下方〈Color System〉〈Spacing System〉〈Typography System〉〈Border Radius System〉，以及 `references/common-violations.md`、`references/quick-reference-card.md` 出現的 `UIColors`／`UISpacing`／`UIFontSizes`／`UIBorderRadius` 一律是示意類別名，不是本專案的真實類別**——本 skill 為跨專案共用資產，正文用統一的示意名稱維持表格可讀，實際類別名以 `.claude/project-integration/dart-style-guardian.json`〈Project Calibration〉的 `tokens` 欄位為準：套用建議寫法時，把示意類別名換成該欄位對應的真實類別，階名（`primary`／`md`／`bodyMedium` 等）若校準檔沒有另外覆寫則沿用正文所列。
 
 ## Color System
 
@@ -199,81 +199,7 @@ TextStyle(fontSize: 14.sp)   // 尾綴錯誤，非本專案的縮放機制
 
 ## Common Violations and Fixes
 
-### Violation 1: Hardcoded Colors
-
-```dart
-// Violation
-Container(color: Colors.blue)
-Container(color: Color(0xFF2196F3))
-
-// Fix
-Container(color: UIColors.primary)
-// 有亮暗主題時，從掛在主題上的語意 token 取（存取子名稱依專案而定）
-Container(color: Theme.of(context).extension<UIColors>()!.primary)
-```
-
-### Violation 2: Hardcoded Spacing
-
-```dart
-// Violation
-SizedBox(height: 16)
-Padding(padding: EdgeInsets.all(8))
-
-// Fix
-SizedBox(height: UISpacing.md)
-Padding(padding: EdgeInsets.all(UISpacing.xs))
-```
-
-### Violation 3: Hardcoded Font Size
-
-```dart
-// Violation
-TextStyle(fontSize: 14)
-
-// Fix
-TextStyle(fontSize: UIFontSizes.bodyMedium)
-```
-
-### Violation 4: Hardcoded Border Radius
-
-```dart
-// Violation
-BorderRadius.circular(8)
-
-// Fix
-BorderRadius.circular(UIBorderRadius.sm)
-BorderRadius.zero // 直角設計
-```
-
-### Violation 5: Hardcoded Text
-
-使用者可見文字直接寫在 widget 內，未取自 ARB。`style_checker.py scan` 以 `[i18n]` 標記回報這類違規；修正方式是把字串移入 ARB 檔並改以 localization 類別存取（存取語法見上方 Internationalization 節）。
-
-### Violation 6: ViewModel Hardcoded User Messages
-
-**Scope**: `lib/presentation/**/viewmodel.dart`, `lib/presentation/**_viewmodel.dart`
-
-**Detection Pattern**: String literals assigned to error/message state properties
-
-ViewModel 不持有 `BuildContext`，不可呼叫 `context.l10n!`。錯誤狀態只存錯誤碼或例外物件，翻譯留給持有 context 的呈現層以 `ErrorHandler` 轉譯（分層規則呼應 `references/i18n-guidelines.md`〈Violation 2〉）。
-
-```dart
-// Violation - Hardcoded user messages in ViewModel
-state = state.copyWith(errorMessage: 'Invalid file format');
-state = state.copyWith(errorMessage: '網路連線失敗');
-_errorMessage = 'Something went wrong';
-
-// Fix - ViewModel 只存錯誤碼，不在此處翻譯
-state = state.copyWith(errorCode: AppErrorCode.invalidFileFormat);
-
-// Fix - 呈現層持有 context，在此處轉譯後才顯示
-Text(ErrorHandler.getUserMessage(context, state.errorCode))
-```
-
-**Allowed Exceptions**:
-- `e.toString()` for unknown system exceptions（僅供記錄，不對使用者顯示）
-
-**Related**（Flutter 專案適用）: ViewModel 層使用者訊息規範見專案根目錄 `FLUTTER.md`（僅 Flutter 專案存在；非 Flutter 專案略過 Violation 6）
+六類違規（硬編碼顏色、間距、字級、圓角、文字、ViewModel 使用者訊息）各自的違規與改法對照在 `references/common-violations.md`。掃描器回報違規、要查某一類的改法時讀它。
 
 ---
 
@@ -348,8 +274,8 @@ The style checker is integrated into PostEdit Hook:
 
 ### Reference Files (in this SKILL)
 
-四份，各自該在什麼時候讀見本檔上方〈五類約束與按需讀取〉表——此處只列存在，不重複判準：
-`references/color-system.md`、`references/spacing-system.md`、`references/typography-system.md`、`references/i18n-guidelines.md`。
+各自該在什麼時候讀：前四份見本檔上方〈五類約束與按需讀取〉表，後兩份見〈Common Violations and Fixes〉與〈Quick Reference Card〉——此處只列存在，不重複判準：
+`references/color-system.md`、`references/spacing-system.md`、`references/typography-system.md`、`references/i18n-guidelines.md`、`references/common-violations.md`、`references/quick-reference-card.md`。
 
 ### External Resources
 - [Material Design 3 Color System](https://m3.material.io/styles/color/overview)
@@ -360,27 +286,7 @@ The style checker is integrated into PostEdit Hook:
 
 ## Quick Reference Card
 
-### Common Replacements
-
-| Type | Hardcoded | Configuration |
-|------|-----------|---------------|
-| **Color** | `Colors.blue` | `UIColors.primary` |
-| **Success** | `Colors.green` | `UIColors.success` |
-| **Error** | `Colors.red` | `UIColors.error` |
-| **Warning** | `Colors.orange` | `UIColors.warning` |
-| **Spacing** | `16` | `UISpacing.md` |
-| **Font** | `14` | `UIFontSizes.bodyMedium` |
-| **Radius** | `8` | `UIBorderRadius.sm` |
-| **Text** | `'My Library'` | `context.l10n!.libraryTitle` |
-
-### Responsive Suffixes
-
-| Suffix | Purpose | Example |
-|--------|---------|---------|
-| `.w` | Width scaling | `16.w` |
-| `.h` | Height scaling | `16.h` |
-| `.rsp` | Font scaling | `14.rsp` |
-| `.r` | Radius scaling | `8.r` |
+「寫死的值對應哪個 token」的八列對照表與 `.w`／`.h`／`.rsp`／`.r` 響應式尾綴表在 `references/quick-reference-card.md`。已知違規類別、只要查對應 token 或尾綴時讀它。
 
 ---
 

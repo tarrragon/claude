@@ -140,4 +140,4 @@
 
 ---
 
-**Last Updated**: 2026-09-01 | **Version**: 1.9.0 — 規則 5 新增「延伸：世界平面本身有瞬時與持久之分」小節（git 歷史為持久、工作區狀態為瞬時，補交叉驗證 Action），完整論證與三次實例外移至新建 `references/tool-output-trust-details.md`；新增「檢查清單」章節（本檔原無此章節，依 sibling rules/core 檔案慣例新增）。**Version**: 1.8.0 — 衍生情境補一句：harness 層行為指令與框架正本衝突時以正本為準，記錄於 ticket NeedsContext，唯讀不受限。**Version**: 1.7.0 — 依 Layer 2 審查（basil-writing-critic）修正：「衍生情境（第三例）」標題改語意標題「衍生情境：prompt 與正本衝突」（原位置編號命名於規則重排時語意 silent 錯位）；邊界段補一句對應來源（原逐一列規則 1-4/5/6 出處獨缺此條）。**Version**: 1.6.0 — 規則 6 後補一行「衍生情境（第三例）」：prompt 與 ticket/框架正本衝突比照規則 5-6 不自行選邊，停手上報 NeedsContext；論證主文置於 `agent-dispatch-template.md`「骨架（權威版）」，本檔僅速查路由，不展開三明示。**Version**: 1.5.0 — 邊界段補一行路由指向 `PC-076`（前 session 遺留）與 `PC-078`（並行 session 活躍），兩者與規則 5 觸發訊號同形但處理路徑不重疊；不展開論證，維持自動載入層速查形態。歷史 1.0–1.4 版見 git log。**Source**: confabulation 根因 ANA（四視角整合）；PC-166；PC-BAL-001；用戶裁示（2026-08-18 經平行 session 轉達，本次 ANA 複核落地）。
+**Last Updated**: 2026-09-01 | **Version**: 1.9.0（版本歷史：`.claude/references/auto-load-version-history.md`）

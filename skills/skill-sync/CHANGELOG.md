@@ -1,6 +1,12 @@
 # skill-sync 版本紀錄
 
-新到舊。版號有三個住址，bump 時必須一起動：本檔最上方的 `**Version**:` 條目、`SKILL.md` frontmatter 的 `metadata.version`、`pyproject.toml` 的 `project.version`。三者相等由 `tests/test_cli.py::test_three_version_addresses_agree` 斷言，漏動任何一處測試即紅並印出三個值。（`uv.lock` 也帶版號，但由 uv 依 `pyproject.toml` 自動重算，不是人工住址。）版號規則見專案的 skill 同步規範。
+新到舊。版號有三個住址，bump 時必須一起動：本檔最上方的 `**Version**:` 條目、`SKILL.md` frontmatter 的 `metadata.version`、`pyproject.toml` 的 `project.version`。三者相等由 `tests/test_cli.py::test_three_version_addresses_agree` 斷言，漏動任何一處測試即紅並印出三個值。（`uv.lock` 也帶版號，但由 uv 依 `pyproject.toml` 自動重算，不是人工住址。）規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.30.1 — SKILL.md 收斂到 5k token 預算內（約 8480 → 3951）：Notes 的排除與標記、push 閘門、同步基準與方向三組條目，以及指令表後兩段方向判定說明，逐字搬到 `references/exclusions-and-markers.md`、`references/push-gates.md`、`references/sync-base-and-direction.md`，SKILL.md 留路由表。工具行為不變。
+
+**Version**: 1.30.0 — 同步基準改存 git common dir 的共用歷史清單（`<common dir>/skill-sync/sync-history.json`，`{skill: [hash, ...]}`，新在後、去重、上限 50）：原 `.skill-sync-base` 在 worktree 內 pull 時只寫在 worktree，合併回 main 後標記遺失或落後，main 報告把已收入的 skill 誤判為 CONFLICT。每個 checkout 仍在 skill 目錄寫自己的 `.skill-sync-base`（per-checkout base），同時 append 到共用清單。方向判定：local 在清單 -> 用清單規則（remote 不在 -> pull；皆在則 local 為最新一筆或 remote 較新判 pull，遠端回退由 `[SUSPECT REVERT]` 接手，其餘 conflict）；local 不在清單 -> 只看 per-checkout base（無 -> unknown；remote == base -> push；否則 conflict），因共用清單不能證明「remote 沒動過」是相對於這個 checkout；清單空 -> unknown。worktree pull 後、合併前 main 讀同一份清單，判 pull 而非 push。既有 `.skill-sync-base` 視為清單最舊一筆（遷移相容）；非 git 環境退回 skill 目錄內標記。新增 `tests/test_shared_sync_history.py`
+
+**Version**: 1.29.0 — `pull <name>` 刪除遠端已刪、本地未改的檔：原本只複製新增與修改的檔，遠端刪掉的檔留在本地，內容雜湊與遠端不同，報告持續列 `[SHOULD PULL]`。`.skill-sync-base` 只存雜湊、不存檔案清單，因此改以發佈庫歷史判定本地多出的檔：歷史出現過該路徑且本地內容等於其中一版的刪除，預覽列在 `[DEL]`；出現過但本地改過的保留，列在 `[KEEP]` 由使用者決定；從未出現的照舊保留。歷史查詢以不下載檔案內容的全歷史 clone 加 `git log --raw` 取得，只在本地有多出的檔時執行，失敗時全數保留並寫 stderr。只有刪除、沒有新增與修改時不再回報 up to date。SKILL.md 指令表 `pull <name>` 列同步；新增 `tests/test_pull_remote_deleted.py`
 
 **Version**: 1.28.2 — SKILL.md〈Terminology〉補兩段：兩個 repo 都承載 skill，差別是粒度與更新頻率（framework canonical 是凍結在最後一次全樹推送的快照，發佈庫逐支更新），同步後版本未變時依序問兩題（是否在這條通道上、快照時點是否早於要的變更）；只在發佈庫的 skill 目錄屬預期形態，算殘留的只有兩種（canonical 曾有後刪除、兩邊同名 skill 內的多餘檔案）。行為不變
 

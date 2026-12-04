@@ -41,7 +41,7 @@ PM 並行派發 4 個 thyme-python-developer 子代理人：
 ### v2 案例（2026-05-26，任務 A + 任務 B）
 
 PM 並行派發 2 個 thyme-python-developer 子代理人：
-- 任務 A 修改 `.claude/rules/core/quality-baseline.md` + `.claude/rules/core/pm-role.md` + `.claude/pm-rules/pm-quality-baseline.md`
+- 任務 A 修改 `.claude/rules/core/quality-baseline.md` + `.claude/pm-rules/pm-role.md` + `.claude/pm-rules/pm-quality-baseline.md`
 - 任務 B 修改 `.claude/error-patterns/process-compliance/PC-160-*.md` + `.claude/error-patterns/process-compliance/PC-061-*.md`
 
 派發 prompt **已含**「禁止觸碰 .claude/error-patterns/」與「禁止觸碰 .claude/rules/」職責邊界聲明（per PC-092 v1 教訓），但**未含**「git add 顯式路徑、禁止 git add . / -A」staging 紀律明示。

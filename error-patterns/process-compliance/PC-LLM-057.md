@@ -62,4 +62,4 @@ created: 2026-11-25
 
 ## 與其他模式的關係
 
-- `structured-content-generation` 原則（`.claude/rules/core/structured-content-generation.md`）：本模式是該原則第 3 層（事後檢查）缺席、第 1 層（CLI 制式化）尚未建立時的典型失效。
+- `structured-content-generation` 原則（`.claude/pm-rules/structured-content-generation.md`）：本模式是該原則第 3 層（事後檢查）缺席、第 1 層（CLI 制式化）尚未建立時的典型失效。

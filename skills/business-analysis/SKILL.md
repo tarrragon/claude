@@ -1,16 +1,9 @@
 ---
 name: business-analysis
-description: >
-  This skill should be used when the user asks to "analyze a company", "read a financial report",
-  "evaluate a business", "assess an industry", "compare companies", "check if a stock is worth buying",
-  or shares a P&L / financial statement / social media business discussion for analysis. Also triggers
-  on: "franchise evaluation", "supply chain analysis", "valuation", "is this profit real", "why did
-  earnings drop", "external shock", "industry transformation", "related party transaction",
-  "normalized EPS", "one-time vs structural". Provides a systematic 7-step business analysis workflow
-  from report reading through value chain tracing.
+description: "7-step business analysis: read financial reports, verify P&L, compare companies, trace value chains, valuation. Triggers: analyze a company, financial report, is this profit real. Not for building calculators over raw data (data-analysis-reporting)."
 metadata:
   portable: true
-  version: 1.4.1
+  version: 1.5.1
 ---
 
 # Business Analysis
@@ -32,6 +25,8 @@ Key checks:
 - **Totals verification**: Do line items add up to the stated total? Small business self-prepared reports frequently have attribution overlaps or calculation errors.
 
 Apply the adjustment table: list each missing cost, estimate its monthly impact, and restate the operating profit. If the restated profit flips from positive to negative, flag this as a critical finding.
+
+When the numbers must be recomputed from raw data (spreadsheets, transaction exports) rather than read from a report, use the `data-analysis-reporting` skill: the figures come from a tested calculator, not from the model.
 
 Detailed checklist: `references/report-reading.md`
 

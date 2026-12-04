@@ -202,7 +202,7 @@
 ## 相關規則
 
 - `.claude/rules/core/quality-baseline.md` - 通用品質基線（規則 1-5，auto-load）
-- `.claude/rules/core/pm-role.md` - 主線程角色行為準則
+- `.claude/pm-rules/pm-role.md` - 主線程角色行為準則
 - `.claude/pm-rules/plan-to-ticket-flow.md` - Plan 轉 Ticket 流程
 - `.claude/error-patterns/process-compliance/PC-061-memory-upgrade-blindness.md` - 規則 7 錯誤模式來源
 - `.claude/skills/continuous-learning/SKILL.md` - 知識捕獲三分流 Skill

@@ -89,7 +89,7 @@
 | 框架 error-pattern ID，**已到達共用通道** | `PC-050`、`IMP-003`、`ARCH-002` | **是**（已隨同步送達各 consumer，引用可解析） |
 | 框架 error-pattern ID，**尚未到達共用通道** | 本地新建而尚未推上 canonical 的任何編號，含 consumer 分域形式 `PC-<CONSUMER>-0NN` | **否**（僅本地票面可引；推上共用通道後才可寫進會擴散的框架檔案） |
 | Claude Code 版本號 | `CC 2.1.97` | **是**（外部平台識別） |
-| 框架檔案路徑 | `.claude/rules/core/pm-role.md` | **是**（框架內部結構） |
+| 框架檔案路徑 | `.claude/pm-rules/pm-role.md` | **是**（框架內部結構） |
 
 **consumer 專案名的判準不是懸空，而是視角與一致性。**
 

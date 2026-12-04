@@ -4,6 +4,11 @@
 上一版的界線是它的 tag 時間：本地 `v<版號>` tag 的 commit 時間，本地沒有時改查
 框架 repo 的遠端 tag。兩處都查不到時不猜測，exit 非 0 並要求 `--since`。
 
+上一次回饋檢查的時間早於上一版 tag 時，界線改取上一次檢查的時間：上一次檢查在
+上一版轉 active 前執行，界線是更早一版的 tag；這一次若只看上一版 tag，兩次檢查
+之間（上一次檢查之後、上一版發版之前）抵達的回報兩次都不涵蓋。每次成功執行後
+把執行時間寫入狀態檔（預設 docs/framework-feedback-check.json，`--no-record` 不寫）。
+
 界線之後的動靜分三類：
 
 - 新開：issue 建立時間在界線之後
@@ -31,6 +36,7 @@ EXIT_NEED_SINCE = 2
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_TODOLIST = PROJECT_ROOT / "docs" / "todolist.yaml"
+DEFAULT_STATE = PROJECT_ROOT / "docs" / "framework-feedback-check.json"
 
 CATEGORY_NEW = "新開"
 CATEGORY_OBSERVATION = "新觀測"
@@ -132,8 +138,49 @@ def default_gh(args: List[str]) -> str:
     return result.stdout
 
 
+def read_last_check(state_path: Path) -> Optional[datetime]:
+    """狀態檔記錄的上一次回饋檢查時間；檔案不存在回傳 None，內容壞掉時警告並回傳 None。"""
+    if not state_path.exists():
+        return None
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        return parse_time(data["checked_at"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        sys.stderr.write(f"[framework-issue] 讀不到上一次回饋檢查時間（{state_path}）：{exc}；界線只看 tag\n")
+        return None
+
+
+def record_check(state_path: Path, boundary: dict, checked_at: datetime) -> None:
+    """把本次檢查的時間與界線寫入狀態檔；寫入失敗只警告，不改變本次輸出。"""
+    payload = {
+        "checked_at": checked_at.isoformat(),
+        "since": boundary["since"].isoformat(),
+        "since_version": boundary.get("version") or None,
+    }
+    try:
+        state_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        sys.stderr.write(
+            f"[framework-issue] 寫不進回饋檢查狀態檔（{state_path}）：{exc}；"
+            "下一次檢查的界線只會看 tag，可能漏掉本次之後、下一版發版之前的回報\n"
+        )
+
+
+def _tag_boundary(version: str, gh: GhRunner) -> Optional[dict]:
+    local = local_tag_time(version)
+    if local:
+        return {"version": version, "since": parse_time(local), "source": "本地 tag"}
+    remote = remote_tag_time(version, gh)
+    if remote:
+        return {"version": version, "since": parse_time(remote), "source": "遠端 tag"}
+    return None
+
+
 def resolve_boundary(args, gh: GhRunner) -> dict:
-    """決定界線：--since 優先，其次 --since-version，最後 todolist 最後一個 completed。"""
+    """決定界線：--since 優先，其次 --since-version，最後 todolist 最後一個 completed。
+
+    以 tag 決定界線時，上一次回饋檢查的時間若更早，改取上一次檢查的時間。
+    """
     if args.since:
         return {"version": args.since_version, "since": parse_time(args.since), "source": "--since"}
     version = args.since_version or last_completed_version(Path(args.todolist))
@@ -142,12 +189,16 @@ def resolve_boundary(args, gh: GhRunner) -> dict:
             "todolist 沒有 completed 版本，無法決定上一版；請以 --since-version 或 --since 指定",
             EXIT_NEED_SINCE,
         )
-    local = local_tag_time(version)
-    if local:
-        return {"version": version, "since": parse_time(local), "source": "本地 tag"}
-    remote = remote_tag_time(version, gh)
-    if remote:
-        return {"version": version, "since": parse_time(remote), "source": "遠端 tag"}
+    boundary = _tag_boundary(version, gh)
+    if boundary:
+        last_check = read_last_check(Path(args.state))
+        if last_check and last_check < boundary["since"]:
+            return {
+                "version": version,
+                "since": last_check,
+                "source": f"上一次回饋檢查（早於{boundary['source']}）",
+            }
+        return boundary
     raise FeedbackError(
         f"本地與 {FRAMEWORK_REPO} 都找不到 tag v{version}，無法決定界線；"
         "請以 --since <ISO 時間> 指定上一版發版時間",
@@ -290,10 +341,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--todolist", default=str(DEFAULT_TODOLIST), help="版本索引路徑（預設 docs/todolist.yaml）")
     parser.add_argument("--limit", type=int, default=200, help="粗篩 issue 上限（預設 200）")
     parser.add_argument("--json", action="store_true", help="輸出 JSON")
+    parser.add_argument(
+        "--state", default=str(DEFAULT_STATE),
+        help="上一次回饋檢查的狀態檔（預設 docs/framework-feedback-check.json）",
+    )
+    parser.add_argument("--no-record", action="store_true", help="本次執行不寫入狀態檔")
     return parser
 
 
-def main(argv=None, gh: GhRunner = default_gh) -> int:
+def main(argv=None, gh: GhRunner = default_gh, now: Optional[datetime] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.since:
@@ -306,6 +362,7 @@ def main(argv=None, gh: GhRunner = default_gh) -> int:
     if gate != 0:
         return gate
 
+    checked_at = now or datetime.now(timezone.utc)
     try:
         boundary = resolve_boundary(args, gh)
         rows = collect_feedback(boundary["since"], args.limit, gh)
@@ -316,6 +373,8 @@ def main(argv=None, gh: GhRunner = default_gh) -> int:
         return emit_degraded(str(exc), "確認 gh 已登入且網路可用後重試")
 
     sys.stdout.write((render_json if args.json else render_text)(boundary, rows) + "\n")
+    if not args.no_record:
+        record_check(Path(args.state), boundary, checked_at)
     return 0
 
 

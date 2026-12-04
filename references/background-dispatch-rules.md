@@ -205,7 +205,7 @@ PM 立刻切去做下一個 Ticket 的 Context Bundle 準備
 
 - .claude/pm-rules/decision-tree.md - 派發模式選擇規則
 - .claude/pm-rules/parallel-dispatch.md - 並行派發指南
-- .claude/rules/core/pm-role.md - 主線程管理哲學
+- .claude/pm-rules/pm-role.md - 主線程管理哲學
 
 ---
 

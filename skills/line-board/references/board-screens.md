@@ -33,14 +33,15 @@
 - **線群組的標題**分三行，不以 `｜` 分隔，收合時 `▾` 改為 `▸`；沒有目標或沒有活動計數時省略該行。session 狀態的判定見〈各 session 狀態〉最後一點：
 
   ```text
-  ▾ L<n> <session 名稱>［<session 狀態>］[［收線寫法］|［佇列無票號］][［待 compact］|［待 clear］][［/compact 後已恢復 HH:MM］]
+  ▾ L<n> <session 名稱>［<session 狀態>］[［收線寫法］|［佇列無票號］][［閒置無進度 <n> 分］][［待 compact］|［待 clear］][［/compact 後已恢復 HH:MM］]
   目標：<目標>
   <活動計數>
   ```
 
   - `［收線寫法］`：票序為附說明的收線寫法（如 `（無）（全數終態）`、`無（…）`，`lanes.ts` 的 `endedForm` 為 with-note，經 `Lane.ended` 帶到看板）時標示，與 `line_status` 的過期項「收線寫法」同一類；標此標示時不再標［佇列無票號］
   - `［佇列無票號］`：現行佇列行的票序不含任何票號時標示：只有非票號文字（如寫錯的收線記號 `（結束了）`、說明文字 `等主控通知`），或票序為空（冒號後空白、只有 `→`、`∥`）。這類線沒有佇列列，沒有此標示時看板上只剩標題列、看不出佇列寫錯。判定為 `lanes.ts` 的 `isQueueWithoutTicket`，與 `line_status` 的過期項「佇列無票號」同一個函式；含票號的票序（含票號夾說明文字）不標
-  - `［佇列無票號］` 之後的標記與徽章見〈context 用量〉的〈線標題的標記與徽章〉；三者皆無時標題列只到 `［狀態］`
+  - `［閒置無進度 <n> 分］`：線停擺的訊號，`<n>` 為閒置分鐘數（無條件捨去）。以下全部成立才標：不是附說明的收線寫法；佇列行有 session 名稱且該 session 存活；session 的 `status` 為 `idle` 且有 `statusUpdatedAt`；`讀取時間 - statusUpdatedAt` 超過門檻；佇列有未 completed 的票；沒有任何等用戶項（S1、S2、S3，與「用戶待辦」群組同一個函式）；佇列內未 completed 的票都沒有等候標記（`**等候**：`，判讀見 `multi-session-orchestration` 的 `line-continuity.md` §2〈等候〉）。busy 中的線不判：`statusUpdatedAt` 只在狀態轉換時更新，busy 期間停在轉入 busy 的時間（實測 2026-12-04）。判定為 `waiting.ts` 的 `laneIdleNoProgress`，與 `line_status` 的過期項「閒置無進度」同一個函式；門檻預設 30 分鐘，可由 `multi-session.json` 的 `idleNoProgressMinutes` 覆寫（SKILL.md〈閒置無進度門檻（選用設定）〉），與協調票同一輪讀取（`readers.ts` 的 `readLanes`，帶在 `LanesResult.idleThresholdMinutes`）
+  - `［閒置無進度 <n> 分］` 之後的標記與徽章見〈context 用量〉的〈線標題的標記與徽章〉；皆無時標題列只到 `［狀態］`
 - **活動計數**：依序為 `N 派發中`、`N 閘門`、`等你處理`、`N 排隊`，只列不為零的項目，以 ` · ` 分隔。各項與展開後的內容一一對應：
   - `派發中`：群組內派發列的數目
   - `閘門`：階段為 `閘門` 的派發列，加上閘門票列（佇列中某張票的 `feat/<票號>` 分支正持有合併閘門；同組已有該票標閘門的派發列時不重複列，同樣以完整票號比對，沒有票號的派發不參與）
@@ -186,6 +187,7 @@ plugin 在 `session.start` 以 `$.tool.register` 註冊 `mcp__line-board__line_s
 | 讀取 | 每次呼叫都重讀，不取 Pane 的 snapshot：Pane 只在設定成立時定時刷新，且最多落後一個刷新間隔 |
 | 失敗 | 協調票 0 張、多張或解析失敗、協調票檔或 session 讀不到時回傳說明原因的文字，不 deny，模型才讀得到「為何判不出」 |
 | 等用戶 | 票面標記（S1）在 `readers.ts` 讀佇列票 status 的同一次讀檔中解析（`TicketStatus.waiting`），看板與工具共用該讀取；判定在 `waiting.ts`，`line_status` 的輸出在 `continuity.ts`。訊號定義的權威是 `line-continuity.md` §2〈等用戶〉 |
+| 閒置無進度 | 等候標記與等用戶標記同一次讀檔解析（`TicketStatus.holding`）；過期項的判定取看板線標題同一個函式（`waiting.ts` 的 `laneIdleNoProgress`），判定時間取 `lineStatusReport` 的選用輸入 `nowMs`（工具每次呼叫取 `$.clock.now()`），未提供時不判。輸出 `- L<n> 閒置無進度：session idle 已 <n> 分鐘（門檻 <m> 分鐘），佇列仍有 <k> 張未完成的票，且沒有等用戶或等候標記` |
 | 來源紀錄 | 合併各 checkout 的 `.claude/hook-logs/session-source-diagnostic/diagnostic.log`（worktree 內啟動的 session 寫入該 worktree 的檔），同一 sessionId 取時間最晚的一筆 |
 | 型別 | 平台型別根的 MCP 條目列出已連線 server 的工具後，`tool.call` 的過濾名稱就收窄為那些名稱；自己註冊的工具須在 `types/index.d.ts` 的 `McpToolInputs` 補宣告，否則 `tsc` 報 TS2322。閘門快照沒有 MCP 條目時過濾名稱不收窄，所以只有手動型別檢查會擋 |
 
@@ -199,7 +201,7 @@ plugin 在 `session.start` 以 `$.tool.register` 註冊 `mcp__line-board__line_s
 | `hooks/boardPane.tsx` | 組裝 Pane（用戶待辦、線群組、底部兩區塊的折疊外框）、讀寫群組的手動展開狀態（`line-board.expanded`）、hot reload 後舊版 snapshot 的讀取中判定 |
 | `hooks/usageWriter.ts` | context 用量檔的寫入串接：主 checkout 的快取、compaction window 量測與快取、寫入失敗只送一次 transcript、`session.end` 刪自己的用量檔；`phase` 由呼叫端傳入取值函式（`resumeFlow.ts` 的 `currentResumePhase`） |
 | `hooks/resumeFlow.ts` | 恢復開工通知的流程：持有判定狀態（`pendingResume`、`lastResumed`，跨 `/clear` 保留）、寫 phase → `session.send` 給主控（開關 `IS_RESUME_NOTICE_SEND_ENABLED`）→ 寫送出紀錄檔 |
-| `hooks/readers.ts` | 一輪 snapshot 所需各項的讀取：專案設定、checkout 清單、協調票、票檔 status 與 title、session 狀態檔與 pid 存活、派發紀錄、合併閘門紀錄；讀檔與命令一律經 `$`，各項失敗只影響該項 |
+| `hooks/readers.ts` | 一輪 snapshot 所需各項的讀取：專案設定、checkout 清單、協調票與閒置無進度門檻、票檔 status 與 title、session 狀態檔與 pid 存活、派發紀錄、合併閘門紀錄；讀檔與命令一律經 `$`，各項失敗只影響該項 |
 | `hooks/usageReaders.ts` | context 用量檔的讀取與清理：存活 session 的用量檔讀取（含解析失敗原因，供 `line_status`）、孤兒用量檔掃除、單檔刪除前的路徑檢查與 `rm -f`（`session.end` 經 `usageWriter.ts` 也走這裡） |
 | `hooks/lanesView.tsx` | 線群組的繪製（標題三行、派發列、閘門票列，各依五色狀態上色；佇列列與佇列細節由 `queueView.tsx` 繪製後排在其後）與各群組共用的可折疊外框（框線、主題鍵 `suggestion` 色粗體標題列、內容）；設定提示的繪製 |
 | `hooks/queueView.tsx` | 線群組內的佇列列與佇列細節（細節按鍵、逐張的短票號／狀態／title），兩者共用的佇列票上色（`queueColorOf`）；細節的展開狀態鍵 `laneDetailId`。`Elements`、`ToggleGroup` 只以 `import type` 取自 `lanesView.tsx`，兩檔之間沒有執行期循環匯入 |
@@ -215,8 +217,8 @@ plugin 在 `session.start` 以 `$.tool.register` 註冊 `mcp__line-board__line_s
 | `hooks/dispatch.ts` | 派發中代理人：派發紀錄解析、流程階段推導、派發列；審查類代理人清單 `REVIEW_AGENTS` |
 | `hooks/layout.ts` | 版面：以線分組、活動計數、預設展開、手動切換的展開狀態、群組標題列與內容各行的顯示文字、佇列列的分段（供逐票上色） |
 | `hooks/statusColor.ts` | 五色狀態：派發階段、佇列票與 session 狀態歸成哪一種狀態，以及各狀態的顏色 |
-| `hooks/continuity.ts` | 各線接續狀態：SessionStart 來源紀錄解析、每條線的接續狀態判定、過期偵測、`line_status` 的輸出文字（判讀規則唯一實作；等用戶段取 `waiting.ts`） |
-| `hooks/waiting.ts` | 等用戶偵測：S1 票面標記解析、S2 session 等待中、S3 佇列行註記，各線的等用戶項（看板 U2 與 `line_status` 共用同一函式）；票檔原文組成佇列票狀態（`ticketStatusOf`） |
+| `hooks/continuity.ts` | 各線接續狀態：SessionStart 來源紀錄解析、每條線的接續狀態判定、過期偵測、`line_status` 的輸出文字（判讀規則唯一實作；等用戶段與閒置無進度取 `waiting.ts`） |
+| `hooks/waiting.ts` | 等用戶偵測：S1 票面標記解析、S2 session 等待中、S3 佇列行註記，各線的等用戶項（看板 U2 與 `line_status` 共用同一函式）；等候標記解析、閒置無進度判定（看板線標題與 `line_status` 過期項共用 `laneIdleNoProgress`）與門檻設定解析；票檔原文組成佇列票狀態（`ticketStatusOf`） |
 | `hooks/userTodos.ts` | 用戶待辦：協調票的待辦行與完成行配對（U1）、用戶待辦群組各行的顯示文字（U1 + U2） |
 | `hooks/contextUsage.ts` | context 用量檔的寫入端：何時寫、路徑、記錄內容（含恢復開工的 `phase`） |
 | `hooks/contextJudge.ts` | context 用量的讀取端：用量檔解析（含失敗原因）、分母選擇、待 compact／待 clear 判定與門檻常數、各 session 列的用量字尾、線標題的標記與徽章、`line_status` 的 context 段、清理的路徑檢查與孤兒檔挑選 |

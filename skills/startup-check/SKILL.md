@@ -3,7 +3,7 @@ name: startup-check
 description: "Session startup check tool that recovers pending handoff tasks, verifies Git environment, and confirms development state. Use for: (1) environment verification at session start, (2) detecting pending handoff tasks to resume, (3) confirming Git and development environment status."
 disable-model-invocation: true
 metadata:
-  version: 1.0.0
+  version: 1.0.1
 ---
 
 # Claude 指令：Startup-Check

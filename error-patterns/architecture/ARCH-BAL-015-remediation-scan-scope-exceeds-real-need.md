@@ -90,4 +90,4 @@ created: 2026-08-06
 - `.claude/error-patterns/architecture/ARCH-BAL-014-upstream-filter-fix-widens-downstream-exposure.md` — 同族：修復使別處變糟；本案例的追加發現之一即為其實例
 - `.claude/error-patterns/process-compliance/PC-BAL-008-shared-git-index-sweeps-parallel-agent-staged-files.md` — 共用 index 吸收他人變更
 - `.claude/rules/core/quality-baseline.md` 規則 1 — 測試綠燈不等於 Runtime 正確
-- `.claude/rules/core/opinionated-default-design.md` — 預設行為應引導正確做法
+- `.claude/pm-rules/opinionated-default-design.md` — 預設行為應引導正確做法

@@ -1,6 +1,8 @@
 # cognitive-load-assessment 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 2.1.4（2026-12-04）— 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
 
 **Version**: 2.1.3（2026-11-10）— `references/file-split-by-contention.md` §3.3 補拆分收尾三項（各附做法與檢查方式）：〈清理殘留匯入〉（`ruff --select F401`，刻意轉出寫成冗餘別名或列入 `__all__`）、〈以 PEP 562 延遲轉出維持舊匯入路徑〉（模組層 `__getattr__` 最小範例，與 re-export 同樣保不住 patch）、〈以多重集合比對拆分前後的符號〉（AST 列頂層符號、排序不去重後 diff，抓得到「複製而非搬移」）。
 

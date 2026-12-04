@@ -80,7 +80,7 @@ first_seen: 2026-04-12
 
 | 規則/文件 | 關聯 |
 |---------|------|
-| `.claude/rules/core/pm-role.md` | PM 派發規則的上位 |
+| `.claude/pm-rules/pm-role.md` | PM 派發規則的上位 |
 | `.claude/pm-rules/tdd-flow.md` | TDD 各 Phase 代理人分工 |
 | `.claude/pm-rules/pm-quality-baseline.md` 規則 6 | 框架優先（本 PC 為框架改善觸發案例） |
 | `.claude/rules/core/quality-baseline.md` 規則 6（失敗案例學習原則） | 本 PC 的文化背景 |

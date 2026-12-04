@@ -1,4 +1,4 @@
-# 嚴禁清單 / Body 寫作 / 版號規則 / Claude Code 特有功能 / 一則完整走查
+# 嚴禁清單 / Body 寫作 / 語言包目錄規範 / 版號規則 / Claude Code 特有功能 / 一則完整走查
 
 > 何時讀：寫或修 SKILL.md 正文時——骨架、內容品質、什麼不該放進去、引用形式（skill 內用相對路徑、指向外部用指名身分）、字串替換與動態 context 注入。**亦由此進入**——`SKILL.md`〈發布前檢查清單〉的「結構」與「Body」兩組（尤其外部引用的 grep 檢查）；`creating-and-adopting-skills.md`〈Step 4：撰寫內容〉的 4c（寫 body）；`splitting-an-existing-skill.md` 的結構約定（拆完要照本檔的引用規則重寫指標）。
 >
@@ -6,7 +6,7 @@
 >
 > 溯源：自 SKILL.md 搬移（v1.6.0，因兩個官方門檻皆超標）。
 
-本檔章節：〈嚴禁清單 — 什麼不該放進 Skill〉〈Body 寫作〉（內含〈外部引用：指名身分，不用檔案路徑〉）〈版號規則：合併時才取號〉〈Claude Code 特有功能〉〈一則完整走查：兩個判斷標準只有一個附了可執行動作〉。
+本檔章節：〈嚴禁清單 — 什麼不該放進 Skill〉〈Body 寫作〉（內含〈外部引用：指名身分，不用檔案路徑〉）〈語言包目錄規範〉〈版號規則：合併時才取號〉〈Claude Code 特有功能〉〈一則完整走查：兩個判斷標準只有一個附了可執行動作〉。
 
 ## 嚴禁清單 — 什麼不該放進 Skill
 
@@ -139,6 +139,52 @@ description: [...]
 >
 > **但這一次的自我套用只跑了本節這一條規則。** 後續審查在同一份文件裡另抓到多處違反**其他**條文的地方（本節起手句原寫「三類例外」而底下實列四項、本檔 100+ 行卻無 TOC）。自我套用的單位不是「我剛寫的那一條」，是**這份文件的全部條文 × 這份文件的全部內容**；留下一句自我套用的宣告，會讓後續審查不再查這一節，其餘條文對它的違規因此拿到永久豁免。
 
+## 語言包目錄規範
+
+**原則：語言專屬的知識放在 skill 的語言包，不放在代理人定義，也不放在 `.claude/references/`。** 語言包是 skill 內依語言分開的 reference 檔，前例是 `asd-ste100`：`SKILL.md` 放不依附語言的通用核心，`references/` 放各語言的規則檔。
+
+- **Why**：知識寫在代理人定義時，只有派到那個代理人才拿得到；派預設代理人，或由其他代理人執行時都送不到。放在 skill 時，任何能用 Skill 工具的執行者，都能依 description 載入。
+- **Consequence**：同一份語言知識在代理人定義與 references 各留一份，就會各自修改，最後分歧。Go 的規範就發生過：代理人定義與 references 兩份之間，長度 15 字以上的行只有約五分之一逐字相同，兩份也互不指向。
+- **Action**：新寫或搬移語言知識時，依下列各點決定位置與寫法。
+
+**位置與命名**
+
+| 項目 | 規範 |
+|------|------|
+| 語言包所在 | 承載該主題通用核心的 skill：`<主題 skill>/references/<語言>.md` |
+| 語言名 | 小寫：`go`、`python`、`dart`、`flutter`。框架與語言分開成包（Flutter 專屬寫法放 `flutter.md`，Dart 語言本身的寫法放 `dart.md`） |
+| 單一語言包超過第 2 層預算 | 依子題拆成 `references/<語言>-<子題>.md`（例：`flutter-state-management.md`），`<語言>.md` 留子題路由 |
+| skill 名稱 | 不帶語言前綴。主題 skill 是語言中立的，語言前綴只會出現在語言包檔名上 |
+
+**與通用核心的關係**
+
+1. 通用核心（`SKILL.md`）只寫跨語言成立的判準，用 grep 查不到任何語言專屬的語法與 API 名稱。
+2. 語言包只寫該語言怎麼落實核心的判準。每一節開頭指名它落實的是核心的哪一條，不把核心判準重寫一次。
+3. `SKILL.md` 用一張〈語言包〉表列出現有的語言包：語言、檔名、何時讀。新增語言包時同一次變更補上這一列。
+4. description 寫進各語言的名稱（例：Go、Python、Dart、Flutter），讓 description 比對時語言是可命中的觸發詞。
+
+**送達條件（實測，Claude Code 2.1.335）**
+
+子代理人能依 description 載入 skill，前提是 frontmatter 的 `tools` 包含 Skill（明列 Skill，或 tools 不設限）。`tools` 明列卻沒有 Skill 時，skill 清單不會送進子代理人的 context，子代理人也不會載入 skill。
+
+| 子代理人 frontmatter | 依 description 載入 |
+|---------------------|--------------------|
+| `tools` 不設限，或明列 Skill | 會（7/7） |
+| `tools` 明列，沒有 Skill | 不會（0/4），只會用 Read 翻找 |
+| `tools` 沒有 Skill，但以 `skills:` 欄位指名 | 不需比對，啟動時即預載（2/2） |
+
+所以用到語言包的代理人，定義中必須二選一：`tools` 加 Skill，或用 `skills:` 預載自己的主題 skill。定義正文只留一行路由，用身分指名 skill（「`code-quality` skill 的 Go 語言包」），不寫檔案路徑，理由見〈外部引用：指名身分，不用檔案路徑〉。
+
+**現行語言包位置**
+
+| 主題 skill | 語言包 | 來源 |
+|-----------|-------|------|
+| `code-quality`（程式碼品質的通用核心，與 `.claude/references/quality-common.md` 對應） | `go.md`、`python.md`、`dart.md`、`flutter.md`、`flutter-state-management.md` | Go 代理人的 Go 規範與 `quality-go.md`、`quality-python.md`、`quality-dart.md`、Flutter 代理人的技術知識庫、`dart-provider-architecture` |
+| `domain-modeling`（不變式判準，由 `dart-domain-modeling` 拆出） | `dart.md` | `dart-domain-modeling` 的 copyWith、freezed 寫法 |
+| `test-assertion-design` | `dart.md` | `dart-test-async-guardian` 的 tearDown 寫法 |
+
+主題 skill 還不存在時，由第一個寫入語言包的變更建立它的 `SKILL.md` 骨架：通用核心與〈語言包〉表。
+
 ## 版號規則：合併時才取號
 
 **原則：版號的大小順序必須等於內容的包含順序。** 版號較大的版本，必須包含所有版號較小版本的變更。同步工具與讀者都依「版號較大即較新、較完整」判斷該取哪一份；這個前提一旦不成立，較大的版號會蓋掉較小版號才有的變更，而且外觀上看不出來。
@@ -155,6 +201,12 @@ description: [...]
 - **Why**：住址各自維護時，只改其中一處就會分歧，而且分歧讀起來都像合法版號。讀不同住址的工具會對同一個 skill 顯示不同版號，「內容變了、版號沒升」的推送警告也會讀到錯的那一份。
 - **Consequence**：分歧或讀不出版號（缺 CHANGELOG、首條不是行首 `**Version**:`、檔案無法解析）都會讓框架測試 `lib/tests/test_skill_version_diff.py` 的真實目錄一致性檢查紅燈，合併閘門擋下。
 - **Action**：進版號時，權威與所有衍生住址在同一次變更中一起改。紅燈時以 `metadata.version` 為準補齊衍生住址。sync-pull 自動解版號衝突後只改 `metadata.version`，也會出現這種分歧，處置相同。
+
+**外部格式：只有頂層 `version:` 的 skill。** 發佈庫裡由第三方維護的 skill（例如 impeccable）沿用來源專案的 frontmatter，版號寫在頂層 `version:`，沒有 `metadata.version`，也沒有 CHANGELOG。這種 skill 以頂層 `version:` 為權威，版號一致性檢查不比對衍生住址、不要求 CHANGELOG。
+
+- **Why**：這些 skill 的內容以發佈庫為準。在本地補 `metadata.version` 或 CHANGELOG，本地就與發佈庫不同，同步報告會把它列為分歧；全新安裝與每次 pull 收到的又是沒有這兩處的原貌，檢查會一再紅燈。
+- **Consequence**：判定只看「沒有 `metadata.version`、有頂層 `version:`」。兩者都沒有仍算缺權威而紅燈；有 `metadata.version` 就是本專案格式，缺 CHANGELOG 照樣紅燈。
+- **Action**：不要為了消紅燈在外部格式的 skill 補 `metadata.version` 或 CHANGELOG。要在本地改這種 skill 時，改完照常推回發佈庫，版號只改頂層 `version:`。
 
 **取號時點**：並行修改同一個 skill 時，不在派發或開工時預留版號，要在合併進主線時才取號。
 

@@ -2,13 +2,13 @@
 
 > **你在 step 2 路徑 A（規格推導）。** 起點判定為「有規格（狀態矩陣、畫面清單），元件庫尚未建」時走本檔，判定見 `step-1-pick-starting-point.md`〈判定起點〉。入口與共用規則在 `step-2-extract-components.md`；下一步是 `step-3-fill-contract.md`。全程表在 `SKILL.md`〈全程〉。
 >
-> **同目錄**：`step-2-extract-components.md`（入口，含中間產出物的形態與落點、共用規則一、共用規則二）、`step-2-path-b-canvas-decomposition.md`（路徑 B，其步驟 5 接回本檔步驟 3）、`step-2-path-c-code-extraction.md`（路徑 C）、`step-3-fill-contract.md`（下一步）、`addresses.md`（簡稱查地址）。
+> **同目錄**：`step-2-extract-components.md`（入口，含中間產出物的形態與落點、共用規則一、共用規則二、共用規則三）、`step-2-path-b-canvas-decomposition.md`（路徑 B，其步驟 5 接回本檔步驟 3）、`step-2-path-c-code-extraction.md`（路徑 C）、`step-3-fill-contract.md`（下一步）、`addresses.md`（簡稱查地址）。
 >
 > **簡稱查地址**：本檔出現的方法論、範本、統一匯出入口、本規格票，地址一律查 `addresses.md`。
 >
 > 溯源：原屬 `step-2-extract-components.md`〈路徑 A：規格推導〉整節，依讀者任務拆出獨立檔（讀者進入本檔前已由 step 1 判定走此路徑，三路徑互斥）。
 
-狀態表的「顯示」欄是元件的主要書面來源，因此**先從它抽元件候選、再盤容器**。順序反過來（先想元件再對表）會漏掉只在某一個狀態出現的元件。不在任何顯示欄的頁面框架（導覽、專案切換）從畫面清單與畫布補入。
+狀態表的「顯示」欄是元件的主要書面來源，因此**先從它抽元件候選、再盤容器**。順序反過來（先想元件再對表）會漏掉只在某一個狀態出現的元件。不在任何顯示欄的頁面框架（導覽、專案切換）從畫面清單與畫布補入；根層、啟動與初始化失敗畫面、全域對話框照 `step-2-extract-components.md`〈共用規則三：路由以外的畫面也要盤點〉補入。
 
 ```text
 1 收集輸入   逐畫面狀態表、畫面清單、畫布、token 表（design token 的具名常數總表，由 `foundation-design`

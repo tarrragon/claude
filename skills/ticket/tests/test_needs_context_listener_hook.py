@@ -274,3 +274,50 @@ class TestSuccessCheckViaRealExecutionResult:
         )
         assert rc == 0
         assert out.strip()
+
+
+class TestSectionFlagForms:
+    """3.7.0-W1-192：--section=X 與旗標在 ID 前的寫法須被認出（E2 正向對照）。"""
+
+    _TID = "3.7.0-W1-192"
+
+    def _notified(self, command: str, success: bool = True) -> bool:
+        rc, out = _run_main_logic(_payload_for(command, success))
+        assert rc == 0
+        return bool(out.strip())
+
+    def test_equals_form_notifies(self):
+        assert self._notified(
+            f"ticket track append-log {self._TID} --section=NeedsContext body"
+        )
+
+    def test_flag_before_id_notifies(self):
+        assert self._notified(
+            f"ticket track append-log --section NeedsContext {self._TID} body"
+        )
+
+    def test_equals_flag_before_id_notifies(self):
+        assert self._notified(
+            f"ticket track append-log --section=NeedsContext {self._TID} body"
+        )
+
+    def test_existing_form_unchanged(self):
+        assert self._notified(
+            f"ticket track append-log {self._TID} --section NeedsContext body"
+        )
+
+    def test_other_section_equals_form_silent(self):
+        assert not self._notified(
+            f"ticket track append-log {self._TID} --section=Solution body"
+        )
+
+    def test_equals_form_failed_write_silent(self):
+        assert not self._notified(
+            f"ticket track append-log {self._TID} --section=NeedsContext body",
+            success=False,
+        )
+
+    def test_placeholder_id_silent(self):
+        assert not self._notified(
+            "ticket track append-log <ticket-id> --section=NeedsContext body"
+        )

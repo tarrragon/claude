@@ -1,5 +1,15 @@
+---
+id: DOMAIN-MAP-{domain}
+domain: "{domain 名稱}"          # 須等於 id 後綴（id 為 DOMAIN-MAP-foo 則 domain 為 foo），doc validate 檢查
+source_specs: [SPEC-NNN]         # §7 表列出的 spec 集合（每個 ### SPEC-NNN 子標題一份），與 §7 子標題一致；填寫時 SPEC-NNN 換成實際編號，如 [SPEC-001]
+related_usecases: []             # 相關 UC，如 [UC-01]
+depends_on_bundles: []           # 選填：本 bundle 依賴的其他 domain-map id，如 [DOMAIN-MAP-{domain}]；彙整見系統層範本
+created: "YYYY-MM-DD"
+updated: "YYYY-MM-DD"
+---
+
 <!--
-Domain Map 範本 — 複製到對應 domain 目錄並重新命名。
+Domain Map 範本 — 複製到對應 domain 目錄並重新命名。frontmatter 必須在檔首，註解置於其後。
   多 domain 專案：docs/spec/{domain}/domain-map.md（與該 domain 的 spec 同層）
   單 domain 專案：docs/domain-map.md（根層退化形式）
 
@@ -13,16 +23,6 @@ Domain Map 範本 — 複製到對應 domain 目錄並重新命名。
 填寫來源：spec FR 列表 + 現有/規劃程式碼結構。domain 派生自 FR（系統計算什麼），
 與 UC 場景（誰怎麼用）正交。切分判準見 .claude/methodologies/domain-bundle-mapping-methodology.md。
 -->
-
----
-id: DOMAIN-MAP-{domain}
-domain: "{domain 名稱}"          # 須等於 id 後綴（id 為 DOMAIN-MAP-foo 則 domain 為 foo），doc validate 檢查
-source_specs: []                 # §7 表列出的 spec 集合（每個 ### SPEC-NNN 子標題一份），如 [SPEC-001]
-related_usecases: []             # 相關 UC，如 [UC-01]
-depends_on_bundles: []           # 選填：本 bundle 依賴的其他 domain-map id，如 [DOMAIN-MAP-{domain}]；彙整見系統層範本
-created: "YYYY-MM-DD"
-updated: "YYYY-MM-DD"
----
 
 # Domain Map — {domain 名稱}
 

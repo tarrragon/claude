@@ -292,6 +292,7 @@ Claude Code 內建原生的 memory 系統（`~/.claude/projects/{project}/memory
 | ARCH-BAL-023 | 寫入端與消費端各自自洽，識別欄位缺共同格式約定且缺席無訊號 | 中 | v0.2.1 |
 | ARCH-GPD-001 | 互動回饋掛在服務的成功路徑上，服務越不可用回饋越少 | 高 | v0.1.0 |
 | ARCH-LLM-001 | CLI 結束碼語意改變，以子程序呼叫它且把非 0 當全失敗的消費端靜默退化 | 中 | v3.1.0 |
+| ARCH-LLM-002 | 多個 checkout 共用同步紀錄後，「在紀錄內」不再代表「相對本 checkout 未變」，據以判方向會把他線的前進當成本線基準 | 高 | v3.7.0 |
 
 ### 程式碼品質 (CQ)
 
@@ -476,6 +477,7 @@ Claude Code 內建原生的 memory 系統（`~/.claude/projects/{project}/memory
 | IMP-GPD-028 | 以舊路徑當 pathspec 追 git 歷史，rename 被顯示為刪除 | 中 | v0.6.0 |
 | IMP-GPD-029 | 以 null 同時代表「尚未就緒」與「沒有資料」，消費端以預設值續算，結果靜默失真 | 中 | v0.7.0 |
 | IMP-V1-007 | querySelector 在多同類元素 DOM 中命中靜態錨點而非動態目標 | 中 | v1.5.0 |
+| IMP-LLM-021 | 以「讀不出 A 的特徵」推論為 B 類別，解析失敗落入 B 的豁免分支，檢查被靜默跳過 | 高 | v3.7.0 |
 
 ### 流程 (PROC)
 

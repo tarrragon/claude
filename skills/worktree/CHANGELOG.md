@@ -1,6 +1,8 @@
 # worktree 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 1.12.1（2026-12-04）— token 收斂：`SKILL.md` 7005 -> 4794 tokens（去表格對齊空白 7005 -> 6986；內容外移 6986 -> 4794）。〈合併前全套件〉的專案宣告格式與規則、跨套件加選、閘門執行細節（產物補齊、CAS 重試沿用、紅燈回放 ref、結果行與日誌行、結束碼 125）、接行偵測四段逐字搬到 `references/subcommands.md`〈合併前全套件閘門〉下的四個小節，正文留路由；套件對應表、子集與定期全套件、`--skip-gate`、line-board 手動檢查留在正文。行為無變更。
 
 **Version**: 1.12.0（2026-11-26）— 合併閘門加接行偵測（預設只警告，不阻擋）：新增 `scripts/line_join_scan.py`，`MergeGate.__call__` 掃描相鄰行接合與 .py 程式行併入註解（IMP-LLM-013）；`LINE_JOIN_SCAN=off` 關閉；掃描遇任何例外都放行並寫 stderr，不使閘門中止。測試：`tests/test_line_join_scan.py`。
 

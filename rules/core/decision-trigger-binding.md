@@ -49,4 +49,4 @@
 
 ---
 
-**Last Updated**: 2026-09-16 | **Version**: 1.7.0 — 規則 2 加射程一行 + 路由至新增的規則 2.6（協作射程：被操作 repo 無本框架 ticket 系統時，通過閘門 G1–G5 的盤點工作項表編號為合法 trigger，閘門任一道不通過即回到原條文）。自動載入層只加此一行，閘門全文、指涉穩定與狀態權威切換表、`quality-baseline.md` 規則 5 終態對應皆在 details。**Version**: 1.6.0 — 規則 2 加邊界一行 + 路由至新增的規則 2.5（`.claude/` 框架檔案內的條件式操作規範不綁 ticket ID；自指維護閾值另須指名偵測承擔者且粒度相符），解消與 `reference-stability-rules.md` 規則 8 的衝突；速查表與檢查清單各增一列。**Version**: 1.5.0 — 主文 substance 外移至 `.claude/references/decision-trigger-binding-details.md`，本檔保留速查 stub。**Source**: PC-093 / PC-146。
+**Last Updated**: 2026-09-16 | **Version**: 1.7.0（版本歷史：`.claude/references/auto-load-version-history.md`）

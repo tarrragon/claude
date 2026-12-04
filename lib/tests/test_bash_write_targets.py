@@ -44,3 +44,39 @@ def test_ticket_md_write_yields_nonempty_targets(tmp_path):
     targets = list(bash_write_targets.iter_checkout_write_targets(cmd, str(tmp_path)))
     rels = [rel for _raw, rel, _why in targets if rel]
     assert "docs/work-logs/v3/v3.6/v3.6.0/tickets/x.md" in rels
+
+
+_HEREDOC_BODY = 'p="$W/.claude/lib/x.py"\nopen(p, "w").write("x")\n'
+
+
+def _heredoc_rels(tmp_path, delimiter):
+    (tmp_path / ".git").mkdir()
+    cmd = f"W={tmp_path}; python3 - <<{delimiter}\n{_HEREDOC_BODY}EOF\n"
+    return [rel for _r, rel, _w in bash_write_targets.iter_checkout_write_targets(cmd, str(tmp_path)) if rel]
+
+
+def test_unquoted_heredoc_expands_shell_variable(tmp_path):
+    """正向對照（E2，3.7.0-W1-128）：不加引號 heredoc 內 $W 組成的 .claude 路徑必須被抽出。"""
+    assert ".claude/lib/x.py" in _heredoc_rels(tmp_path, "EOF")
+
+
+def test_quoted_heredoc_does_not_expand_variable(tmp_path):
+    """負向對照：加引號 heredoc 的 $W 是字面，不展開成受限路徑（行為不變）。"""
+    assert ".claude/lib/x.py" not in _heredoc_rels(tmp_path, "'EOF'")
+
+
+def _dash_c_rels(tmp_path, quote):
+    (tmp_path / ".git").mkdir()
+    src = "open('$W/.claude/lib/x.py','w')"
+    cmd = f"W={tmp_path}; python3 -c {quote}{src}{quote}"
+    return [rel for _r, rel, _w in bash_write_targets.iter_checkout_write_targets(cmd, str(tmp_path)) if rel]
+
+
+def test_double_quoted_dash_c_expands_shell_variable(tmp_path):
+    """正向對照（E2，3.7.0-W1-131）：雙引號 python -c 內 $W 組成的 .claude 路徑必須被抽出。"""
+    assert ".claude/lib/x.py" in _dash_c_rels(tmp_path, '"')
+
+
+def test_single_quoted_dash_c_does_not_expand_variable(tmp_path):
+    """負向對照：單引號 python -c 的 $W 是字面（shell 不展開），行為不變。"""
+    assert ".claude/lib/x.py" not in _dash_c_rels(tmp_path, "'")

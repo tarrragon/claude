@@ -74,4 +74,4 @@ created: 2026-07-30
 - `.claude/error-patterns/architecture/ARCH-BAL-003-allowlist-criteria-membership-drift.md` — 同屬「同一判準兩處維護必漂移」
 - `.claude/error-patterns/implementation/IMP-BAL-004-exemption-list-matched-by-basename-not-anchored-path.md` — 排除判定的另一種漂移面
 - `.claude/error-patterns/process-compliance/PC-BAL-016-sibling-defect-scan-inherits-seed-defect-frame.md` — 同屬「修好一個實例不等於處理該類別」
-- `.claude/rules/core/structured-content-generation.md` — 結構由工具生成而非各處各自實作，同一設計取向
+- `.claude/pm-rules/structured-content-generation.md` — 結構由工具生成而非各處各自實作，同一設計取向

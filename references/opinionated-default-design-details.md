@@ -1,6 +1,6 @@
 # Opinionated Default 設計原則（完整版）
 
-> **速查 stub**：`.claude/rules/core/opinionated-default-design.md`（自動載入）。本檔為按需讀取的完整論證。
+> **速查 stub**：`.claude/pm-rules/opinionated-default-design.md`（設計 CLI、hook、規則、流程時按需讀取）。本檔為按需讀取的完整論證。
 
 工具的預設行為就是團隊的實際流程。文件規範和工具預設不一致時，工具會贏——人類走阻力最小路徑，AI agent 更是只走預設路徑。設計工具、規則、方法論、流程時，預設路徑必須引導正確做法。
 

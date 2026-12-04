@@ -31,8 +31,18 @@ export async function lineStatusText($: EngineInterface, readAt: string): Promis
   const tickets = await Promise.all(ids.map(id => readTicketStatus($, mainPath, id)))
   // 用量檔只在主 checkout（contextUsage.ts 寫入位置）；每次呼叫重讀，與看板的 snapshot 無關
   const { usages, failures } = await readContextUsageStates($, mainPath, sessions)
-  const context = { usages, failures, nowMs: await $.clock.now() }
-  const report = lineStatusReport({ lanes: laneLines.lines, todos: laneLines.todos, sessions: sessions.sessions, log: log.entries, tickets, prefix: prefix ?? '', context })
+  const nowMs = await $.clock.now()
+  const report = lineStatusReport({
+    lanes: laneLines.lines,
+    todos: laneLines.todos,
+    sessions: sessions.sessions,
+    log: log.entries,
+    tickets,
+    prefix: prefix ?? '',
+    context: { usages, failures, nowMs },
+    nowMs,
+    idleThresholdMinutes: laneLines.idleThresholdMinutes,
+  })
   const text = formatLineStatus(report, { coordinationTicket: config.coordinationTicket, readAt })
   return withNotes(text, [
     checkoutNote,

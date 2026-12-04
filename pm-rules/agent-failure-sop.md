@@ -157,7 +157,7 @@ git branch | grep feat/
 
 ## 相關文件
 
-- .claude/rules/core/pm-role.md — 核心禁令與情境路由
+- .claude/pm-rules/pm-role.md — 核心禁令與情境路由
 - .claude/pm-rules/completion-checkpoint-rules.md — 完整 Checkpoint 流程
 - .claude/references/pm-agent-observability.md — TaskOutput 安全範本
 - .claude/error-patterns/process-compliance/PC-045-pm-writes-product-code-on-agent-failure.md
@@ -170,5 +170,5 @@ git branch | grep feat/
 **Version**: 1.2.1 — 〈派發被拒：Agent type not found（強制）〉補「適用時點」：session 中途掉清單（先前派得出去、後來 not found）同樣適用，啟動核對完整不保證之後可派；Why 補中途掉清單的實測
 **Version**: 1.2.0 — 新增〈派發被拒：Agent type not found（強制）〉：收到此錯誤時停手、記 NeedsContext、核對可派清單、回報，不改派 general-purpose；〈失敗類型與處理〉補一列路由。依據：2026-11 實測，同一 repo 的 session 啟動時可派清單約一半機率殘缺
 **Version**: 1.1.0 — 「背景代理人超時」列補路由：SendMessage 催促前先確認 worktree 仍在，指向恢復前判準段落
-**Version**: 1.0.0 — 從 rules/core/pm-role.md 拆出（拆分；原檔 v3.7.0 L162-L292）
+**Version**: 1.0.0 — 從 pm-rules/pm-role.md 拆出（拆分；原檔 v3.7.0 L162-L292）
 **Source**: PC-045 + PC-050 + PC-070 教訓疊加

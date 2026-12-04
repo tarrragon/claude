@@ -41,6 +41,21 @@
 
 **本定義只描述狀態，不決定是否合法**：consumer 不修改 `.claude/` 的通用內容（規範見 `.claude/README.md`）。修改通用內容即使符合「修改」形態，仍屬違反規範；pull 後由 `framework-update-adaptation` skill 的第 1 類「本地特化被覆寫」處理。
 
+### 框架外維護的 skill
+
+部分 skill 的主要維護位置不在框架主控方的 repo，例如寫作類 skill（compositional-writing、multi-round-review）主要在作者另一個寫作用 repo 維護。框架主控方也可能為框架需要調整它們（例如為推送檢查補 marker）。
+
+| 項目 | 說明 |
+|------|------|
+| 交換管道 | 兩邊都經 skill 發佈庫交換內容，不直接互相複製檔案 |
+| 主要修改位置 | 內容修改以主要維護位置為準；框架端只做框架需要的調整 |
+| 收入框架 | 發版前以 `skill-sync pull` 對照發佈庫，發佈庫領先的版本先收入 |
+| 框架端改動 | 推送到發佈庫後，通知主要維護位置收入；兩邊都改過時先合併再推送 |
+
+**Why**：這類 skill 在兩個位置都可能被修改。沒有單一交換管道時，任一邊直接覆蓋另一邊會靜默丟失對方的改動。
+
+**Action**：依知識載體地圖判定某段內容屬「寫作方法 → skills/」時，先確認該 skill 是否屬框架外維護；若是，改動依上表流程進行，不只改框架端。
+
 ---
 
 ## 2. pull vs push 使用時機
@@ -251,7 +266,8 @@ Claude Code 於 session 啟動時載入 skill 註冊表並快取路徑與內容�
 
 ---
 
-**Last Updated**: 2026-11-19
+**Last Updated**: 2026-12-04
+**Version**: 1.5.0 — §1 新增〈框架外維護的 skill〉：主要維護位置在框架外的 skill（如寫作類）經 skill 發佈庫交換、發版前 `skill-sync pull` 收入、框架端改動推送後通知主要維護位置；作為 knowledge-carrier-allocation 方法論〈相關文件〉寫作類 skill 上游位置的引用目標。
 **Version**: 1.4.0 — §5 新增 5.3〈consumer 的 error-pattern：去處與等待收錄期間〉：不設 consumer 專屬區，依捕獲時分流決定去處；可攜者經 framework issue 收錄，等待期間 pattern 檔登錄 preserve，索引列與代號列在全量 overlay 後的恢復步驟。§5.1、§5.2 的「專案特有 error-pattern」改為「待收錄的 error-pattern」。
 **Version**: 1.3.0 — §1 新增〈本地特化的定義〉，為框架內「本地特化」的權威定義：相對 base 的新增或修改兩種形態；sync-preserve 是保護機制，列入者稱「列入 sync-preserve 的本地特化」；定義只描述狀態，不使修改通用內容合法。§1 preserve 清單列與 §5 首句改為引用本定義。
 **Version**: 1.2.0 — push 改為只由主控方在發版時執行：§1 push 指令列與 Why、§2 使用時機表（consumer 本地有框架修改改為回報 issue）、§4.3 第 5 步、§6.2 canonical 中轉兩步同步改寫。角色判定路由 escalation-flow〈角色：主控方與 consumer〉。

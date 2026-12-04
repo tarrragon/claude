@@ -269,7 +269,7 @@ How: [Task Type: Dispatch] 並行派發 N 個分析視角
 ## 相關文件
 
 - .claude/pm-rules/parallel-dispatch.md - 精簡版（常駐）
-- .claude/rules/core/pm-role.md - 管理哲學
+- .claude/pm-rules/pm-role.md - 管理哲學
 - .claude/pm-rules/parallel-first.md - 並行優先策略
 - .claude/pm-rules/async-mindset.md - 非同步心態
 - .claude/methodologies/parallel-evaluation-methodology.md - 並行評估方法論（含多視角並行分析）

@@ -58,6 +58,7 @@
 | 接手既有 Ticket 描述與環境不符 | `pm-rules/ticket-handoff-archaeology.md` |
 | Ticket 建立或完成 | `pm-rules/ticket-lifecycle.md` |
 | 並行派發 2 個以上代理人 | `pm-rules/parallel-dispatch.md` |
+| 收到主控派工、本 session 是一條線 | `pm-rules/parallel-dispatch.md`〈分線時線的義務（強制）〉 |
 | TDD 流程中 | `pm-rules/tdd-flow.md` |
 | 任務太大需拆分 | `pm-rules/task-splitting.md` |
 | Plan 轉 Ticket | `pm-rules/plan-to-ticket-flow.md` |
@@ -80,4 +81,4 @@
 
 ---
 
-**Last Updated**: 2026-08-17 | **Version**: 5.0.0 — 主文 substance 外移至 `.claude/references/pm-role-details.md`，本檔收斂為速查 stub（角色辨識 + 核心禁令表 + 行為循環速查 + 情境路由 + 檢查清單）。外移依 `references/auto-load-stub-conventions.md` SOP，hook 錨點已驗證無章節級依賴。**Version**: 4.6.0 — 新增「實機驗證屬 PM 職責」條款（用戶裁示）。歷史 4.0–4.5.x 版見 git log。**Source**: PC-045 / PC-064 / PC-076 / PC-162。
+**Last Updated**: 2026-12-04 | **Version**: 5.1.0（版本歷史：`.claude/references/auto-load-version-history.md`）

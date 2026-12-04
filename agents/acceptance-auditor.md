@@ -162,6 +162,8 @@ acceptance-gate-hook（CLI 層）只檢查子 Ticket 的 status 欄位形式值�
 
 **讀不到時**：三個來源都沒有涵蓋本票檔案的命令，Step 5 的該項判 SKIP，並在報告的 NeedsContext 寫明缺少哪一類命令（測試或靜態分析）與已查過的來源；不套用其他語言或其他專案的命令。**Why**：寫死的命令會在不相干的專案上被執行或被當成檢查項，例如對 Python 票要求 Dart 分析，產生誤報。
 
+**FVM 專案**：專案根有 `.fvmrc` 時，取得的 `flutter`、`dart` 命令經 fvm 呼叫（`fvm flutter test`、`fvm dart analyze`）；Bash 守衛會擋下未經 fvm 的命令。無 `.fvmrc` 的專案直接呼叫。
+
 **合併前測試的包裝**：相關測試命令以 `python3 .claude/scripts/run-with-timeout.py 600 -- <命令> <測試檔>` 包裝，與派發範本〈測試入口〉一致。
 
 ---

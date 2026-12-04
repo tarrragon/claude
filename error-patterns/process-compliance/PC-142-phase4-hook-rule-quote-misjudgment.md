@@ -46,6 +46,8 @@ PM 被迫採用 workaround：
 | 3 | session 2026-05-12 上半 | 案例 2 同一 ticket 的 complete 自身 | 多處規則引用 | PC-093-exempt 標記 |
 | 4 | session 2026-05-12 下半（resume 後續 ticket） | 後續 ticket complete | 10 處（frontmatter `how.strategy` + AC + Phase 1 spec + Phase 3a TD 表 + Phase 3b 報告 + Context Bundle） | YAML 區 2 處改寫「Phase 4」→「P4」；markdown 區 6 處加 `<!-- PC-093-exempt: tdd-transition / ticket-tracked -->` 標記 |
 | 5 | session 2026-05-25 | 某 IMP complete | frontmatter `why` 欄位引用 source ticket 的「Phase 4 評估發現」歷史脈絡 | 臨時加 `<!-- PC-093-exempt: history -->` marker 通過，complete 後 `git restore` 還原；後續由方案 b 結構性修復 |
+| 6 | session 2026-12-04 | 新增「技術債務=發現且無票號即阻擋 complete」檢查後，該檢查所屬 IMP 自身 complete | 全票掃描：引述、hook 日誌引文、討論段落含該字面 | 開同版子票，把掃描範圍收斂到 Phase 4 結論章節與結論行，讓合法 marker 生效 |
+| 7 | session 2026-12-04 | 案例 6 子票自身 complete | 收斂後的範圍仍含「### 自檢結果」章節內的驗證證據行（引述阻擋日誌與觸發條件） | 證據行移到獨立的「### 驗證證據」章節；章節級範圍仍會納入結論以外的引文，殘餘缺口 |
 
 ### 案例 5 詳述：frontmatter source ticket history 引用（已修復）
 

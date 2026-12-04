@@ -184,3 +184,41 @@ class TestLocalRegistrationsAgainstManifest:
         self._write_manifest(tmp_path, "version: 9\nhooks: {}\n")
         flagged = [c for _e, c in hook_mod.find_local_hook_registrations(self._local(), tmp_path)]
         assert self.PROJECT_CMD in flagged
+
+
+class TestMissingExecBitShebangCriterion:
+    """3.7.0-W1-090：缺可執行位只對有 shebang 的檔判定（與 lib/executable_bits 同一判準）。"""
+
+    def _run(self, root, files):
+        import logging
+
+        hooks = root / ".claude" / "hooks"
+        hooks.mkdir(parents=True)
+        for name, (content, mode) in files.items():
+            path = hooks / name
+            path.write_bytes(content)
+            path.chmod(mode)
+        return hook_mod._detect_missing_exec_bit(hooks, logging.getLogger("t090"))
+
+    def test_shebang_without_exec_bit_is_reported(self, tmp_path):
+        """正向對照（E2）：有 shebang 且 644 必須報缺。"""
+        missing, _ = self._run(
+            tmp_path, {"a-hook.py": (b"#!/usr/bin/env python3\nx=1\n", 0o644)}
+        )
+        assert missing == [".claude/hooks/a-hook.py"]
+
+    def test_module_without_shebang_not_reported(self, tmp_path):
+        missing, _ = self._run(
+            tmp_path,
+            {
+                "conftest.py": (b"import sys\n", 0o644),
+                "a-hook.py": (b"#!/usr/bin/env python3\n", 0o755),
+            },
+        )
+        assert missing == []
+
+    def test_shebang_with_exec_bit_counted_ok(self, tmp_path):
+        missing, ok = self._run(
+            tmp_path, {"a-hook.py": (b"#!/usr/bin/env python3\n", 0o755)}
+        )
+        assert missing == [] and ok == 1

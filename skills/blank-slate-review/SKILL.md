@@ -4,7 +4,7 @@ description: "派一個沒讀過被審對象的讀者，只讀上游文件獨立
 license: MIT
 metadata:
   portable: true
-  version: 1.0.0
+  version: 1.0.1
   category: review-methodology
 ---
 

@@ -1,6 +1,8 @@
 # frontend-with-playwright 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 0.7.1 — 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
 
 **Version**: 0.7.0 — `refactor-without-visual-change.md`〈基準：計算後樣式快照與截圖，各量得到什麼〉表的「不在畫面上的元素」那一列改正機制並補但書：未展開的 `<details>` 的內容是 `content-visibility: hidden`，不是 `display: none`（`display: none` 的例子改成未開的 `<dialog>`）；快照抓得到這些元素的計算值，但寬高這類排版屬性沒有排版可依，差異要在展開的狀態下量。原句會讓執行者以為未展開區塊的寬高差異也比得到。
 

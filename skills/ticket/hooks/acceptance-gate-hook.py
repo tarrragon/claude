@@ -217,13 +217,13 @@ ERROR_PATTERN_CONFLICT_WARNING = (
 ERROR_PATTERN_CONFLICT_DISPLAY_LIMIT = 10
 
 # 自定義 H2 警告訊息模板
-# 對應 `.claude/rules/core/agent-definition-standard.md` v1.2.0「禁止自定義 H2」條款
+# 對應 `.claude/pm-rules/agent-definition-standard.md` v1.2.0「禁止自定義 H2」條款
 # 與 PC-110 根因 B 防護。
 CUSTOM_H2_WARNING = (
     "[WARNING] 偵測到非 Schema H2 章節\n"
     "本 Ticket body 含以下非 Schema H2 章節：\n"
     "{h2_list}\n"
-    "依 `.claude/rules/core/agent-definition-standard.md` v1.2.0「禁止自定義 H2」條款，\n"
+    "依 `.claude/pm-rules/agent-definition-standard.md` v1.2.0「禁止自定義 H2」條款，\n"
     "實作內容應寫入 Schema 章節（Problem Analysis / Solution / Test Results 等），\n"
     "如需子結構請使用 H3（`### 子標題`）組織。\n"
     "建議：complete 前搬移自定義 H2 內容到對應 Schema 章節並降為 H3。"
@@ -1719,13 +1719,24 @@ def main() -> int:
         project_dir = get_shared_state_root(get_project_root())
         ticket_id = ticket_ids[0]
         result = None
+        bypass_by_ticket: List[Tuple[str, List[str]]] = []
         for candidate in ticket_ids:
             candidate_result = check_acceptance_status(candidate, project_dir, logger, command)
+            if candidate_result.force_bypassed_children:
+                bypass_by_ticket.append((candidate, candidate_result.force_bypassed_children))
             if result is None:
                 ticket_id, result = candidate, candidate_result
             if candidate_result.should_block:
                 ticket_id, result = candidate, candidate_result
                 break
+        # 皆放行且多張時，任一張的 --force 旁路清單併入輸出（不被首張遮蔽）
+        if not result.should_block and len(ticket_ids) > 1 and bypass_by_ticket:
+            result = result._replace(
+                force_bypassed_children=[
+                    f"[{tid}] {line}" for tid, lines in bypass_by_ticket for line in lines
+                ],
+                force_bypass_command=command,
+            )
         result = with_chained_block_note(result, command)
         logger.info(
             f"驗收結果: should_block={result.should_block}, "

@@ -65,7 +65,7 @@ Q0: 另一個專案的 session 讀到這段，能用嗎？
 - 既有規則延伸 → `rules/core/quality-baseline.md` 新增規則條目
 - 全新主題 → `rules/core/<topic>.md`（如 `observability-rules.md`、`cognitive-load.md`）
 
-### 分支 2：PM 行為規範 → `rules/core/pm-role.md` 或 `pm-rules/`
+### 分支 2：PM 行為規範 → `pm-rules/pm-role.md` 或 `pm-rules/`
 
 **判斷條件**：
 
@@ -77,7 +77,7 @@ Q0: 另一個專案的 session 讀到這段，能用嗎？
 
 **目的地**：
 
-- 簡短行為原則 → `rules/core/pm-role.md`
+- 簡短行為原則 → `pm-rules/pm-role.md`
 - 複雜流程 SOP → `pm-rules/<topic>.md`
 
 ### 分支 3：語言/工具品質 → `references/quality-<lang>.md`
@@ -147,7 +147,7 @@ Q0: 另一個專案的 session 讀到這段，能用嗎？
 
 ### 情境 A：跨類別
 
-若原則同時屬於多類（例如「PM 行為」也是「品質基線」），優先選擇**最具體**的目的地。例如「PM 寫產品程式碼禁止」屬於 PM 行為規範（rules/core/pm-role.md），而非通用品質基線。
+若原則同時屬於多類（例如「PM 行為」也是「品質基線」），優先選擇**最具體**的目的地。例如「PM 寫產品程式碼禁止」屬於 PM 行為規範（pm-rules/pm-role.md），而非通用品質基線。
 
 ### 情境 B：選定框架層後仍不確定具體位置
 

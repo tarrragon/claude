@@ -1,6 +1,6 @@
 # Agent Definition 結構標準（詳細版）
 
-> **定位**：本檔為 `.claude/rules/core/agent-definition-standard.md`（自動載入速查 stub）的完整 substance。stub 含三強制區塊一表、豁免類別表、驗證 grep 指令；本檔含各區塊必含元素細節、跨 ticket 物件操作禁令論證、執行責任兩大章（body 填寫 + 收尾）、違規偵測表。按需讀取。
+> **定位**：本檔為 `.claude/pm-rules/agent-definition-standard.md`（按需讀取的速查 stub）的完整 substance。stub 含三強制區塊一表、豁免類別表、驗證 grep 指令；本檔含各區塊必含元素細節、跨 ticket 物件操作禁令論證、執行責任兩大章（body 填寫 + 收尾）、違規偵測表。按需讀取。
 
 本文件規範 `.claude/agents/*.md` 的主文（YAML frontmatter 之後）必須具備的結構，使 PM 派發前可查表確認職責邊界，並為 Hook 解析職責提供穩定錨點。
 
@@ -229,4 +229,4 @@ acceptance-gate-hook 在 complete 觸發前自動驗證，無論由 agent 或 PM
 **Last Updated**: 2026-10-14 | **Version**: 1.8.0 — 「執行責任：Ticket 完成」新增「隔離派發的收尾界線」小節：worktree 隔離代理人止於 worktree commit，complete 由 PM 於合併後在主 checkout 執行，PM 收尾身份採 set-who 後 complete；違規偵測表補隔離派發排除（用戶裁決，2026-10-14）。
 **Last Updated**: 2026-08-23 | **Version**: 1.7.0 — 跨 ticket 物件操作禁令新增「邊界：建立自身衍生票不在禁止範圍」小節（含三明示）：禁令對象限他人既有 ticket，`create --source-ticket` / `--parent` 不受限，撰寫禁令時須明寫此邊界。因「包括 close / set-status / 編輯他人 ticket md 等」以「等」結尾未劃邊界，`create` 與同列動詞字面相近而被讀成禁止建票，已發生代理人停手上報的實際誤讀。
 **Version**: 1.6.0 — 「執行責任：Ticket 完成」章節 Action 句改述：三探針實測證實 `.claude/agents/*.md` 主文 `@-import` 不展開為內容，AGENT_PRELOAD.md 規則 2.4 非有效送達路徑，改要求直接寫入實作類 agent 自身定義檔主文（mint-format-specialist.md 為落地範例）
-**Version**: 1.5.0 — 主文 substance 自 `.claude/rules/core/agent-definition-standard.md` 外移至本檔（auto-load token 收斂）；core/ 原檔降為速查 stub。歷史 1.1–1.4 版見 git log。**Source**: 派發越界根因 A + PC-110 + SA 跨 ticket close 事件（並行 claim race condition 暴露）。
+**Version**: 1.5.0 — 主文 substance 自 `.claude/pm-rules/agent-definition-standard.md`（當時位於 rules/core/）外移至本檔（auto-load token 收斂）；原檔降為速查 stub。歷史 1.1–1.4 版見 git log。**Source**: 派發越界根因 A + PC-110 + SA 跨 ticket close 事件（並行 claim race condition 暴露）。

@@ -82,9 +82,4 @@
 
 ---
 
-**Last Updated**: 2026-11-25
-**Version**: 1.4.0 — 規則 1 依實驗結果放寬：subagent 寫 checkout 外與非受管路徑可用 Bash，附三項寫法條件；受管路徑維持 Edit／Write，理由為守衛覆蓋。規則 2 維持非專案來源拒絕禁 Bash，補 PM 接到拒絕回報後交用戶裁定、不自行補 where.files 代改（來源：用戶裁定 2026-11-24、25；實驗依據在 details）
-**Version**: 1.3.0 — 規則 2 新增例外列：複合 Bash 命令被平台以「too complex to verify」拒絕時，可拆成原命令中的單一命令分次執行，禁改用 `python -c`／腳本檔隱藏實際操作，拆後仍拒即停手回報；判別準則補一句例外射程並路由新建的 `references/tool-selection-details.md`（來源：用戶裁決，2026-10-14）
-**Version**: 1.2.0 — 規則 2 新增第三列：Edit/Write 被非專案來源（auto mode classifier、permissionMode、OS 權限）拒絕時停手回報，禁改用 Bash 內嵌腳本繞過；判別準則補一句「非專案來源拒絕的語意是不該做這件事，非選錯工具」（源自實測案例：代理人的 Edit 被 harness auto mode classifier 拒絕後誤以 Bash 內嵌腳本繞過完成修改）
-**Version**: 1.1.0 — 規則 1 表格下補邊界一行：本規則優先於 harness 層改檔類指令，唯讀 Bash 不受限
-**Version**: 1.0.0 — PC-112 三層防護的 framework rule 層落地（PM + subagent 通用），配合 hook 強制層形成雙層閉環
+**Last Updated**: 2026-11-25 | **Version**: 1.4.0（版本歷史：`.claude/references/auto-load-version-history.md`）

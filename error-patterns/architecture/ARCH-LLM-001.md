@@ -66,4 +66,4 @@ ticket skill 建票時以子程序呼叫 `dedup`，其執行器對 `returncode !
 ## 相關
 
 - ARCH-BAL-023：寫入端與消費端各自自洽、缺共同格式約定（同族：兩端契約只寫在一側）
-- `.claude/rules/core/skill-cli-sync-check.md`：CLI 行為變更的同步檢查
+- `.claude/pm-rules/skill-cli-sync-check.md`：CLI 行為變更的同步檢查

@@ -112,6 +112,4 @@
 
 ---
 
-**Last Updated**: 2026-09-08
-**Version**: 1.2.0 - 規則 1 補一行路由至〈Port 回饋契約〉：日誌能記到什麼取決於回饋點是否已在設計期定義，回饋點不是日誌事後補得回來的（`DOC-GPD-002` 單向累積形態的反向路由補完之一）
-**Version**: 1.1.0 - 新增規則 5「平台互動程式碼必須自帶日誌」（三輪盲飛教訓）
+**Last Updated**: 2026-09-08 | **Version**: 1.2.0（版本歷史：`.claude/references/auto-load-version-history.md`）

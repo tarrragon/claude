@@ -40,4 +40,4 @@
 
 ---
 
-**Last Updated**: 2026-07-05 | **Version**: 1.0.0 — 初始建立。**Source**: multi_view_status 格式錯誤案例 + opinionated-default-design 原則。
+**Last Updated**: 2026-07-05 | **Version**: 1.0.0（版本歷史：`.claude/references/auto-load-version-history.md`）
