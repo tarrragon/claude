@@ -274,6 +274,7 @@ def release_scene(tmp_path: Path, monkeypatch) -> dict:
 
     monkeypatch.setattr(sync_mod, "REPO_URL", str(bare))
     monkeypatch.setattr(sync_mod, "find_project_root", lambda: project)
+    monkeypatch.setattr(sync_mod, "require_master_role", lambda _p: True)  # 角色閘門另有專檔測試
     monkeypatch.setattr(sync_mod, "run_framework_smoke_test", lambda _d: None)
     monkeypatch.setattr(sync_mod, "check_skill_residue", lambda *_a, **_k: True)
     monkeypatch.setattr(sync_mod, "report_skill_repo_drift", lambda _d: "")

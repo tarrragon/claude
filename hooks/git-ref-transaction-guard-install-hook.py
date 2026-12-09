@@ -60,7 +60,7 @@ from lib.hook_io import emit_model_reminder  # noqa: E402
 
 SHIM_MARKER = "# git-ref-transaction-content-guard shim"
 HOOK_FILENAME = "reference-transaction"
-SHIM_VERSION = 4  # 4：先存整段 stdin，GUARD_PREVALIDATED 全等命中即放行不啟動 python；3：警告訊息改用 ${rc}
+SHIM_VERSION = 5  # 5：命中判斷略過 ref 為 HEAD 的行；4：先存整段 stdin，GUARD_PREVALIDATED 全等命中即放行不啟動 python；3：警告訊息改用 ${rc}
 
 # guard 判定阻擋的專用離開碼，須與 git-ref-transaction-content-guard.py 的
 # EXIT_BLOCK 一致。選 87 的理由：避開 uv / python / shell 的一般錯誤碼——
@@ -94,8 +94,8 @@ def _git_common_dir(project_root: Path) -> Optional[Path]:
 
 def _shim_body() -> str:
     # 預驗證命中（GUARD_PREVALIDATED=<new>:<old>:<ref>）：呼叫端在 update-ref 前已
-    # 以同一份 guard 掃過同一個 commit 且無任何發現。命中條件是「整段 stdin 與
-    # `<old> <new> <ref>\n` 逐字全等」，單行、ref、old、new 四項一次綁定；任何
+    # 以同一份 guard 掃過同一個 commit 且無任何發現。命中條件是「略過 ref 為 HEAD
+    # 且 old/new 相同的行後，stdin 與 `<old> <new> <ref>\n` 逐字全等」，ref、old、new 三項一次綁定；任何
     # 不符（多 ref 交易、他 ref、old/new 不同）都不命中，原 stdin 原樣交給 python
     # 完整掃描。命令替換會吞尾端換行，故追加 x 再剝除以保留原字節。
     return f"""#!/bin/sh
@@ -118,7 +118,17 @@ if [ -n "$GUARD_PREVALIDATED" ]; then
     *)
       case "$pv_ref" in
         refs/heads/?*)
-          if [ "$input" = "$pv_old $pv_new $pv_ref$nl" ]; then
+          # 略過 ref 欄為 HEAD 的行：git 2.39（Apple Git-154）對 HEAD 所指分支的
+          # update-ref 會多送一行 `<old> <new> HEAD`（只寫 reflog），其餘行仍須
+          # 與預驗證的單行全等。HEAD 行的 old/new 須與預驗證值相同才略過。
+          # 追加 x 再剝除，避免命令替換吞掉尾端空行而誤命中。
+          kept=$(printf '%s' "$input" | while IFS= read -r line; do
+            if [ "$line" != "$pv_old $pv_new HEAD" ]; then
+              printf '%s\\n' "$line"
+            fi
+          done; printf x)
+          kept=${{kept%x}}
+          if [ "$kept" = "$pv_old $pv_new $pv_ref$nl" ]; then
             exit 0
           fi
           ;;

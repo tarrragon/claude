@@ -14,6 +14,16 @@ description: 推送 .claude 配置到獨立 repo (https://github.com/tarrragon/c
 
 - 根目錄 `CLAUDE.md`（專案特定，不同步）
 
+## 推送者角色檢查
+
+腳本在推送前（含 `--dry-run`）讀專案根目錄 `CLAUDE.md`，判定推送者角色並印出（角色定義見 `.claude/skills/framework-issue/references/escalation-flow.md`〈角色：主控方與 consumer〉）：
+
+- `master`：`CLAUDE.md` 含「本 repo／本專案 是／為 (框架的)主控方」宣告，照常進行。
+- `consumer`：無該宣告。exit 1，不 clone、不建 commit、不打 tag。
+- `unknown`：`CLAUDE.md` 缺檔或讀不了。fail-closed，同 consumer 處置。
+
+被拒時的處置：consumer 回報框架問題走 framework-issue（建 issue 或 observe 附加既有 issue，附 `.claude/VERSION`）；宣告為某 skill 開發上游的 consumer 改用 `skill-sync push`。dry-run 在非主控方只印判定與「正式推送會被擋」，不連線發佈庫。
+
 ## 檢查清單
 
 1. **發版前置：更新版號與變更紀錄**

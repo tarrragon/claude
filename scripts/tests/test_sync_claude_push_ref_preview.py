@@ -92,6 +92,7 @@ def test_residue_default_skills_dir_unchanged(repo: Path):
 def _run_dry(monkeypatch, repo: Path, ref: str | None) -> Path:
     seen: dict[str, Path] = {}
     monkeypatch.setattr(sync_mod, "find_project_root", lambda: repo)
+    monkeypatch.setattr(sync_mod, "require_master_role", lambda _p: True)  # 角色閘門另有專檔測試
     monkeypatch.setattr(
         sync_mod,
         "run_git",

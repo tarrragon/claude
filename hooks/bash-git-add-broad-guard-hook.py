@@ -141,16 +141,87 @@ _BROAD_FLAG_HINT = "、".join(
 )
 
 
-def _is_broad_add(entry: GitInvocation) -> bool:
+_PATHSPEC_FROM_FILE = "--pathspec-from-file"
+_PATHSPEC_FILE_NUL = "--pathspec-file-nul"
+
+
+def _resolve_base_dir(entry: GitInvocation, cwd: Optional[str]) -> Path:
+    """清單檔與其中相對路徑的解析基準：git 實際作用目錄，缺省為 hook 的 cwd。"""
+    base = Path(cwd) if cwd else Path.cwd()
+    if entry.effective_dir:
+        eff = Path(entry.effective_dir)
+        base = eff if eff.is_absolute() else base / eff
+    return base
+
+
+def _pathspec_file_is_enumerable(
+    list_file: str, nul_separated: bool, base_dir: Path
+) -> bool:
+    """`--pathspec-from-file` 的清單檔內容是否全為可靜態列舉的具體檔案。
+
+    判準與命令列逐一列舉一致（`is_literal_pathspec_token`），另補三項檔案形式
+    才有的檢查：`:` 開頭的 magic pathspec、磁碟上實為目錄的條目（清單內的
+    `.claude` 與命令列 `git add .claude` 等價，是目錄層級 add）、非 NUL 模式下
+    被 C 引號包住的條目（無法在此安全還原，保守視為不可列舉）。
+    stdin（`-`）無法靜態讀取、檔案不存在或讀取失敗、清單為空，一律視為廣域。
+    """
+    if list_file == "-":
+        return False
+    path = Path(list_file)
+    if not path.is_absolute():
+        path = base_dir / path
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    separator = "\0" if nul_separated else "\n"
+    entries = [e for e in text.split(separator) if e]
+    if not entries:
+        return False
+    for entry_path in entries:
+        if not is_literal_pathspec_token(entry_path):
+            return False
+        if entry_path.startswith(":") or (
+            not nul_separated and entry_path.startswith('"')
+        ):
+            return False
+        if (base_dir / entry_path).is_dir():
+            return False
+    return True
+
+
+def _is_broad_add(entry: GitInvocation, cwd: Optional[str] = None) -> bool:
     """判定 git add 呼叫是否為廣域 add：pathspec 是否可靜態列舉為具體檔案，
-    不可列舉（含目錄 / 萬用字元 / 特殊 pathspec / 廣域 flag）即視為廣域。"""
+    不可列舉（含目錄 / 萬用字元 / 特殊 pathspec / 廣域 flag）即視為廣域。
+
+    `--pathspec-from-file=<檔>` 讀取清單檔內容後以同一判準判定（見
+    `_pathspec_file_is_enumerable`）；清單檔須在命令執行前已存在，
+    同一命令內才產生的清單讀不到，視為廣域。"""
     args = entry.args
     saw_pathspec = False
-    for arg in args:
+    list_file: Optional[str] = None
+    nul_separated = False
+    skip_next = False
+    for index, arg in enumerate(args):
+        if skip_next:
+            skip_next = False
+            continue
         if arg == "--":
             continue
         if arg in _ADD_UNENUMERABLE_FLAGS:
             return True
+        if arg == _PATHSPEC_FILE_NUL:
+            nul_separated = True
+            continue
+        if arg.startswith(_PATHSPEC_FROM_FILE + "="):
+            list_file = arg.split("=", 1)[1]
+            continue
+        if arg == _PATHSPEC_FROM_FILE:
+            if index + 1 >= len(args):
+                return True
+            list_file = args[index + 1]
+            skip_next = True
+            continue
         if arg.startswith("--"):
             continue  # 其餘長 flag 不影響列舉（如 --verbose --dry-run）
         if arg.startswith("-") and len(arg) > 1:
@@ -158,6 +229,14 @@ def _is_broad_add(entry: GitInvocation) -> bool:
                 return True
             continue  # 其餘短 flag（如 -v）不影響列舉
         if not is_literal_pathspec_token(arg):
+            return True
+        saw_pathspec = True
+    if list_file is not None:
+        if entry.dir_unknown:
+            return True  # 目標目錄未知，清單檔與其條目都無從解析
+        if not _pathspec_file_is_enumerable(
+            list_file, nul_separated, _resolve_base_dir(entry, cwd)
+        ):
             return True
         saw_pathspec = True
     if not saw_pathspec:
@@ -288,12 +367,19 @@ def _build_deny_message(broad_command: str, uncommitted: List[FileStatus]) -> st
         "（WARN 對 AI agent 無約束力已四次實證，見提交側守衛裁決記錄）。\n\n"
         "目前未提交變更（git status --porcelain）：\n"
         f"{status_block}\n\n"
-        "只有以下兩條路徑，沒有第三條：\n"
+        "只有以下三條路徑，沒有第四條：\n"
         "  1. 改用精準 add——下方是目前所有未提交檔案組成的骨架命令，"
         "本 hook 無法判斷哪些屬於你的工作，執行前請逐筆確認並"
         "刪去不屬於本次工作的路徑，不要照原樣執行：\n"
         f"     {review_command}\n"
-        "  2. 確需整批加入所有變更，改在 worktree 隔離環境操作"
+        "  2. 整批但範圍已確認（如 sync-pull 的 delta）：先以獨立一個 Bash 呼叫產出"
+        "路徑清單檔（`git ls-files -z -m -d -o --exclude-standard -- <範圍> > sync-pull-paths.lst`），"
+        "再以另一個 Bash 呼叫 `git add --pathspec-from-file=sync-pull-paths.lst --pathspec-file-nul`；"
+        "清單檔用 repo 根目錄的相對路徑（不用 /tmp，Windows Git Bash 上守衛讀不到），"
+        "commit 後刪除。清單須在 add "
+        "命令執行前已存在，內容全為具體檔案（無目錄、萬用字元、`:` 開頭），"
+        "stdin（`-`）形式不放行。\n"
+        "  3. 確需整批加入所有變更，改在 worktree 隔離環境操作"
         "（各自獨立 index，不受本守衛限制）。\n"
     )
 
@@ -335,7 +421,7 @@ def main() -> int:
 
     broad_entry: Optional[GitInvocation] = None
     for entry in invocations:
-        if _is_broad_add(entry):
+        if _is_broad_add(entry, input_data.get("cwd") or None):
             broad_entry = entry
             break
 

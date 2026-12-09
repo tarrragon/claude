@@ -85,6 +85,8 @@ LOCAL_ONLY_PATTERNS = GITIGNORED_TOOL_ARTIFACT_PATTERNS | frozenset({
     "dispatch-active.json",
     "dispatch-active.lock",    # dispatch tracker advisory lock（.json 已排除，.lock 補齊）
     "scheduled_tasks.lock",    # scheduled tasks runtime lock（session-local）
+    ".allocator.lock",         # error-pattern 編號配發互斥鎖（用完不刪，#151）
+    ".readme-index.lock",      # error-pattern README 索引重建互斥鎖（用完不刪，#151）
     "hook-state",
     # 工具產物（Python 快取）見 GITIGNORED_TOOL_ARTIFACT_PATTERNS，以聯集併入
     # 類型 B - Local-only settings

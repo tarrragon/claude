@@ -278,6 +278,40 @@ def find_project_root() -> Path:
     sys.exit(1)
 
 
+# 主控方宣告：專案 CLAUDE.md 須有「本 repo／本專案 是／為 (框架的)主控方」句式
+# （角色判定見 .claude/skills/framework-issue/references/escalation-flow.md
+# 〈角色：主控方與 consumer〉）。「不是」「非」等否定句式不匹配。
+_MASTER_DECLARATION_RE = re.compile(r"本\s*(?:repo|專案)\s*(?:是|為)\s*框架(?:的)?\s*主控方")
+
+
+def detect_pusher_role(project_root: Path) -> tuple[str, str]:
+    """判定推送者角色，傳回 (role, 說明)；role 為 master / consumer / unknown。
+
+    unknown（CLAUDE.md 缺檔或讀取失敗）與 consumer 一樣拒絕推送（fail-closed）。
+    後續項：抽成 .claude/lib 共用函式供 error-pattern add 步驟 6b 沿用。
+    """
+    claude_md = project_root / "CLAUDE.md"
+    try:
+        text = claude_md.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return "unknown", f"無法讀取 {claude_md}（{exc}），判讀不了角色"
+    if _MASTER_DECLARATION_RE.search(text):
+        return "master", "CLAUDE.md 宣告本專案為框架主控方"
+    return "consumer", "CLAUDE.md 未宣告本專案為框架主控方"
+
+
+def require_master_role(project_root: Path) -> bool:
+    """印出角色判定；非主控方印拒絕說明並傳回 False。"""
+    role, reason = detect_pusher_role(project_root)
+    print_color(f"推送者角色判定: {role}（{reason}）", "green" if role == "master" else "red")
+    if role == "master":
+        return True
+    print("sync-push 只由框架主控方在發版時執行；本次拒絕推送，未建立 commit 與 tag。")
+    print("consumer 回報框架問題請走 framework-issue（建 issue 或 observe 附加既有 issue）；")
+    print("skill 開發上游的例外只走 skill-sync push（見 escalation-flow.md〈角色：主控方與 consumer〉）。")
+    return False
+
+
 def read_base_sha(claude_dir: Path) -> str | None:
     """讀取 last_synced_base_sha（與 pull 共用 lib/sync_base_store.py）。
 
@@ -1802,6 +1836,9 @@ def run_dry_run(ref: str = "HEAD") -> None:
         "yellow",
     )
     project_root = find_project_root()
+    if not require_master_role(project_root):
+        print_color("[DRY-RUN] 正式推送會被擋（非主控方）", "red")
+        return
     claude_dir = project_root / ".claude"
     last_sync: str | None = None
     temp_dir = Path(tempfile.mkdtemp())
@@ -2529,6 +2566,10 @@ def main() -> None:
     # 1. Find project root
     project_root = find_project_root()
     claude_dir = project_root / ".claude"
+
+    # 1.1 推送者角色檢查（fail-closed）：早於 commit-first、clone、commit、tag
+    if not require_master_role(project_root):
+        sys.exit(1)
 
     # 2. commit-first 檢查（M1 根因解）：push 取 git tracked 樹（HEAD），
     # tracked 檔案未 commit 的變更不會進入推送內容。clean-check 改用 git status

@@ -182,6 +182,21 @@ python3 ./.claude/scripts/sync-claude-pull.py --resolve-done
 - 衝突解決若涉及本地檔修改，與 delta 同 commit（同一次 pull 的完整結果）
 - `.claude/sync-base.json`（同步基準點與固定版本）與 delta 同 commit：基準點要跟著它描述的內容走，新 clone 與其他 worktree 才讀得到並走三方合併。從舊版升上來的第一次 pull 會新增這個檔（stderr 印「已將 … 遷移到 sync-base.json」），一樣納入
 - 禁止與其他任務的變更混入同一 commit（變更邊界清晰，便於回溯）
+- delta 數百到數千檔，不用 `git add .`／`-A`／目錄層級 add（`bash-git-add-broad-guard` 會擋），也不逐一列在命令列。以兩個獨立的 Bash 呼叫操作清單檔（守衛在命令執行前讀清單檔內容，同一命令內才產生的清單讀不到，會被擋）：
+
+  ```bash
+  # 呼叫 1：產出本次 delta 的路徑清單（含修改、刪除、新增；NUL 分隔，免引號問題）
+  # 清單用 repo 根目錄的相對路徑，不用 /tmp（Windows Git Bash 上守衛讀不到 MSYS 路徑）；放 .claude 之外，避免自己被列入
+  git ls-files -z -m -d -o --exclude-standard -- .claude ':(exclude).claude/.sync-conflicts' > sync-pull-paths.lst
+  ```
+
+  ```bash
+  # 呼叫 2：讀取清單前先確認範圍（步驟 1 已核對過 delta；此處清單應只含 .claude/ 下的檔案）
+  git add --pathspec-from-file=sync-pull-paths.lst --pathspec-file-nul
+  git diff --cached --name-only | head -20
+  ```
+
+  守衛只放行全為具體檔案的清單：含目錄、萬用字元、`:` 開頭條目，或 stdin（`--pathspec-from-file=-`）形式一律阻擋。`git diff --cached --name-only` 確認 index 只含 `.claude/` 下的 delta 後，再以裸 `git commit` 提交，不帶 pathspec。兩個呼叫都在 repo 根目錄執行；commit 完成後以獨立一個 Bash 呼叫刪除清單檔（`rm sync-pull-paths.lst`），避免它留在根目錄成為未追蹤檔。
 
 ### 5. 清理 .sync-conflicts/
 

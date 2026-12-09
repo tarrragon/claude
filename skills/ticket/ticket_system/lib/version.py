@@ -91,7 +91,7 @@ def _find_next_active_version(current_version: str) -> Optional[str]:
     try:
         import yaml
         with open(todolist_path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            data = yaml.safe_load(f) or {}  # 空檔/只有註解時回傳 None
 
         versions = data.get("versions", [])
         found_current = False
@@ -133,7 +133,7 @@ def get_active_versions() -> list[str]:
     try:
         import yaml
         with open(todolist_path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            data = yaml.safe_load(f) or {}  # 空檔/只有註解時回傳 None
 
         versions = data.get("versions", [])
         return [
@@ -162,7 +162,7 @@ def _parse_todolist_active_version() -> Optional[str]:
     try:
         import yaml
         with open(todolist_path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            data = yaml.safe_load(f) or {}  # 空檔/只有註解時回傳 None
 
         # 格式一：versions 列表（.claude 框架標準格式）
         versions = data.get("versions", [])
@@ -371,7 +371,7 @@ def validate_version_registered(version: str) -> tuple[bool, str]:
     try:
         import yaml
         with open(todolist_path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            data = yaml.safe_load(f) or {}  # 空檔/只有註解時回傳 None
     except Exception as e:
         logger.warning(
             f"validate_version_registered: 解析 todolist.yaml 失敗 "
@@ -459,7 +459,7 @@ def is_version_registered(version: str) -> bool:
     try:
         import yaml
         with open(todolist_path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            data = yaml.safe_load(f) or {}  # 空檔/只有註解時回傳 None
     except Exception as e:
         logger.warning(
             f"is_version_registered: 解析 todolist.yaml 失敗 "
@@ -501,7 +501,7 @@ def suggest_version_for_ticket(
     try:
         import yaml
         with open(todolist_path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            data = yaml.safe_load(f) or {}  # 空檔/只有註解時回傳 None
     except Exception:
         return None
 
@@ -639,7 +639,7 @@ def is_version_scope_frozen(version: str) -> bool:
     try:
         import yaml
         with open(todolist_path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            data = yaml.safe_load(f) or {}  # 空檔/只有註解時回傳 None
     except Exception as e:
         _report_scope_gate_fail_open(
             root, f"解析 todolist.yaml 失敗 ({type(e).__name__}: {e})"
@@ -695,7 +695,7 @@ def find_open_successor(base_version: str) -> Optional[str]:
     try:
         import yaml
         with open(todolist_path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            data = yaml.safe_load(f) or {}  # 空檔/只有註解時回傳 None
     except Exception as e:
         logger.warning(
             f"find_open_successor: 解析 todolist.yaml 失敗 "

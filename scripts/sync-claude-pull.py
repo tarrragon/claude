@@ -946,6 +946,43 @@ def three_way_merge_file(
         local_path.read_bytes() if local_path and local_path.exists() else None
     )
 
+    # core.autocrlf=true 的工作區為 CRLF、blob 為 LF（#158）：比較前把本地轉為
+    # LF 形式，輸出再轉回 CRLF，避免「只差換行」被判為本地修改
+    local_original = local_content
+    local_is_crlf = _is_crlf_checkout(local_content, base_content, upstream_content)
+    if local_is_crlf:
+        local_content = local_content.replace(b"\r\n", b"\n")
+
+    merged, conflict = _merge_normalized(
+        base_content, local_content, upstream_content, local_path, upstream_path
+    )
+    if local_is_crlf and merged is not None:
+        # 保留本地（含上游刪除而本地確有修改）時，回原始位元組
+        if merged == local_content:
+            return local_original, conflict
+        merged = merged.replace(b"\n", b"\r\n")
+    return merged, conflict
+
+
+def _is_crlf_checkout(
+    local_content: bytes | None,
+    base_content: bytes | None,
+    upstream_content: bytes | None,
+) -> bool:
+    """本地含 CRLF 而 base/upstream blob 皆無 CR 時，視為 autocrlf 檢出。"""
+    if local_content is None or b"\r\n" not in local_content:
+        return False
+    return all(c is None or b"\r" not in c for c in (base_content, upstream_content))
+
+
+def _merge_normalized(
+    base_content: bytes | None,
+    local_content: bytes | None,
+    upstream_content: bytes | None,
+    local_path: Path | None,
+    upstream_path: Path | None,
+) -> tuple[bytes | None, bool]:
+    """三方內容比較與合併（換行已正規化後的核心邏輯）。"""
     # upstream 刪除此檔
     if upstream_content is None:
         # 上游刪除：若本地未修改（local == base）則跟著刪，否則保留本地

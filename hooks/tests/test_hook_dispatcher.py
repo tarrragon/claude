@@ -401,6 +401,56 @@ class TestChildProcessOutputIsolation:
         assert (os.fstat(1).st_ino, os.fstat(2).st_ino) == before
 
 
+# ---------- 無 SIGALRM 平台（Windows，#161） ----------
+
+class TestNoSigalrmWatchdog:
+    BUDGET = INPROC_BUDGET
+
+    def test_runs_inprocess_without_fallback(self, tmp_path, monkeypatch):
+        """無 SIGALRM 時 hook 在同程序執行，不經例外退回子程序"""
+        monkeypatch.delattr(disp.signal, "SIGALRM", raising=False)
+        monkeypatch.delattr(disp.signal, "setitimer", raising=False)
+
+        def no_fallback(*a, **k):
+            raise AssertionError("不應退回子程序")
+        monkeypatch.setattr(disp, "run_subprocess", no_fallback)
+        probe = _pid_probe(tmp_path)
+        r = disp.dispatch([probe], "{}", tmp_path, self.BUDGET)[0]
+        _assert_ran_in_process(r)
+
+    def test_with_sigalrm_behaviour_unchanged(self, tmp_path):
+        """對照：有 SIGALRM 時仍由 SIGALRM 中斷單支，分派器不被結束"""
+        if not disp._has_sigalrm():
+            pytest.skip("平台無 SIGALRM")
+        hang = _write_hook(tmp_path, "hang", "import time\ntime.sleep(5)\n")
+        hang["timeout"] = 0.3
+        rs = disp.dispatch([hang, _pid_probe(tmp_path)], "{}", tmp_path, self.BUDGET)
+        assert rs[0].error and "逾時" in rs[0].error
+        _assert_ran_in_process(rs[1])
+
+    def test_hung_hook_killed_by_watchdog_exit_2(self, tmp_path):
+        """正向對照：無 SIGALRM 時卡住的 hook 在逾時上界內結束分派器，結束碼 2"""
+        hang = _write_hook(tmp_path, "hang", "import time\ntime.sleep(30)\n")
+        hang["timeout"] = 0.5
+        script = (
+            "import importlib.util, sys, signal\n"
+            "del signal.SIGALRM\n"
+            "del signal.setitimer\n"
+            "spec = importlib.util.spec_from_file_location('d', sys.argv[1])\n"
+            "d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)\n"
+            "d.dispatch([{'path': 'hang.py', 'timeout': 0.5}], '{}', __import__('pathlib').Path(sys.argv[2]), 600)\n"
+            "sys.exit(0)\n"
+        )
+        import time as _t
+        t0 = _t.monotonic()
+        p = subprocess.run([sys.executable, "-c", script, str(HOOKS_DIR / "hook-dispatcher.py"), str(tmp_path)],
+                           capture_output=True, text=True, timeout=20)
+        elapsed = _t.monotonic() - t0
+        assert p.returncode == 2
+        assert "逾時" in p.stderr and "hang" in p.stderr
+        assert elapsed < 15
+
+
 # ---------- 失敗語意 ----------
 
 class TestFailureSemantics:

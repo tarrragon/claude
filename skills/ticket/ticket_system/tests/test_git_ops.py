@@ -1392,6 +1392,26 @@ class TestPrevalidateEndToEnd:
         assert r["status"] == "committed", r
         assert guard_world.calls() == ["pv=1"]
 
+    def test_shim_hits_on_branch_plus_head_stdin_regardless_of_git_version(self, guard_world):
+        """直接餵兩行 stdin（分支 + HEAD，git 2.39 形態）：命中不啟動 python；
+        多一個非 HEAD ref 則不命中（對照）。"""
+        repo = guard_world.make_repo(guard_world.tmp / "r0")
+        guard_world.install(repo)
+        shim = repo / ".git" / "hooks" / "reference-transaction"
+        old = _run_git(repo, "rev-parse", "HEAD").stdout.strip()
+        new = "b" * 40
+        env = dict(os.environ, GUARD_PREVALIDATED=f"{new}:{old}:refs/heads/main")
+        guard_world.log.write_text("", encoding="utf-8")
+        two = f"{old} {new} refs/heads/main\n{old} {new} HEAD\n"
+        r = subprocess.run([str(shim), "prepared"], cwd=str(repo), env=env,
+                           input=two, capture_output=True, text=True)
+        assert r.returncode == 0
+        assert guard_world.calls() == []
+        extra = two + f"{old} {new} refs/heads/other\n"
+        subprocess.run([str(shim), "prepared"], cwd=str(repo), env=env,
+                       input=extra, capture_output=True, text=True)
+        assert guard_world.calls() == ["pv=0"]
+
     def test_violation_on_protected_branch_not_prevalidated_and_blocked_by_hook(self, guard_world):
         repo = guard_world.make_repo(guard_world.tmp / "r2")
         guard_world.install(repo)

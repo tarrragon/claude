@@ -20,7 +20,7 @@ Test: bash-git-add-broad-guard-hook（PC-092 執行期防線，add 側對稱補�
    - worktree 隔離豁免
    - 非 Bash 工具 / 非 git add 命令不受影響
    - heredoc 內文提及廣域 add 字面不誤判
-5. DENY 訊息：命令優先於理由、待篩選骨架命令不宣稱可直接複製、僅兩條路徑
+5. DENY 訊息：命令優先於理由、待篩選骨架命令不宣稱可直接複製、僅三條路徑
 """
 
 import io
@@ -335,7 +335,7 @@ class TestDenyWhenUncommittedExists:
     def test_deny_message_only_two_exits_no_third(self, monkeypatch, capsys):
         _run_hook(monkeypatch, "git add .", uncommitted=[_fs("M ", "a.py")])
         err = capsys.readouterr().err
-        assert "沒有第三條" in err
+        assert "沒有第四條" in err
         assert "worktree" in err.lower() or "worktree 隔離" in err
 
     def test_deny_message_cites_four_incident_evidence(self, monkeypatch, capsys):
@@ -577,3 +577,122 @@ class TestGitStatusFailureFailClosed:
     def test_status_success_clean_still_allows(self, monkeypatch):
         """反向對照：git status 成功且無變更仍放行。"""
         assert _run_hook(monkeypatch, "git add .", uncommitted=[]) == 0
+
+
+# ============================================================================
+# --pathspec-from-file：清單檔內容可驗證為精確路徑才放行（3.8.1-W1-002）
+# ============================================================================
+
+
+class TestPathspecFromFile:
+    """sync-pull 收尾整批提交：清單檔全為具體檔案放行，其餘維持阻擋（E2 正向對照）。"""
+
+    @pytest.fixture
+    def base(self, tmp_path):
+        (tmp_path / ".claude" / "hooks").mkdir(parents=True)
+        for i in range(1200):  # 千檔規模以 fixture 模擬，不依賴真實大量檔案
+            (tmp_path / ".claude" / "hooks" / f"h{i}.py").write_text("x", encoding="utf-8")
+        return tmp_path
+
+    def _broad(self, command: str, base: Path) -> bool:
+        entries = _find_git_add_invocations(command)
+        return _is_broad_add(entries[0], str(base))
+
+    def _write_list(self, base: Path, entries, nul=True, name="list.txt") -> str:
+        sep = "\0" if nul else "\n"
+        path = base / name
+        path.write_text(sep.join(entries) + sep, encoding="utf-8")
+        return str(path)
+
+    def test_thousand_literal_files_nul_allowed(self, base):
+        entries = [f".claude/hooks/h{i}.py" for i in range(1200)]
+        # 含已刪除（磁碟上不存在）的條目，pull 的刪除也要能 stage
+        entries.append(".claude/hooks/deleted-upstream.py")
+        lst = self._write_list(base, entries)
+        cmd = f"git add --pathspec-from-file={lst} --pathspec-file-nul"
+        assert self._broad(cmd, base) is False
+
+    def test_space_separated_form_allowed(self, base):
+        lst = self._write_list(base, [".claude/hooks/h1.py"], nul=False)
+        assert self._broad(f"git add --pathspec-from-file {lst}", base) is False
+
+    def test_relative_list_path_resolved_against_cwd(self, base):
+        self._write_list(base, [".claude/hooks/h1.py"], nul=False)
+        assert self._broad("git add --pathspec-from-file=list.txt", base) is False
+
+    def test_directory_entry_blocked(self, base):
+        lst = self._write_list(base, [".claude/hooks"])
+        cmd = f"git add --pathspec-from-file={lst} --pathspec-file-nul"
+        assert self._broad(cmd, base) is True
+
+    def test_dot_entry_blocked(self, base):
+        lst = self._write_list(base, ["."])
+        assert self._broad(f"git add --pathspec-from-file={lst} --pathspec-file-nul", base) is True
+
+    def test_trailing_slash_entry_blocked(self, base):
+        lst = self._write_list(base, [".claude/hooks/"])
+        assert self._broad(f"git add --pathspec-from-file={lst} --pathspec-file-nul", base) is True
+
+    def test_glob_entry_blocked(self, base):
+        lst = self._write_list(base, [".claude/hooks/*.py"])
+        assert self._broad(f"git add --pathspec-from-file={lst} --pathspec-file-nul", base) is True
+
+    def test_magic_pathspec_entry_blocked(self, base):
+        lst = self._write_list(base, [":(glob)**/*.py"])
+        assert self._broad(f"git add --pathspec-from-file={lst} --pathspec-file-nul", base) is True
+
+    def test_one_bad_entry_among_many_blocks(self, base):
+        entries = [f".claude/hooks/h{i}.py" for i in range(50)] + [".claude/hooks"]
+        lst = self._write_list(base, entries)
+        assert self._broad(f"git add --pathspec-from-file={lst} --pathspec-file-nul", base) is True
+
+    def test_stdin_form_blocked(self, base):
+        assert self._broad("git add --pathspec-from-file=- --pathspec-file-nul", base) is True
+        assert self._broad("git add --pathspec-from-file -", base) is True
+
+    def test_missing_list_file_blocked(self, base):
+        """同一命令內才產生的清單在 hook 時點不存在，無法驗證即阻擋。"""
+        cmd = "git add --pathspec-from-file=nope.txt --pathspec-file-nul"
+        assert self._broad(cmd, base) is True
+
+    def test_empty_list_blocked(self, base):
+        (base / "empty.txt").write_text("", encoding="utf-8")
+        assert self._broad("git add --pathspec-from-file=empty.txt", base) is True
+
+    def test_dash_a_with_list_still_blocked(self, base):
+        lst = self._write_list(base, [".claude/hooks/h1.py"])
+        assert self._broad(f"git add -A --pathspec-from-file={lst} --pathspec-file-nul", base) is True
+
+    def test_broad_commands_unchanged(self, base):
+        assert self._broad("git add -A -- .claude", base) is True
+        assert self._broad("git add .", base) is True
+        assert self._broad("git add .claude/", base) is True
+
+    def test_deny_message_points_to_list_file_form(self, monkeypatch, capsys):
+        _run_hook(monkeypatch, "git add .", uncommitted=[_fs("M ", "a.py")])
+        assert "--pathspec-from-file" in capsys.readouterr().err
+
+    def test_relative_list_allowed_in_cwd(self, base):
+        (base / "sync-pull-paths.lst").write_bytes(b".claude/hooks/h1.py\0")
+        cmd = "git add --pathspec-from-file=sync-pull-paths.lst --pathspec-file-nul"
+        assert self._broad(cmd, base) is False
+
+    def test_relative_list_resolved_under_dash_c_dir(self, base):
+        other = base / "other"
+        other.mkdir()
+        (other / "a.py").write_text("x", encoding="utf-8")
+        (other / "sync-pull-paths.lst").write_bytes(b"a.py\0")
+        cmd = "git -C other add --pathspec-from-file=sync-pull-paths.lst --pathspec-file-nul"
+        assert self._broad(cmd, base) is False
+
+    def test_relative_list_with_directory_entry_blocked(self, base):
+        """E2 對照：相對路徑清單含目錄條目仍阻擋。"""
+        (base / "sync-pull-paths.lst").write_bytes(b".claude/hooks\0")
+        cmd = "git add --pathspec-from-file=sync-pull-paths.lst --pathspec-file-nul"
+        assert self._broad(cmd, base) is True
+
+    def test_deny_message_uses_relative_list_path(self, monkeypatch, capsys):
+        _run_hook(monkeypatch, "git add .", uncommitted=[_fs("M ", "a.py")])
+        err = capsys.readouterr().err
+        assert "> sync-pull-paths.lst" in err
+        assert "--pathspec-from-file=sync-pull-paths.lst" in err

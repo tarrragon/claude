@@ -59,6 +59,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
@@ -133,6 +134,31 @@ def _alarm_handler(signum, frame):
     raise HookTimeout()
 
 
+def _has_sigalrm() -> bool:
+    """平台是否支援 SIGALRM 單支逾時（Windows 沒有 SIGALRM / setitimer）"""
+    return hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer")
+
+
+def _stderr_fd(fdcap) -> int:
+    """原始 stderr 的 fd：fd 2 在 hook 執行期間被導向暫存檔，看門狗訊息須寫到被保存的原 fd"""
+    for fd, saved in fdcap.saved:
+        if fd == 2:
+            return saved
+    return 2
+
+
+def _watchdog_expire(name: str, timeout: float, fd: int) -> None:
+    """看門狗逾時：同程序無法中斷 hook，只能結束整個分派器。
+    結束碼固定 2：尚未執行的 fail_closed 守衛無法確認，保守阻擋（呼叫需重試）"""
+    msg = "[hook-dispatcher] hook {} 逾時（{}s），無 SIGALRM 平台無法中斷單支，結束分派器（exit 2）\n".format(
+        name, timeout)
+    try:
+        os.write(fd, msg.encode("utf-8", errors="replace"))
+    except OSError:  # stderr 已不可寫：仍須結束，訊息無處可送
+        pass
+    os._exit(EXIT_BLOCK)
+
+
 def _snapshot():
     return (list(sys.argv), list(sys.path), dict(os.environ), os.getcwd())
 
@@ -204,12 +230,20 @@ def run_inprocess(path: Path, payload: str, timeout: float) -> HookResult:
     fdcap.start()
     sys.stdin, sys.stdout, sys.stderr = StringIO(payload), out, err
     old_handler = None
+    watchdog = None
     try:
-        try:
-            old_handler = signal.signal(signal.SIGALRM, _alarm_handler)
-            signal.setitimer(signal.ITIMER_REAL, max(timeout, 0.001))
-        except ValueError:
-            old_handler = None  # 非主執行緒無法設 SIGALRM：略過逾時保護
+        if not _has_sigalrm():
+            # 無 SIGALRM（Windows）：hook 仍在同程序執行，另起看門狗執行緒計時
+            watchdog = threading.Timer(max(timeout, 0.001), _watchdog_expire,
+                                       (name, timeout, _stderr_fd(fdcap)))
+            watchdog.daemon = True
+            watchdog.start()
+        else:
+            try:
+                old_handler = signal.signal(signal.SIGALRM, _alarm_handler)
+                signal.setitimer(signal.ITIMER_REAL, max(timeout, 0.001))
+            except ValueError:
+                old_handler = None  # 非主執行緒無法設 SIGALRM：略過逾時保護
         try:
             runpy.run_path(str(path), run_name="__main__")
         except SystemExit as e:
@@ -219,6 +253,8 @@ def run_inprocess(path: Path, payload: str, timeout: float) -> HookResult:
         except Exception as e:  # 單支例外隔離：記錄並回報，不影響其他支（載入期例外對 fail_closed 守衛為 2）
             code, error = _failure_code(path), "{}: {}".format(type(e).__name__, e)
         finally:
+            if watchdog is not None:
+                watchdog.cancel()
             if old_handler is not None:
                 signal.setitimer(signal.ITIMER_REAL, 0)
                 signal.signal(signal.SIGALRM, old_handler)

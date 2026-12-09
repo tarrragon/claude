@@ -1,3 +1,44 @@
+## [3.8.1] - 2026-12-09
+
+3.7.0 與 3.8.0 發版後回饋中承諾未達成的修補，加上推送前的推送者角色檢查。3.8.0 由一個 consumer 專案推上發佈庫，主控方事後承認為已發布版本並收入；本版起推送腳本拒絕非主控方推送。
+
+### 對 consumer 的影響
+
+#### 修正
+- **sync-pull 收尾的整批提交不再被守衛擋下**（tarrragon/claude#54）：`commands/sync-pull.md`〈pull 後檢查清單〉第 4 步改為兩個獨立的 Bash 呼叫，先以 `git ls-files -z -m -d -o --exclude-standard -- .claude ':(exclude).claude/.sync-conflicts' > sync-pull-paths.lst` 產出清單，再以 `git add --pathspec-from-file=sync-pull-paths.lst --pathspec-file-nul` 提交；兩個呼叫都在 repo 根目錄執行，commit 後刪除清單檔。bash-git-add-broad-guard 讀取清單檔內容，全為具體檔案才放行。清單用 repo 根目錄的相對路徑：Windows Git Bash 上守衛讀不到 `/tmp/...` 這類 MSYS 路徑，會判為廣域而阻擋。
+- **sync-pull 的三方合併處理換行轉換**（tarrragon/claude#158）：Windows 以 CRLF 檢出時，上游刪除不再被靜默保留，上游修改不再變成假衝突。本地檔為 CRLF、base 與上游都沒有 CR 時，先正規化再合併，保留本地時回傳原始位元組。
+- **`todolist.yaml` 為空檔或只有註解時，`ticket create` 不再崩潰**（ticket 2.55.5，tarrragon/claude#55 的觀測）：原本拋 AttributeError，現在走既有的「版本未偵測」提示。
+- **reference-transaction shim 在 git 2.39 等版本不再讓測試紅燈**（tarrragon/claude#135）：這些版本在 update-ref 時多送一行 HEAD，快速路徑因此永不命中。shim 現在略過 old/new 與預驗證值相同的 HEAD 行，其餘行仍須與預驗證值全等。shim 版本升為 5，下次 SessionStart 自動重產。
+- **沒有 SIGALRM 的平台（Windows）上，hook-dispatcher 不再全數退回子程序**（tarrragon/claude#161）：改由看門狗執行緒限時，在行程內執行 hook，每次 Bash 不再多出 20～60 秒。任一 hook 逾時時，分派器以 exit 2 結束並阻擋這次工具呼叫，同批其他 hook 一併結束。
+- **error-pattern 的兩個鎖檔列入 sync 排除清單**（tarrragon/claude#151）：`.allocator.lock`、`.readme-index.lock` 不再隨 sync 傳播，gitignore 檢查的必要條目也含這兩檔。
+- **doc 的版號住址一致**：3.8.0 的 doc 只把 SKILL.md 升到 1.27.5，`pyproject.toml`、`doc_system/__init__.py`、`uv.lock` 仍為 1.27.4，拉取 3.8.0 後跑 hooks 套件會在 `test_skill_version_diff` 紅燈。本版三處補到 1.27.5。
+
+#### 收緊
+- **sync-claude-push 推送前檢查推送者是否為框架主控方**（`commands/sync-push.md`〈推送者角色檢查〉）：
+
+  | 專案根目錄的 `CLAUDE.md` | 改動前 | 改動後 |
+  |---|---|---|
+  | 含主控方宣告，如「本 repo 是框架的主控方」「本專案為框架主控方」（「框架」兩字必填，「的」可省） | 推送 | 推送（不變）；`--dry-run` 印出角色判定 |
+  | 沒有這類宣告，或為否定句 | 推送，版號取自本地 `.claude/VERSION` | exit 1，不 clone、不建 commit、不打 tag |
+  | 缺檔或不是 UTF-8 | 推送 | exit 1（fail-closed） |
+
+  consumer 回報框架問題改走 framework issue；宣告為某 skill 開發上游的 consumer 改用 `skill-sync push`。
+
+### 遷移步驟
+
+- sync-pull 第 4 步的整批提交改用上述兩個呼叫的寫法。
+- 曾因 #135 暫停 hooks 或 ticket 套件的專案：下次 SessionStart 重產 shim 後（`.git/hooks/reference-transaction` 內為 `shim-version: 5`），重跑兩個受影響的測試，綠燈即可解除暫停。
+- 曾在 Windows 上 pull、上游刪除被靜默保留的專案：以 `sync-claude-pull.py --audit` 列出本地有、上游沒有的檔（唯讀，不自動刪除），再依 `commands/sync-pull.md`〈孤兒稽核（--audit）〉逐項判別；確認是上游已刪除的殘留就手動移除。
+
+### Known issues
+
+- **bash-git-add-broad-guard 對 `--pathspec-from-file` 清單只檢查條目是否為具體檔案，不檢查範圍**：全量列舉的清單效果等同 `git add -A`；同一命令內改寫已存在的舊清單時，守衛讀到的是舊內容；不帶 `--pathspec-file-nul` 且以 CRLF 換行的清單，條目尾端的 CR 會讓目錄條目被當成檔案。命令列 `git add .claude`（不加尾斜線）也不會被擋。照 sync-pull.md 的寫法（NUL 分隔、兩個呼叫、commit 後刪清單）不受影響。已建票，列入下一個 minor 的候選池。
+- **守衛收到 MSYS 形式的絕對清單路徑時讀不到**：Windows Git Bash 上 `--pathspec-from-file=/tmp/...` 仍會被判為廣域；清單請用 repo 根目錄的相對路徑。已建票，列入下一個 minor 的候選池。
+- **hook-dispatcher 在沒有 SIGALRM 的平台逾時時直接結束行程**：不執行 finally、不 flush，hook 寫到一半的檔與暫存檔可能留下。已建票，列入下一個 minor 的候選池。
+- **sync-pull 的換行處理以整檔判定**：本地檔混用 CRLF 與 LF 時，合併結果會整檔轉成 CRLF。已建票，列入下一個 minor 的候選池。
+- **推送者角色以 `CLAUDE.md` 的文字判定**：consumer 的 `CLAUDE.md` 若引述主控方宣告句（例如範例或說明），會被判為主控方。已建票，列入下一個 minor 的候選池。
+- **空 `todolist.yaml` 的提示只說「把目標版本標為 status: active」**：空檔沒有版本可標，先在 `todolist.yaml` 登記第一個版本。已建票，列入下一個 minor 的候選池。
+
 ## [3.8.0] - 2026-12-05
 
 本版主題「UI 先行開發流程」：新增編排 skill，把「已有原型、先定畫面再推 spec」的新專案流程串起來，並補上規格完成後與草圖的對照檢查。

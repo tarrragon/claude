@@ -105,6 +105,7 @@ def test_run_dry_run_includes_rule8_report(tmp_path: Path, monkeypatch, capsys):
     project, upstream = _scene(tmp_path, f"新增引用 {HIT_ID}\n")
     monkeypatch.setattr(sync_mod, "REPO_URL", str(upstream))
     monkeypatch.setattr(sync_mod, "find_project_root", lambda: project)
+    monkeypatch.setattr(sync_mod, "require_master_role", lambda _p: True)  # 角色閘門另有專檔測試
     monkeypatch.setattr(sync_mod, "collect_claude_commits", lambda *_a, **_k: [])
     sync_mod.run_dry_run()
     out = capsys.readouterr().out

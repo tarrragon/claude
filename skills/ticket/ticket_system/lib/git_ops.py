@@ -676,7 +676,7 @@ def _stage_appended_blob(
 # update-ref 持有 ref 鎖期間會執行 reference-transaction hook，hook 內啟動 python
 # 掃描內容佔了持鎖時間的一半以上。本模組在取鎖之前先以「同一份 guard」對同一個
 # commit 試跑；只在無任何發現、非合併時，才於該次 update-ref 的環境帶
-# GUARD_PREVALIDATED=<new>:<old>:<ref>，由 hook shim 以 sh 比對 stdin 全等後放行。
+# GUARD_PREVALIDATED=<new>:<old>:<ref>，由 hook shim 以 sh 比對 stdin 後放行（略過 ref 為 HEAD 的行，其餘須全等）。
 # 唯一危險方向是錯誤命中，故任何不確定（deny、WARN、載入失敗、合併中、detached
 # HEAD）都不設 env，退回 hook 的完整掃描。
 # ---------------------------------------------------------------------------

@@ -2,6 +2,8 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`、`ticket_system/__init__.py` 的 `__version__`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 2.55.5（2026-12-09）— 修正：`docs/todolist.yaml` 為空檔或只有註解時，`ticket create` 等讀取 todolist 的路徑不再因 `yaml.safe_load` 回傳 None 拋 AttributeError（`lib/version.py` 讀檔處一律以空 dict 續行，沒有版本時走既有的版本未偵測提示；tarrragon/claude#55 的觀測）。`lib/git_ops.py` 只更新註解：送給 reference-transaction 守衛的預驗證值仍為單行，git 2.39 在 update-ref 時多送的 HEAD 行由守衛 shim 略過（tarrragon/claude#135）。測試：新增 `tests/test_create_empty_todolist.py`（0 byte、只有註解兩種 fixture，加有版本的對照）；`tests/test_git_ops.py` 補 shim 兩行 stdin 的案例。
+
 **Version**: 2.55.4（2026-12-04）— 修正：acceptance-gate 多票 complete 命令（如 `complete 子 ; complete 父 --force`）皆放行時，任一張的 `--force` 旁路清單併入輸出（行首標票號），不再被首張結果遮蔽；有擋取擋的行為不變。測試：新增 `tests/test_acceptance_gate_hook_multi_ticket_force_bypass.py`（含單張父 --force 與無 --force 多票的正向對照）。
 
 **Version**: 2.55.3（2026-12-04）— 修正：`needs-context-listener-hook` 改依 argparse 語意解析 `append-log` 參數，補認 `--section=NeedsContext` 與 `--section` 旗標在 ticket ID 之前的寫法（原固定六 token 視窗漏認，PM 收不到通知）；既有寫法、其他 section、寫入失敗、佔位符 ID 判定不變。測試：`tests/test_needs_context_listener_hook.py` 新增 `TestSectionFlagForms`（含新寫法必須被認出的正向對照與既有寫法不變對照）。

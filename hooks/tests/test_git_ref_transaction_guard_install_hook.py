@@ -307,6 +307,52 @@ class TestShimPrevalidatedHit:
         assert f"{self.old} {self.new} {self.branch}" in lines
         assert f"{self.old} {self.new} refs/heads/other" in lines
 
+    def _run_shim(self, stdin_text):
+        """直接把 stdin 餵給已安裝的 shim（不依賴本機 git 版本送幾行）。"""
+        shim = self.repo / ".git" / "hooks" / "reference-transaction"
+        env = dict(self.env, GUARD_PREVALIDATED=f"{self.new}:{self.old}:{self.branch}")
+        return subprocess.run([str(shim), "prepared"], cwd=str(self.repo), capture_output=True,
+                              text=True, env=env, input=stdin_text)
+
+    def test_branch_plus_head_two_lines_hit(self, shim_repo):
+        """git 2.39 形態：分支行 + HEAD 行，快速路徑命中，uv 不被呼叫。"""
+        stdin = (f"{self.old} {self.new} {self.branch}\n"
+                 f"{self.old} {self.new} HEAD\n")
+        assert self._run_shim(stdin).returncode == 0
+        assert not self._called()
+
+    def test_head_line_first_also_hit(self, shim_repo):
+        stdin = (f"{self.old} {self.new} HEAD\n"
+                 f"{self.old} {self.new} {self.branch}\n")
+        assert self._run_shim(stdin).returncode == 0
+        assert not self._called()
+
+    def test_single_line_still_hit(self, shim_repo):
+        assert self._run_shim(f"{self.old} {self.new} {self.branch}\n").returncode == 0
+        assert not self._called()
+
+    def test_extra_non_head_ref_not_hit(self, shim_repo):
+        """E2 對照：額外 ref 非 HEAD 時不命中，uv 被呼叫並阻擋（87 -> 1）。"""
+        stdin = (f"{self.old} {self.new} {self.branch}\n"
+                 f"{self.old} {self.new} HEAD\n"
+                 f"{self.old} {self.new} refs/heads/other\n")
+        assert self._run_shim(stdin).returncode == 1
+        assert self._called()
+
+    def test_head_line_with_different_values_not_hit(self, shim_repo):
+        stdin = (f"{self.old} {self.new} {self.branch}\n"
+                 f"{self.new} {self.old} HEAD\n")
+        assert self._run_shim(stdin).returncode == 1
+        assert self._called()
+
+    def test_head_only_not_hit(self, shim_repo):
+        assert self._run_shim(f"{self.old} {self.new} HEAD\n").returncode == 1
+        assert self._called()
+
+    def test_trailing_blank_line_not_hit(self, shim_repo):
+        assert self._run_shim(f"{self.old} {self.new} {self.branch}\n\n").returncode == 1
+        assert self._called()
+
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
