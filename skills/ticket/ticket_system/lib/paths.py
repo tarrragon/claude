@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from .constants import WORK_LOGS_DIR, TICKETS_DIR
+from .constants import WORK_LOGS_DIR, TICKETS_DIR, BACKLOG_VERSION
 from .ui_constants import VERSION_PREFIX, VERSION_PREFIX_LENGTH
 
 # git rev-parse 執行超時時限（秒）
@@ -250,6 +250,10 @@ def get_tickets_dir_under_root(root: Path, version: str) -> Path:
         >>> tickets_dir.name
         'tickets'
     """
+    # backlog 不是 SemVer：目錄為 work-logs/backlog/tickets，不加 v 前綴、無階層
+    if version == BACKLOG_VERSION:
+        return root / WORK_LOGS_DIR / BACKLOG_VERSION / TICKETS_DIR
+
     # 標準化版本號（去掉 v 前綴再加回）
     bare_version = version.lstrip("v").lstrip(VERSION_PREFIX)
     versioned = f"{VERSION_PREFIX}{bare_version}"
@@ -276,6 +280,20 @@ def get_tickets_dir_under_root(root: Path, version: str) -> Path:
     # 最終 safety net：版本字串無法解析 major.minor 時使用 flat 結構
     flat = root / WORK_LOGS_DIR / versioned / TICKETS_DIR
     return flat
+
+
+def iter_ticket_dirs(root: Path) -> "list[Path]":
+    """列出 root 下全部票目錄（flat、三層階層、backlog），路徑排序；work-logs 不存在回空清單。
+
+    只回傳實際存在的 tickets 目錄。供需要「掃全部票」的呼叫端使用，取代各自拼
+    `v*/tickets`、`v*/v*/v*/tickets` 的 glob（那些 glob 看不到 backlog）。
+    """
+    work_logs = root / WORK_LOGS_DIR
+    if not work_logs.is_dir():
+        return []
+    dirs = set(work_logs.glob(f"v*/{TICKETS_DIR}")) | set(work_logs.glob(f"v*/v*/v*/{TICKETS_DIR}"))
+    dirs.add(work_logs / BACKLOG_VERSION / TICKETS_DIR)
+    return sorted(d for d in dirs if d.is_dir())
 
 
 def get_tickets_dir(version: str) -> Path:
@@ -523,8 +541,44 @@ def get_ticket_path(version: str, ticket_id: str) -> Path:
     if yaml_path.exists():
         return yaml_path
 
+    # 直接路徑落空：票可能已搬出出生版本目錄，改走全域索引
+    indexed = _find_ticket_path_in_global_index(ticket_id)
+    if indexed is not None and _frontmatter_version_matches(indexed, version):
+        return indexed
+
     # 預設返回 .md 路徑
     return md_path
+
+
+def _frontmatter_version_matches(ticket_path: Path, version: str) -> bool:
+    """索引命中的票，其 frontmatter version 須與呼叫者明示的 version 相符。
+
+    frontmatter 無 version 欄位或讀取失敗時視為相符（無從比對，不否決索引結果）。
+    """
+    try:
+        text = ticket_path.read_text(encoding="utf-8")
+    except OSError:
+        return True
+    if not text.startswith("---"):
+        return True
+    front = text.split("---", 2)[1] if text.count("---") >= 2 else ""
+    for line in front.splitlines():
+        if line.startswith("version:"):
+            found = line.split(":", 1)[1].strip().strip("'\"")
+            return found.lstrip("v") == version.lstrip("v")
+    return True
+
+
+def _find_ticket_path_in_global_index(ticket_id: str) -> Optional[Path]:
+    """經 001.1.1 全域索引找票檔；hook_ticket 不可用時回傳 None。"""
+    from .claude_lib_loader import load_claude_lib
+
+    hook_ticket = load_claude_lib("hook_ticket")
+    if hook_ticket is None:
+        return None
+    return hook_ticket.find_ticket_file(
+        ticket_id, project_root=get_ticket_state_root()
+    )
 
 
 if __name__ == "__main__":

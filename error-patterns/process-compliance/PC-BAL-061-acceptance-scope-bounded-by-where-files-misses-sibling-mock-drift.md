@@ -21,6 +21,7 @@ severity: high
 - 合併後 main 上另一個測試檔（未列入 where.files，但以 fake 函式 mock 同一個被呼叫端）以 `TypeError: unexpected keyword argument` 整檔紅燈。
 - 紅燈由下一張票的執行者在跑全套件時首次發現，而非由引入者或 PM 驗收發現。
 - 案例：cwd 錨定票為 `commit_files_isolated` 呼叫新增 `cwd` 關鍵字引數，驗收跑 `test_git_ops.py` 與 `test_complete_auto_commit.py` 共 28 通過；`tests/test_complete_auto_stage.py` 的 `fake_commit_files_isolated(paths, message)` 未同步，8 個測試失敗進入 main。
+- 案例（lambda 替身少一參數）：hook 內的 `_has_main_repo_uncommitted_tracked_changes` 新增第三個參數，另一個套件的 subshell 解析測試以兩參數的 lambda 替身該函式，檔名與 hook 名皆不含函式名；以 hook 名取集合時該檔不在內，合併閘門才因 lambda 收到多餘引數而轉紅。以舊函式名 grep 即可取到該檔。
 
 ## 根因
 
@@ -71,6 +72,8 @@ severity: high
 **做法**：替換或移除函式時，除了用 hook 檔名取集合，還要用舊函式名取集合，例如 `grep -rn 'setattr(.*"<舊函式名>"' .claude/hooks/tests .claude/skills/*/tests`，再逐筆對照被測 hook 是否已改用新函式。hook 仍 import 舊名、但部分呼叫點已改用新函式時，測試要兩個名稱都 patch。
 
 **實例（2026-11，日誌路徑遷移波）**：同一批遷移中有兩次合併閘門紅燈屬於上述「patch 打不到新呼叫點」的情形。第一次是 post-test hook 的日誌目錄改由 `get_hook_log_dir` 解析，第二次是 ticket lifecycle 的日誌根改由 `_hook_logs_root` 解析。兩者的既有測試都只替身舊的路徑綁定，hook 因此把日誌寫到真實位置，測試卻在 fixture 目錄讀取，斷言讀到空內容。兩次的代理人都只跑了自己改過的檔案所對應的測試，沒有用舊綁定名或新函式名 grep 測試目錄。
+
+**實例（2026-12，patch 舊名）**：worktree skill 的孤兒分支稽核改呼叫 `get_uncommitted_files_strict`，不再呼叫原本的未提交檔案函式。該 skill 的稽核測試仍以 `patch` 字串指向舊函式名，檔名不含被改的模組名；以模組名取集合時漏掉這個檔，patch 目標已不是稽核實際呼叫的函式，合併閘門跑全套件才轉紅。以舊函式名 grep `patch(` 與 `setattr(` 的字串引數可取到。
 
 ## 變體：路徑來源改由新函式解析，測試的隔離手段對新來源不起作用
 

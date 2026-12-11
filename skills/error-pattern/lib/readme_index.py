@@ -102,6 +102,9 @@ from allocator import _CATEGORY_DIRS, PATTERN_ID_RE  # noqa: E402  複用 SSOT
 
 PLACEHOLDER = "—"
 
+# 索引表所在檔（自 README.md 分出，merge=union 只掛此檔，見 error-patterns/.gitattributes）
+INDEX_FILENAME = "INDEX.md"
+
 # 風險等級值正規化：frontmatter 與內文皆可能混用中英文、P1 等寫法。
 _SEVERITY_MAP = {
     "高": "高",
@@ -315,7 +318,7 @@ def find_incomplete_new_rows(claude_dir):
     """
     claude_dir = Path(claude_dir)
     error_patterns_dir = claude_dir / "error-patterns"
-    readme_path = error_patterns_dir / "README.md"
+    readme_path = error_patterns_dir / INDEX_FILENAME
     original = readme_path.read_text(encoding="utf-8") if readme_path.exists() else ""
     existing_plain_ids, existing_composite_keys = _existing_row_keys(original)
 
@@ -610,7 +613,7 @@ def sync(claude_dir, refresh=False):
     """
     claude_dir = Path(claude_dir)
     error_patterns_dir = claude_dir / "error-patterns"
-    readme_path = error_patterns_dir / "README.md"
+    readme_path = error_patterns_dir / INDEX_FILENAME
     original = readme_path.read_text(encoding="utf-8")
 
     category_rows = scan_category_rows(error_patterns_dir)
@@ -620,8 +623,8 @@ def sync(claude_dir, refresh=False):
         difflib.unified_diff(
             original.splitlines(keepends=True),
             updated.splitlines(keepends=True),
-            fromfile="README.md (現況)",
-            tofile="README.md (生成)",
+            fromfile=f"{INDEX_FILENAME} (現況)",
+            tofile=f"{INDEX_FILENAME} (生成)",
         )
     )
     return original, updated, diff
@@ -694,7 +697,7 @@ def sync_and_write(claude_dir, *, refresh=False, _pre_write_delay=None):
         if _pre_write_delay:
             time.sleep(_pre_write_delay)
         if diff:
-            readme_path = claude_dir / "error-patterns" / "README.md"
+            readme_path = claude_dir / "error-patterns" / INDEX_FILENAME
             readme_path.write_text(updated, encoding="utf-8")
     return original, updated, diff
 
@@ -712,7 +715,7 @@ def main(argv=None):
     write_group.add_argument(
         "--dry-run", action="store_true", help="只印 diff，不寫檔（預設行為）"
     )
-    write_group.add_argument("--write", action="store_true", help="寫入 README.md")
+    write_group.add_argument("--write", action="store_true", help=f"寫入 {INDEX_FILENAME}")
     sync_cmd.add_argument(
         "--claude-dir", default=".claude", help="claude 目錄路徑（預設 .claude）"
     )
@@ -747,10 +750,10 @@ def main(argv=None):
         # 讀-算-寫收進同一臨界區，避免併發 --write 遺失索引列。
         _original, updated, diff = sync_and_write(args.claude_dir, refresh=args.refresh)
         if not diff:
-            print("README.md 已與現況一致，無需更新。")
+            print(f"{INDEX_FILENAME} 已與現況一致，無需更新。")
             return 0
         print(diff)
-        readme_path = Path(args.claude_dir) / "error-patterns" / "README.md"
+        readme_path = Path(args.claude_dir) / "error-patterns" / INDEX_FILENAME
         print(f"已寫入 {readme_path}")
         return 0
 
@@ -760,7 +763,7 @@ def main(argv=None):
         sys.stderr.write(format_incomplete_warning(incomplete) + "\n")
     _original, _updated, diff = sync(args.claude_dir, args.refresh)
     if not diff:
-        print("README.md 已與現況一致，無需更新。")
+        print(f"{INDEX_FILENAME} 已與現況一致，無需更新。")
         return 0
     print(diff)
     print("\n[dry-run] 未寫入檔案，加 --write 執行實際寫入。")

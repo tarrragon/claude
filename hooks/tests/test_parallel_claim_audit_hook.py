@@ -308,3 +308,25 @@ def test_repeat_claim_masked_does_not_write_audit(monkeypatch, project_tree):
     )
     assert code == 0
     assert _read_audit(root) == []
+
+
+# ---------------------------------------------------------------------------
+# stdout 後備判定不受 [提醒] 行路徑字樣影響（3.9.0-W1-358）
+# ---------------------------------------------------------------------------
+
+_REMINDER = (
+    "[提醒] where.files 含自我修改類路徑"
+    "（.claude/hooks/error-pattern-flat-gate-hook.py）：此票可能被 auto mode 擋下"
+)
+
+
+def test_fallback_reminder_line_with_error_path_is_success():
+    """提醒行含 error 字樣、其餘無失敗訊號 -> 成功。"""
+    result = {"stdout": _REMINDER + "\nclaimed", "stderr": ""}
+    assert _hook.is_claim_successful(result) is True
+
+
+def test_fallback_real_failure_with_reminder_line_still_fails():
+    """E2 正向對照：提醒行存在，但另有真正失敗行 -> 仍判失敗。"""
+    result = {"stdout": _REMINDER + "\nError: ticket not found", "stderr": ""}
+    assert _hook.is_claim_successful(result) is False

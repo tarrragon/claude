@@ -711,26 +711,17 @@ TECH_DEBT_UNFILED_MESSAGE = (
 )
 
 
-PHASE4_SECTION_HEADING = re.compile(r"^#{1,6}\s.*(?:自檢結果|Phase\s*4)")
-ANY_HEADING = re.compile(r"^#{1,6}\s")
-PHASE4_CONCLUSION_LINE = re.compile(r"Phase\s*4\s*評估\s*[:：]|重構需要\s*[=＝:：]")
+PHASE4_CONCLUSION_LINE = re.compile(
+    r"^\s*(?:[-*+]\s+)?(?:\*\*)?\s*(?:Phase\s*4\s*評估\s*[:：]|重構需要\s*[=＝:：]|技術債務\s*[=＝:：])"
+)
 
 
 def compute_phase4_conclusion_lines(lines: List[str]) -> set:
-    """Phase 4 結論範圍：自檢結果／Phase 4 標題的章節內，或形如結論的行（Phase 4 評估：／重構需要=）。
+    """Phase 4 結論範圍：只認結論行形態（行首為 Phase 4 評估：／重構需要=／技術債務=，可帶清單符號）。
 
-    引述、日誌引文、討論段落不屬結論，不在此範圍。
+    章節內的證據行、引述、日誌引文、討論段落不屬結論，不在此範圍。
     """
-    scope: set = set()
-    in_section = False
-    for idx, raw in enumerate(lines, start=1):
-        if ANY_HEADING.match(raw):
-            in_section = bool(PHASE4_SECTION_HEADING.match(raw))
-        elif raw.strip() == "---":
-            in_section = False
-        if in_section or PHASE4_CONCLUSION_LINE.search(raw):
-            scope.add(idx)
-    return scope
+    return {idx for idx, raw in enumerate(lines, start=1) if PHASE4_CONCLUSION_LINE.match(raw)}
 
 
 def find_untracked_tech_debt(lines: List[str]) -> List[Hit]:

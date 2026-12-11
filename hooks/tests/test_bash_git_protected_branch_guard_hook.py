@@ -1345,3 +1345,30 @@ class TestMainCheckoutHeadChange:
         """E1：同一命令，cwd 在主 checkout deny、在 linked worktree allow"""
         assert self._run(monkeypatch, capsys, "git switch -c e1", repos["main"])[0] == "deny"
         assert self._run(monkeypatch, capsys, "git switch -c e1", repos["wt"])[0] == "allow"
+
+    @pytest.fixture
+    def old_git(self, monkeypatch):
+        """模擬 git 2.30：--path-format=absolute 不報錯，把選項原樣印成第一行（rc=0）"""
+        real = hook_module.run_git_command
+
+        def fake(args, cwd=None, timeout=10):
+            ok, out = real([a for a in args if not a.startswith("--path-format")], cwd=cwd, timeout=timeout)
+            if ok and any(a.startswith("--path-format") for a in args):
+                out = "--path-format=absolute\n" + out
+            return ok, out
+
+        monkeypatch.setattr(hook_module, "run_git_command", fake)
+
+    def test_old_git_main_checkout_head_change_still_denied(self, repos, old_git, monkeypatch, capsys):
+        """E2 正向對照：舊版 git 行為下，主 checkout 改 HEAD 仍 deny；linked worktree 仍 allow"""
+        for command in ("git checkout -b feat/new", "git switch --detach", "git checkout feat/x"):
+            assert self._run(monkeypatch, capsys, command, repos["main"])[0] == "deny", command
+        assert self._run(monkeypatch, capsys, "git switch -c e2", repos["wt"])[0] == "allow"
+
+    def test_git_dirs_resolves_relative_output(self, repos):
+        """相對輸出（主 checkout 頂層回 .git）以目錄為基準 resolve，且不傳 --path-format"""
+        main = repos["main"]
+        git_dir, common = hook_module._git_dirs(str(main))
+        assert git_dir == common == str((main / ".git").resolve())
+        wt_dir, wt_common = hook_module._git_dirs(str(repos["wt"]))
+        assert wt_dir != wt_common and wt_common == common

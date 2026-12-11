@@ -35,6 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from lib import setup_hook_logging, run_hook_safely, read_json_from_stdin, emit_model_reminder
+from lib.ticket_id_pattern import FILENAME_PREFIX_RE
 
 
 def is_worklog_root_markdown(file_path: str) -> bool:
@@ -106,7 +107,7 @@ def format_warning_message(file_path: str) -> str:
     if re.match(r"v\d+\.\d+\.\d+-.+\.md", filename):
         suggestion = "應放在 docs/work-logs/v{version}/ 目錄下"
     # Ticket 檔案（如 <版本>-W<波次>-<序號>.md）
-    elif re.match(r"\d+\.\d+\.\d+-W\d+-.+\.md", filename):
+    elif FILENAME_PREFIX_RE.match(filename):
         suggestion = "應放在 docs/work-logs/v{version}/tickets/ 目錄下"
     else:
         suggestion = "應放在 docs/work-logs/v{version}/ 或 docs/work-logs/v{version}/tickets/ 目錄下"

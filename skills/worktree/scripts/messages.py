@@ -25,6 +25,13 @@ class MergeMessages:
     WORKING_TREE_STATUS_UNAVAILABLE = "[阻擋] 無法確認 working tree 是否乾淨：{reason}\n排除原因後再執行 merge。"
 
     # ===== 警告/提示訊息（不阻擋，exit 0）=====
+    WHERE_FILES_MISSING_LIST = "[提示] 分支改動了不在 Ticket {ticket_id} where.files 內的檔案：\n{files}"
+    WHERE_FILES_READONLY_MODIFIED = "[提示] 宣告為唯讀（::read）但分支有修改：\n{files}"
+    WHERE_FILES_SET_WHERE = (
+        "驗收第 2 項「有沒有動到範圍外的檔案」以 where.files 為準，補登命令（--files 覆寫整個清單）：\n"
+        "  ticket track set-where {ticket_id} --files {args}"
+    )
+
     TICKET_STATUS_UNAVAILABLE = (
         "[阻擋] 無法讀取 Ticket {ticket_id} 的狀態：{reason}\n"
         "合併前須確認票已 completed。若要在票完成前合併，改用 --pre-acceptance <理由>。"
@@ -64,9 +71,17 @@ class MergeMessages:
     CAS_RETRY_LIMIT = "CAS 重試超過上限 {limit} 次，已中止，未寫入任何 ref；最後一次失敗原因：{error}"
     SKIP_GATE_NEEDS_REASON = "[錯誤] --skip-gate 必須附理由"
     CAS_SYNC_FAILED = "(同步共用 index 失敗：{error})"
-    CAS_RESULT = "合併提交：{commit}（嘗試 {attempts} 次）\n同步共用 index/工作區：{synced} 檔；三平面核對不一致：{bad} 檔"
+    CAS_SYNC_FAILED_GUIDE = (
+        "[merge-cas] [警告] 共用 index 同步重試後仍失敗，下列檔案的 index 與工作區停在合併前版本，"
+        "status 會呈現為 staged 反向變更：此狀態下勿裸 commit，否則會把本次合併回退。"
+        "處置：先 git diff --cached --name-only 確認受影響檔，確認 .git/index.lock 已不存在且無 git 行程後，"
+        "對這些檔執行 git restore --staged --worktree --source=HEAD -- <檔案> 回到 HEAD。"
+        "最後一次失敗原因：{error}"
+    )
+    CAS_RESULT ="合併提交：{commit}（嘗試 {attempts} 次）\n同步共用 index/工作區：{synced} 檔；三平面核對不一致：{bad} 檔"
     CAS_SKIPPED_FILE = "  [未同步，index 或工作區已被改動] {path}"
     CAS_PLANE_MISMATCH = "  [三平面不一致] {path}"
+    CAS_PLANE_TRANSIENT = "  [他線暫態，不計入上列不一致；判讀見 multi-session-orchestration shared-resources §1] {path}"
 
 
 class CreateMessages:

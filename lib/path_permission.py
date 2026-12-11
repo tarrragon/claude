@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import List, Tuple
 
 from lib.checkout_identity import strip_root_prefix
+from lib.git_utils import find_target_repo
 from lib.hook_messages import GateMessages
 
 
@@ -171,6 +172,53 @@ def is_blocked_path(file_path: str, logger) -> bool:
 
 
 # ============================================================================
+# 主 checkout 保護：lib / hooks 的 .py
+# ============================================================================
+
+# lib 被所有 hook 匯入，主 checkout 上的半成品修改會即時使並行 session 的 hook
+# import 失敗。本模式只描述「路徑形狀」；是否位於主 checkout 由呼叫端依目標檔
+# 所屬 checkout 判定（worktree 內同路徑放行）。
+CORE_PY_PATTERN = r"^\.claude/(lib|hooks)/.*\.py$"
+
+CORE_PY_MAIN_CHECKOUT_DENY_MESSAGE = """主 checkout 禁止直接編輯 .claude/lib 與 .claude/hooks 的 .py 檔
+
+檔案：{file_path}
+
+原因：lib 被所有 hook 匯入，主 checkout 上的半成品修改會讓並行 session 的 hook
+import 失敗。非票面修改須在 linked worktree 內做。
+
+處理方式：
+- PM：/worktree create <ticket-id>，在新 worktree 內編輯同一相對路徑
+- 代理人：停手，於 ticket NeedsContext 記錄後交還 PM 以 isolation:worktree 重派
+- 用戶確需在主 checkout 直接修改：以 ! 前綴自行執行命令（不經過本 hook）
+
+放行範圍不變：.claude/rules、.claude/skills 等其他路徑，以及 hooks/ 下非 .py 檔。
+規範見 .claude/skills/multi-session-orchestration/references/shared-resources.md。"""
+
+
+OUTSIDE_ANY_REPO_HINT = """
+
+此路徑不屬任何 git repo（例如個人設定檔），建票或 worktree 皆不適用。
+用戶確需修改：以 ! 前綴自行執行命令（不經過本 hook）。"""
+
+
+def _default_deny_reason(file_path: str) -> str:
+    """預設拒絕訊息；絕對路徑且不屬任何 git repo 時附 ! 前綴指引。"""
+    reason = GateMessages.EDIT_BLOCKED_DEFAULT_DENY
+    if os.path.isabs(file_path) and find_target_repo(file_path) is None:
+        reason += OUTSIDE_ANY_REPO_HINT
+    return reason
+
+
+def is_core_py_path(file_path: str, root: "str | None" = None) -> bool:
+    """路徑（收斂 .. 與根前綴後）是否為 .claude/lib 或 .claude/hooks 下的 .py。"""
+    normalized = normalize_path(file_path, root)
+    if escapes_root(normalized):
+        return False
+    return re.match(CORE_PY_PATTERN, normalized) is not None
+
+
+# ============================================================================
 # 權限判斷
 # ============================================================================
 
@@ -194,7 +242,7 @@ def check_file_permission(file_path: str, logger, root: "str | None" = None) -> 
     # 收斂後跳出專案根（.. 穿越）一律拒絕，不進入白名單比對
     if escapes_root(normalized_path):
         logger.warning(f"拒絕編輯跳出專案根的路徑: {normalized_path}")
-        return False, GateMessages.EDIT_BLOCKED_DEFAULT_DENY
+        return False, _default_deny_reason(file_path)
 
     # 先檢查允許清單（白名單優先，避免需要 EXCEPTION 層覆蓋 BLOCKED）
     if is_allowed_path(normalized_path, logger):
@@ -216,6 +264,6 @@ def check_file_permission(file_path: str, logger, root: "str | None" = None) -> 
         return False, reason
 
     # 預設拒絕
-    reason = GateMessages.EDIT_BLOCKED_DEFAULT_DENY
+    reason = _default_deny_reason(file_path)
     logger.warning(f"拒絕編輯非白名單路徑（預設拒絕）: {normalized_path}")
     return False, reason

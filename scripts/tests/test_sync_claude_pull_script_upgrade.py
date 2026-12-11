@@ -78,10 +78,16 @@ def _make_project(
         _SCRIPTS_DIR.parent / "lib", claude / "lib",
         ignore=shutil.ignore_patterns("__pycache__"),
     )
-    old_text = _SCRIPT.read_text(encoding="utf-8").replace(
-        'REPO_URL = "https://github.com/tarrragon/claude.git"',
-        f'REPO_URL = "{upstream}"', 1,
+    # REPO_URL 隨 clone_repo 搬進 lib/sync_pull_merge.py，改寫 lib 副本而非腳本
+    merge_lib = claude / "lib" / "sync_pull_merge.py"
+    merge_lib.write_text(
+        merge_lib.read_text(encoding="utf-8").replace(
+            'REPO_URL = "https://github.com/tarrragon/claude.git"',
+            f'REPO_URL = "{upstream}"', 1,
+        ),
+        encoding="utf-8",
     )
+    old_text = _SCRIPT.read_text(encoding="utf-8")
     local = claude / REL
     local.write_text(old_text, encoding="utf-8")
     _git(["init"], root)

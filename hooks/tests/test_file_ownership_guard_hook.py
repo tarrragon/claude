@@ -271,6 +271,15 @@ class TestExtractTicketId:
         assert extract_ticket_id(None) is None
         assert extract_ticket_id({}) is None
 
+    def test_readonly_header_reads_second_line_ticket(self):
+        """464.2 正向對照：首行 Dispatch-Mode 宣告時改讀第二行"""
+        data = {"tool_input": {"prompt": "Dispatch-Mode: readonly\nTicket: 0.1.2-W2-003\n審查"}}
+        assert extract_ticket_id(data) == "0.1.2-W2-003"
+
+    def test_normal_first_line_unchanged_with_mode_on_second_line(self):
+        data = {"tool_input": {"prompt": "Ticket: 0.1.2-W2-003\nDispatch-Mode: readonly"}}
+        assert extract_ticket_id(data) == "0.1.2-W2-003"
+
 
 # ============================================================================
 # 測試：觸發條件
@@ -617,6 +626,98 @@ where:
             captured = capsys.readouterr()
             output = json.loads(captured.out)
             assert output == DEFAULT_OUTPUT
+
+
+# ============================================================================
+# 測試：降噪判準（3.9.0-W1-097）與 status 前置篩選
+# ============================================================================
+
+class TestNoiseReduction:
+    """讀寫意圖、目錄層降級、聚合檔降級（判準表逐列對照）"""
+
+    def _run(self, root, make_ticket_file, logger, target_files, other_files,
+             other_status="in_progress"):
+        make_ticket_file(root, "0.1.2-W2-001", where_files=target_files)
+        make_ticket_file(root, "0.1.2-W2-002", where_files=other_files, status=other_status)
+        return find_file_ownership_conflicts("0.1.2-W2-001", root, logger)
+
+    def test_both_write_same_file_full_warning(self, temp_project_root, make_ticket_file, mock_logger):
+        """正向對照：同檔雙寫仍是完整檔案層衝突"""
+        result = self._run(temp_project_root, make_ticket_file, mock_logger,
+                           ["lib/create.py"], ["lib/create.py"])
+        assert len(result) == 1
+        assert result[0].overlap_level == "file"
+        assert "衝突分析" in format_conflict_warning("0.1.2-W2-001", result)
+
+    def test_write_vs_read_same_file_full_warning(self, temp_project_root, make_ticket_file, mock_logger):
+        """正向對照：一寫一讀照舊完整警告"""
+        result = self._run(temp_project_root, make_ticket_file, mock_logger,
+                           ["lib/create.py"], ["lib/create.py::read"])
+        assert [c.overlap_level for c in result] == ["file"]
+
+    def test_both_read_same_file_silent(self, temp_project_root, make_ticket_file, mock_logger):
+        result = self._run(temp_project_root, make_ticket_file, mock_logger,
+                           ["lib/create.py::read"], ["lib/create.py::read"])
+        assert result == []
+
+    def test_directory_vs_file_degrades_to_dir_level(self, temp_project_root, make_ticket_file, mock_logger):
+        result = self._run(temp_project_root, make_ticket_file, mock_logger,
+                           ["docs/errors/"], ["docs/errors/a.md"])
+        assert [c.overlap_level for c in result] == ["dir"]
+        msg = format_conflict_warning("0.1.2-W2-001", result)
+        assert "衝突分析" not in msg
+        assert "目錄層重疊" in msg and "0.1.2-W2-002" in msg and "docs/errors" in msg
+
+    def test_directory_vs_file_both_read_silent(self, temp_project_root, make_ticket_file, mock_logger):
+        result = self._run(temp_project_root, make_ticket_file, mock_logger,
+                           ["docs/errors/::read"], ["docs/errors/a.md::read"])
+        assert result == []
+
+    def test_aggregate_file_degrades(self, temp_project_root, make_ticket_file, mock_logger):
+        result = self._run(temp_project_root, make_ticket_file, mock_logger,
+                           [".claude/settings.json"], [".claude/settings.json"])
+        assert [c.overlap_level for c in result] == ["dir"]
+
+    def test_file_and_dir_overlap_same_ticket_adds_line_to_full_warning(
+            self, temp_project_root, make_ticket_file, mock_logger):
+        result = self._run(temp_project_root, make_ticket_file, mock_logger,
+                           ["lib/create.py", "docs/errors/"],
+                           ["lib/create.py", "docs/errors/a.md"])
+        msg = format_conflict_warning("0.1.2-W2-001", result)
+        assert "衝突分析（1 個衝突）" in msg
+        assert msg.rstrip().splitlines()[-1].startswith("目錄層重疊")
+
+
+class TestStatusPrefilter:
+    """status 前置篩選：非 in_progress 票不進完整解析"""
+
+    def test_completed_ticket_skips_full_parse(self, temp_project_root, make_ticket_file, mock_logger):
+        make_ticket_file(temp_project_root, "0.1.2-W2-001", where_files=["lib/a.py"])
+        make_ticket_file(temp_project_root, "0.1.2-W2-002", where_files=["lib/a.py"], status="completed")
+        calls = []
+        real = file_ownership_guard_hook.parse_ticket_frontmatter
+
+        def spy(path, logger=None):
+            calls.append(Path(path).name)
+            return real(path, logger)
+
+        with patch.object(file_ownership_guard_hook, "parse_ticket_frontmatter", spy):
+            result = get_active_tickets("0.1.2-W2-001", temp_project_root, mock_logger)
+        assert result == []
+        assert calls == []
+
+    def test_in_progress_ticket_still_parsed(self, temp_project_root, make_ticket_file, mock_logger):
+        make_ticket_file(temp_project_root, "0.1.2-W2-001", where_files=["lib/a.py"])
+        make_ticket_file(temp_project_root, "0.1.2-W2-002", where_files=["lib/a.py"])
+        result = get_active_tickets("0.1.2-W2-001", temp_project_root, mock_logger)
+        assert [t.ticket_id for t in result] == ["0.1.2-W2-002"]
+
+    def test_unpeekable_status_falls_back_to_full_parse(self, temp_project_root, mock_logger):
+        tdir = temp_project_root / "docs" / "work-logs" / "v0.1.2" / "tickets"
+        (tdir / "0.1.2-W2-002.md").write_text(
+            "---\nstatus: [in_progress]\nwhere:\n  files: [\"lib/a.py\"]\n---\n")
+        peek = file_ownership_guard_hook._peek_status(tdir / "0.1.2-W2-002.md", mock_logger)
+        assert peek is None
 
 
 if __name__ == "__main__":

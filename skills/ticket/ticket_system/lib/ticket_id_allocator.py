@@ -15,9 +15,11 @@ import argparse
 from typing import Optional
 
 from ticket_system.lib.constants import (
+    BACKLOG_VERSION,
     MAX_CHILDREN_WARNING_THRESHOLD,
     MAX_TICKET_DEPTH,
 )
+from ticket_system.lib.version import resolve_version
 from ticket_system.lib.depth import compute_depth
 from ticket_system.lib.messages import (
     ErrorEnvelope,
@@ -30,12 +32,24 @@ from ticket_system.lib.ticket_builder import (
     format_ticket_id,
     get_next_child_seq,
     get_next_seq,
+    ticket_id_in_use,
 )
 from ticket_system.lib.ticket_loader import get_ticket_path
 from ticket_system.lib.ticket_validator import (
     extract_wave_from_ticket_id,
     validate_ticket_id,
 )
+
+
+def resolve_id_prefix_version(version: str) -> Optional[str]:
+    """根票票號前綴使用的版本。
+
+    一般版本即自身；backlog 不是 SemVer，票號前綴取目前 active 版本（無 active 版本回 None）。
+    frontmatter version 與檔案目錄仍由呼叫端以 backlog 處理。
+    """
+    if version != BACKLOG_VERSION:
+        return version
+    return resolve_version(None)
 
 
 def resolve_ticket_id_and_wave(args: argparse.Namespace, version: str) -> Optional[tuple]:
@@ -98,6 +112,17 @@ def resolve_ticket_id_and_wave(args: argparse.Namespace, version: str) -> Option
             )))
             return None
 
+        id_version = resolve_id_prefix_version(version)
+        if not id_version:
+            print(format_error(ErrorEnvelope(
+                component="create",
+                action="resolve_ticket_id",
+                errno="VERSION_NOT_DETECTED",
+                hint="--version backlog 的票號前綴取目前 active 版本，但找不到 active 版本；"
+                     "請先在 docs/todolist.yaml 將一個版本標為 status: active",
+            )))
+            return None
+
         if args.seq is None:
             # auto-seq 模式：get_next_seq 回傳值已內部保證可用（內聚
             # collision guard 至 get_next_seq 降級分支），caller 不再兜底。
@@ -105,13 +130,17 @@ def resolve_ticket_id_and_wave(args: argparse.Namespace, version: str) -> Option
             # get_next_seq 內的 resolve_available_seq 推進至本地檔案系統可用
             # 序號——僅保證本地 FS 可用，main-only 票不在保證範圍（措辭
             # 對齊；PC-152 collision 家族；消除 caller while-loop 特例外洩）。
-            seq = get_next_seq(version, wave)
-            ticket_id = format_ticket_id(version, wave, seq)
+            # backlog 票以 active 版本為前綴取號：全域前綴掃描涵蓋 backlog 目錄，不會與
+            # 同前綴的一般版本票重號。
+            seq = get_next_seq(id_version, wave)
+            ticket_id = format_ticket_id(id_version, wave, seq)
         else:
             # 顯式 --seq 模式：尊重用戶意圖，撞號報錯退出（不覆寫、不自動跳號）。
             seq = args.seq
-            ticket_id = format_ticket_id(version, wave, seq)
-            if get_ticket_path(version, ticket_id).exists():
+            ticket_id = format_ticket_id(id_version, wave, seq)
+            if get_ticket_path(version, ticket_id).exists() or (
+                version == BACKLOG_VERSION and ticket_id_in_use(ticket_id)
+            ):
                 print(format_error(ErrorEnvelope(
                     component="create",
                     action="resolve_ticket_id",

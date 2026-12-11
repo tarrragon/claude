@@ -63,3 +63,19 @@ def test_normalize_path_collapses_dotdot():
 
 def test_is_allowed_path_rejects_escape():
     assert pp.is_allowed_path("../README.md", _LOG) is False
+
+
+@pytest.mark.parametrize("path,expected", [
+    (".claude/lib/a.py", True),
+    (".claude/hooks/a.py", True),
+    (".claude/hooks/tests/t.py", True),
+    (".claude/skills/../hooks/a.py", True),
+    (ROOT + "/.claude/lib/sub/a.py", True),
+    (".claude/hooks/a.md", False),
+    (".claude/skills/x/y.py", False),
+    (".claude/rules/a.md", False),
+    ("lib/a.py", False),
+    (".claude/hooks/../../etc/a.py", False),
+])
+def test_is_core_py_path(path, expected):
+    assert pp.is_core_py_path(path, ROOT) is expected

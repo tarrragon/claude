@@ -774,13 +774,17 @@ def _head_change_reason(subcmd: str, args: List[str], target_dir: str) -> Option
 
 def _git_dirs(directory: str) -> Optional[Tuple[str, str]]:
     """(git-dir, common-dir) 的絕對真實路徑；不在 git repo 內時回傳 None。"""
-    ok, out = run_git_command(
-        ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], cwd=directory
-    )
+    # 不使用 --path-format=absolute：該選項需 git 2.31，舊版不報錯而是把選項
+    # 原樣印成第一行（rc=0），整組輸出錯位一行。改接受 git 原生輸出，
+    # 相對路徑以 directory（git 的執行 cwd）為基準 resolve。
+    ok, out = run_git_command(["rev-parse", "--git-dir", "--git-common-dir"], cwd=directory)
     lines = out.strip().splitlines() if ok else []
-    if len(lines) < 2:
+    if len(lines) != 2:
         return None
-    return os.path.realpath(lines[0]), os.path.realpath(lines[1])
+    return (
+        os.path.realpath(os.path.join(directory, lines[0])),
+        os.path.realpath(os.path.join(directory, lines[1])),
+    )
 
 
 def _is_host_main_checkout(target_dir: str, host_root: str) -> bool:

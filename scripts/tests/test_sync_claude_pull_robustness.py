@@ -43,7 +43,7 @@ def test_load_preserve_list_valid_parses(tmp_path: Path) -> None:
 @pytest.fixture
 def no_pyyaml(monkeypatch: pytest.MonkeyPatch) -> None:
     """停用 yaml 模組，強制走備用解析器。"""
-    monkeypatch.setattr(sync_mod, "yaml", None)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_preserve"], "yaml", None)
 
 
 def test_fallback_empty_inline_list_is_empty_set(
@@ -69,7 +69,7 @@ def test_fallback_equivalent_spellings_match_pyyaml(
     (tmp_path / "sync-preserve.yaml").write_text(content, encoding="utf-8")
     real_yaml = sync_mod.yaml
     with_yaml = sync_mod.load_preserve_list(tmp_path) if real_yaml else expected
-    monkeypatch.setattr(sync_mod, "yaml", None)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_preserve"], "yaml", None)
     assert sync_mod.load_preserve_list(tmp_path) == with_yaml == expected
 
 
@@ -242,5 +242,5 @@ def test_load_preserve_list_fallback_strips_item_trailing_comment(
     expected = {"path/one", "a#b", "plain"}
     if sync_mod.yaml is not None:
         assert sync_mod.load_preserve_list(tmp_path) == expected
-    monkeypatch.setattr(sync_mod, "yaml", None)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_preserve"], "yaml", None)
     assert sync_mod.load_preserve_list(tmp_path) == expected

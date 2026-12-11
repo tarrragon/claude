@@ -11,8 +11,22 @@
 - 現行：有票號且不是收線寫法
 """
 
+import importlib.util
 import re
+from pathlib import Path
 from typing import Dict, List, Optional
+
+
+def _load_ticket_id_pattern():
+    """依檔案路徑載入 .claude/lib/ticket_id_pattern.py（SSOT，僅依賴 re；路徑載入避開同名 lib 套件碰撞）。"""
+    ssot_path = Path(__file__).resolve().parents[3] / "lib" / "ticket_id_pattern.py"
+    spec = importlib.util.spec_from_file_location("_ticket_id_pattern_ssot", ssot_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_TICKET_ID_SSOT = _load_ticket_id_pattern()
 
 SOLUTION_HEADING = "## Solution"
 
@@ -28,10 +42,10 @@ BARE_ENDED_WITH_NOTE = re.compile(r"^無（")
 
 QUEUE_SEPARATOR = re.compile(r"\s*(→|∥)\s*")
 STEP_SERIAL = re.compile(r"^(\d{3}(?:\.\d+)*)(.*)$")
-STEP_FULL_ID = re.compile(r"^(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)(.*)$")
-STEP_WAVE_ID = re.compile(r"^(W\d+-\d+(?:\.\d+)*)(.*)$")
-PREFIX_VERSION = re.compile(r"^(.+)-W\d+-$")
-COORDINATOR_ID = re.compile(r"^v?(\d+\.\d+\.\d+)-(W\d+)-\d+(?:\.\d+)*$")
+STEP_FULL_ID = re.compile("^" + _TICKET_ID_SSOT.SEARCH_WITH_SUFFIX_RE.pattern + "(.*)$")
+STEP_WAVE_ID = _TICKET_ID_SSOT.SHORT_ID_TAIL_CAPTURE_RE
+PREFIX_VERSION = _TICKET_ID_SSOT.PREFIX_WAVE_TAIL_RE
+COORDINATOR_ID = _TICKET_ID_SSOT.COORDINATOR_ID_ANCHORED_RE
 
 
 def ticket_prefix_of(coordinator_id: str) -> Optional[str]:

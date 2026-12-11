@@ -75,7 +75,7 @@ class TestMigrateVersionGuard:
         source_path = _write_ticket(tickets_dir, "0.18.0-W10-037")
 
         result = _migrate_single_ticket(
-            "0.18.0", "0.18.0-W10-037", "99.99.99-W1-001", dry_run=False
+            "0.18.0", "0.18.0-W10-037", "99.99.99", dry_run=False
         )
 
         assert result == 1
@@ -88,7 +88,7 @@ class TestMigrateVersionGuard:
         _write_ticket(tickets_dir, "0.18.0-W10-037")
 
         result = _migrate_single_ticket(
-            "0.18.0", "0.18.0-W10-037", "99.99.99-W1-001", dry_run=True
+            "0.18.0", "0.18.0-W10-037", "99.99.99", dry_run=True
         )
 
         assert result == 1
@@ -103,13 +103,13 @@ class TestMigrateVersionGuard:
         _write_ticket(tickets_dir, "0.18.0-W10-037")
 
         result = _migrate_single_ticket(
-            "0.18.0", "0.18.0-W10-037", "1.0.0-W1-001", dry_run=False
+            "0.18.0", "0.18.0-W10-037", "1.0.0", dry_run=False
         )
 
         assert result == 0
         target_path = (
             root / "docs" / "work-logs" / "v1" / "v1.0" / "v1.0.0" / "tickets"
-            / "1.0.0-W1-001.md"
+            / "0.18.0-W10-037.md"
         )
         assert target_path.exists()
 
@@ -123,7 +123,7 @@ class TestMigrateVersionGuard:
         _write_ticket(tickets_dir, "0.18.0-W10-037")
 
         result = _migrate_single_ticket(
-            "0.18.0", "0.18.0-W10-037", "1.0.0-W1-001", dry_run=True
+            "0.18.0", "0.18.0-W10-037", "1.0.0", dry_run=True
         )
 
         assert result == 0
@@ -134,7 +134,7 @@ class TestMigrateVersionGuard:
         _write_ticket(tickets_dir, "0.18.0-W10-037")
 
         result = _migrate_single_ticket(
-            "0.18.0", "0.18.0-W10-037", "9.9.9-W1-001", dry_run=False
+            "0.18.0", "0.18.0-W10-037", "9.9.9", dry_run=False
         )
 
         assert result == 0

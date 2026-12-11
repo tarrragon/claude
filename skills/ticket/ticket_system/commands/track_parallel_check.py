@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from ticket_system.lib.file_conflict import group_by_conflict, write_files
 from ticket_system.lib.id_parser import extract_id_components
 from ticket_system.lib.ticket_loader import list_tickets
+from ticket_system.lib.ticket_validator import extract_version_from_ticket_id
 
 # 共同祖先深度閾值：>= 3 段路徑視為同目錄弱衝突
 # 例：.claude/skills/ticket/ 為 3 段，視為同模組
@@ -284,7 +285,8 @@ def execute_parallel_check(args: argparse.Namespace) -> int:
         sys.stderr.write(f"[FAIL] 無效的 ticket ID 格式: {target_id}\n")
         return 2
 
-    version = components["version"]
+    # frontmatter version 優先：票 migrate 後 ID 前綴只代表出生版本
+    version = extract_version_from_ticket_id(target_id) or components["version"]
     try:
         tickets = list_tickets(version) or []
     except Exception as e:  # pragma: no cover - 防禦性

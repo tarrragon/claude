@@ -12,14 +12,17 @@ MCP Write Tool On Text File Guard - PreToolUse Hook
 
 觸發時機: 執行 mcp__serena__replace_content / replace_symbol_body /
          insert_after_symbol / insert_before_symbol / safe_delete_symbol 時
-行為: 非程式碼副檔名 → exit 2 + deny；程式碼副檔名或無副檔名 → exit 0 allow
+行為: 主 checkout 的 .claude/lib、.claude/hooks .py → exit 2 + deny；
+      非程式碼副檔名 → exit 2 + deny；程式碼副檔名或無副檔名 → exit 0 allow
 
 對應規則：.claude/rules/core/tool-selection.md 規則 1
 動機案例：.claude/error-patterns/process-compliance/PC-112-*.md
 """
 
+import importlib.util
 import sys
 from pathlib import Path
+from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -62,6 +65,22 @@ def is_serena_write_tool(tool_name: str) -> bool:
     return tool_name in SERENA_WRITE_TOOLS
 
 
+# 只套用「主 checkout 的 lib/hooks .py」判定、不套用非程式碼副檔名拒絕的 serena 工具。
+# create_text_file 建立／覆寫檔案；rename_symbol 會改寫 relative_path 所指定義檔
+# （其他引用檔不在此判定範圍，見票面 Solution）。
+SERENA_CORE_PY_ONLY_TOOLS = frozenset({
+    "mcp__serena__create_text_file",
+    "mcp__serena__rename_symbol",
+})
+
+
+def is_serena_core_py_only_tool(tool_name: str) -> bool:
+    """判斷工具是否只需做主 checkout lib/hooks .py 判定（兩種前綴皆涵蓋）。"""
+    if tool_name.startswith(PLUGIN_SERENA_PREFIX):
+        tool_name = SERENA_PREFIX + tool_name[len(PLUGIN_SERENA_PREFIX):]
+    return tool_name in SERENA_CORE_PY_ONLY_TOOLS
+
+
 def classify_extension(file_path: str) -> str:
     """
     取出檔案的最後一個副檔名（小寫）。
@@ -95,6 +114,27 @@ def extract_file_path(tool_input: dict) -> str:
     return ""
 
 
+def core_py_denial(file_path: str, logger) -> Optional[str]:
+    """沿用 main-thread-edit-restriction 的 _core_py_denial_on_main_checkout，
+    不另寫判定。主 checkout 的 .claude/lib、.claude/hooks .py 回 deny 訊息，否則 None。
+
+    載入或判定例外時 fail-open（回 None，維持修改前對 .py 放行的行為），
+    同時寫 stderr 與日誌，避免守衛無聲失效。
+    """
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "main_thread_edit_restriction_shared",
+            Path(__file__).parent / "main-thread-edit-restriction-hook.py",
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module._core_py_denial_on_main_checkout(file_path)
+    except Exception as e:
+        sys.stderr.write(f"[mcp-write-tool-on-text-file-guard] 共用判定載入失敗，放行: {e}\n")
+        logger.error(f"共用判定載入失敗，放行: {e}")
+        return None
+
+
 def build_deny_message(tool_name: str, file_path: str, ext: str) -> str:
     """組合 deny message，引用規則與案例。"""
     return (
@@ -121,7 +161,8 @@ def main() -> int:
     tool_name = input_data.get("tool_name", "")
     tool_input = input_data.get("tool_input") or {}
 
-    if not is_serena_write_tool(tool_name):
+    core_py_only = is_serena_core_py_only_tool(tool_name)
+    if not is_serena_write_tool(tool_name) and not core_py_only:
         logger.debug(f"工具 {tool_name} 不在 serena 寫入工具範圍，跳過")
         emit_hook_output(
             "PreToolUse",
@@ -137,6 +178,24 @@ def main() -> int:
             "PreToolUse",
             permission_decision="allow",
             permission_decision_reason="無檔案路徑可分類，預設允許",
+        )
+        return EXIT_ALLOW
+
+    denial = core_py_denial(file_path, logger)
+    if denial:
+        logger.info(f"DENY: {tool_name} on {file_path} (主 checkout 的 lib/hooks .py)")
+        emit_hook_output(
+            "PreToolUse",
+            permission_decision="deny",
+            permission_decision_reason=denial,
+        )
+        return EXIT_BLOCK
+
+    if core_py_only:
+        emit_hook_output(
+            "PreToolUse",
+            permission_decision="allow",
+            permission_decision_reason="非主 checkout 的 lib/hooks .py，允許",
         )
         return EXIT_ALLOW
 

@@ -163,7 +163,7 @@ new_string 寫保留文字。old_string 不帶換行無法避免合併。完成�
 
 派發前確認：
 
-- [ ] 第一行為 `Ticket: {id}`（Hook 強制驗證）
+- [ ] 一般派發首行為 `Ticket: {id}`；唯讀派發首行為 `Dispatch-Mode: readonly`、第二行為 `Ticket: {id}`（Hook 強制驗證；唯讀首行判準見 `.claude/pm-rules/worktree-operations.md`〈唯讀派發豁免 worktree 強制（框架 issue 36）〉，骨架以〈骨架（權威版）〉為唯一正本，`ticket track dispatch --kind review` 直接產出）
 - [ ] 含「讀取 ticket」指引（軟提示檢查）
 - [ ] 含 `claim {id} --as {agent_name}` 認領行（派發身份前移；agent 端對稱綁定，見骨架下方說明）
 - [ ] context 已在 ticket 的 Problem Analysis / Context Bundle（不塞 prompt）
@@ -177,6 +177,31 @@ new_string 寫保留文字。old_string 不帶換行無法避免合併。完成�
 - [ ] 派發任務的測試段已改為「全套件由合併閘門執行，代理人只跑相關測試檔」並含局部執行回報句（命令引用〈測試入口〉；TEST-BAL-006，見 `agent-dispatch-testing.md`）；僅任務明確要求代理人跑全套件時，才改用無路徑指令（含 `-rfE`）與對帳格式（命令原文 + `--collect-only -q` 全量數 + 執行數 = 全量 - deselected + FAILED / ERROR 行不被 tail、grep 過濾）
 - [ ] 裁示句是否有「補 X」「並補 Y」型句型只指名決策點、未給具體內容？若有，已補齊內容或已明寫「此處未定，停手回報」（PC-GPD-026，見上節）
 - [ ] 派發的代理人會跑長時間或背景測試時，已含終止後 pgrep 驗證約束句（見 `agent-dispatch-testing.md`〈終止長時間測試後驗證子程序已退出約束句〉，含 ps 確認命中身分與等待改等已知 PID 兩句）
+
+### 結案前提清單（派發前列入 prompt 或確認票面已載）
+
+> **Why**：下列前提由結案閘門檢查，但派發當下已可判定；等到 complete 前才補件會使代理人在最後一步被擋、PM 多派一個回合。**Action**：依票 type 逐項確認票面或 prompt 已載，缺項於派發前補。
+
+**hook 類 IMP**（觸及 hooks 目錄的實作票；checker 只適用 IMP）：
+
+| 前提 | 位置與寫法 | 缺項後果 |
+|------|-----------|---------|
+| 產生路徑盤點表 | 寫在 `how.strategy`（閘門不讀 Solution），建票時產出；格式見 `.claude/pm-rules/ticket-body-schema.md`「防護類 ticket」節 | complete 被阻擋 |
+| hook-logs 引文 | Test Results 貼 `hook-logs/` 實地觸發日誌行，或貼 `ticket track hook-liveness` 輸出 | complete 被阻擋 |
+| fail-open / fail-closed 判定 | Test Results 或 Solution 標明二者之一，並附「觸發條件：...」 | complete 被阻擋 |
+
+**ticket 寫入與狀態轉換分開執行**：`set-acceptance`、`append-log` 等寫入命令與 `complete` 各自單獨一個 Bash 呼叫，不串在同一條命令（`&&` 或 `;`）；先確認寫入的 exit code 為 0，再執行 `complete`。理由是讀票時機：acceptance-gate 是 PreToolUse hook，在整條命令執行前只讀一次票面，此時前段寫入尚未發生；命中阻擋級檢查（如 hook 類 IMP 殘留 `<待填>`）時整條命令被拒，前段寫入也不執行。分開執行時，被拒也能看出是哪一步。
+
+**ANA 結案閘門必填項**（Solution 與其他章節）：
+
+| 必填項 | 寫法 |
+|-------|------|
+| Problem Analysis | 章節含根因、影響範圍、相關 Error Pattern，不留 placeholder |
+| `multi_view_status` | Solution 內平鋪 `multi_view_status: <reviewed/skipped/n_a>`，`skipped`、`n_a` 附 `reason: ...`；不可作為 H3 子章節（schema 見 `.claude/config/ana-solution-schema.yaml`）；寫錯用 `ticket track fix-multi-view-status` 修正，非法值 complete 只警告不阻擋，仍須改為合法值 |
+| Spawn 落地確認 | Solution 含 spawn 規劃表格時，complete 前逐項建票、登記 spawn request 或標註豁免（規則見 `.claude/rules/core/quality-baseline.md` 規則 5） |
+| 自檢結果 | Solution 含 `### 自檢結果`，逐項對照 acceptance 附證據（見〈4. Solution 自檢結果子章節義務〉） |
+
+**commit 歸屬行**：commit 訊息末尾帶歸屬行，內容依當次 session 的歸屬設定（system-reminder 給出的行），不寫死模型名或 session 連結；以 `ticket track commit` 提交時，歸屬行由當次 session 設定決定，PM 不在 prompt 內逐字複製模型名。
 
 ---
 
@@ -206,6 +231,51 @@ new_string 寫保留文字。old_string 不帶換行無法避免合併。完成�
 **Consequence**：不遵守本節，prompt 與 ticket 正本再度分裂為兩份人工維護副本，重蹈上述漂移事故。
 
 **Action**：派發前檢查 prompt 是否只含上表六類內容 + 骨架固定樣板（讀取指引/claim 行為 hook 軟提示要求，跨派發恆定不計入重述判定）；含 `how.strategy`/`acceptance` 逐字或改寫內容時改為指標句。
+
+---
+
+## where.files 的 `::read` 後綴：只讀或只跑回歸的檔案
+
+**票面 `where.files` 中只讀取、或只執行不修改的檔案（回歸測試檔、對照用的既有實作），在條目結尾加 `::read`。** **Why**：`where.files` 預設每個條目都是預期修改的檔案（IMP／DOC／ADJ 與無 type 預設寫入，ANA 預設讀取）；complete 時並行派發驗證拿它對照 git 變更，沒被改動的條目會被報為缺失。**Consequence**：只跑回歸的測試檔未標 `::read`，complete 收尾每次報缺失，需人工逐檔核對。
+
+| 項目 | 內容 |
+|------|------|
+| 語意 | `::read` 條目列入票的影響範圍，但不列入預期修改：缺失檢查略過、寫入集排除 |
+| 使用時機 | 只讀、或只跑回歸而不改的檔案；不確定檔案會不會被改時不標（預設寫入較保守，標錯會漏放真實衝突） |
+| 標記位置 | 只在條目結尾被辨識；`a.py::readonly` 或字串中段的 `::read` 視為路徑本身；路徑本身要以 `::read` 結尾時寫 `\::read` 跳脫 |
+| 對應寫法 | `::write` 為顯式寫入標記，與未標記等效（ANA 票需在條目標寫入時才用） |
+
+**範例**：`ticket track set-where <ticket_id> --files "src/a.py,tests/test_a.py,tests/test_regression.py::read"`——前兩檔預期被改，回歸測試檔只跑不改。
+
+**解析實作**（文件與其一致；改行為須同步本節）：`parse_file_intent`（`.claude/skills/ticket/ticket_system/lib/file_conflict.py`，後綴剝離與跳脫的權威）；`extract_where_files_write_only`（`.claude/hooks/acceptance_checkers/ticket_parser.py`，`hook_protection_acceptance_checker` 以寫入集判斷防護要求）；`read_ticket_where_files`（`.claude/hooks/parallel-dispatch-verification-hook.py`，以 `intent="write"` 取寫入集再比對缺失）。後兩者共用 `.claude/lib/hook_ticket.py` 的 `extract_where_files_from_frontmatter`。
+
+## 改動檔需量測後才知道的 IMP 票：兩段派發
+
+**實作票的改動檔要靠量測才找得出來時（例如套件加速：哪幾個測試檔最慢，量過才知道），拆成唯讀量測段與實作段兩次派發；實作段的 `where.files` 只寫量測得出的精確路徑。** **Why**：派發檢查拒絕目錄級寫入宣告（PC-BAL-040，`where.files` 條目須為精確檔案），而這類票在量測前列不出精確檔案；PM 若當場用目錄或猜測的檔名充數，實作段的範圍宣告與實際改動分離。**Consequence**：不拆段時，只剩兩種結果：派發被擋、PM 臨場摸索拆法；或寫入近似路徑，通過檢查後代理人改到宣告外的檔案。
+
+**判別訊號**（任一成立即用本節）：
+
+| 訊號 | 例 |
+|------|----|
+| 票的 how 要求先量測、再依量測結果選改動對象 | 依耗時排序挑出熱點檔再最佳化 |
+| `where.files` 只能寫到目錄，寫不出精確檔 | `tests/` 整個目錄 |
+
+**兩段寫法**：
+
+| 項目 | 量測段（第一段） | 實作段（第二段） |
+|------|------------------|------------------|
+| 派發前置 `where.files` | `ticket track set-where <ticket_id> --files "<目錄>::read"`：目錄加 `::read` 後綴，表示只讀不改 | `ticket track set-where <ticket_id> --files "<精確檔1>,<精確檔2>"`：只放量測段寫進票面的檔案 |
+| isolation | 唯讀派發，不需 worktree（見 `.claude/references/agent-dispatch-worktree.md`〈唯讀派發豁免 worktree 強制〉） | `--isolation worktree` |
+| 產出 | 量測結果寫入票面 | 改動與 commit，收尾同骨架 |
+
+**量測段的產出要求**（派發時在 `--note` 寫明，缺任一項實作段無法派發）：
+
+1. 量測方法與命令（可重跑）。
+2. 熱點排序，附量到的數值。
+3. 實作段的精確檔案清單，每檔附選入理由。
+4. 量測段不改任何檔案；發現需改的檔案不在清單內時，列入清單回報，不當場動手。
+
+**銜接**：PM 讀量測結果後，確認清單檔案都是精確路徑，再 `set-where` 覆寫票的 `where.files`，然後派實作段。`where.files` 變更走 CLI，不直接 Edit 票檔 frontmatter。
 
 ---
 
@@ -465,7 +535,8 @@ ticket track complete 0.19.0-W3-032.1 --as <agent-name>
 
 ---
 
-**Last Updated**: 2026-11-25
+**Last Updated**: 2026-12-09
+**Version**: 1.54.0 — 新增〈改動檔需量測後才知道的 IMP 票：兩段派發〉：唯讀量測段（目錄加 `::read`）產出熱點與精確檔案清單，PM `set-where` 後以 worktree 派實作段。
 **Version**: 1.53.0 — 新增〈大量清理派發刪除行尾片段約束句〉：Edit 的 new_string 為空會吃掉換行，刪行尾片段須連同保留文字替換並核對 hunk 刪增行數，路由 IMP-LLM-013。
 **Version**: 1.52.1 — 〈派發被拒時不改派（強制）〉補一句：先前派得出去、中途變成 not found 也適用。
 **Version**: 1.52.0 — 新增〈派發被拒時不改派（強制）〉：Agent 工具回傳 `Agent type ... not found` 時停手回報、不改派，處置步驟路由 `agent-failure-sop.md` 同名節。

@@ -40,6 +40,13 @@ def hook_module():
     return module
 
 
+@pytest.fixture(autouse=True)
+def _worktree_present(hook_module, monkeypatch):
+    """3.9.0-W1-079：本檔以假路徑與 mock subprocess 建 worktree，預設前提為
+    重查時 worktree 仍存在（移除中情境的測試在 skill 端測試檔）。"""
+    monkeypatch.setattr(hook_module, "worktree_still_present", lambda p, lg: True)
+
+
 # ---------- helpers ----------
 
 def _make_porcelain(*worktrees):

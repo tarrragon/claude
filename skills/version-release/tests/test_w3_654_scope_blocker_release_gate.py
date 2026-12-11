@@ -249,9 +249,7 @@ class TestMigrateOverflowTickets:
             ok = vr.migrate_overflow_tickets("0.1.0")
 
         assert ok is True
-        mock_migrate.assert_called_once_with(
-            "0.1.0-W3-010", "0.1.1-W3-010", "0.1.1", False
-        )
+        mock_migrate.assert_called_once_with("0.1.0-W3-010", "0.1.1", False)
 
     def test_migrate_failure_aborts_without_processing_remaining(self, tmp_path):
         """任一張 migrate 失敗即中止，不繼續處理剩餘票"""

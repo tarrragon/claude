@@ -6,7 +6,7 @@
 """依收錄請求格式從本地 pattern 檔組出 issue 草稿，印到 stdout。
 
 格式唯一定義處：.claude/skills/framework-issue/references/content-intake-request.md
-本工具不寫入 .claude/。缺項（README 無該列、carrier 未填、ID 無專案代號）
+本工具不寫入 .claude/。缺項（INDEX.md 無該列、carrier 未填、ID 無專案代號）
 在 stderr 報出並以 exit 1 結束，不產生半成品。
 """
 
@@ -54,7 +54,7 @@ def _readme_row(readme_path, pattern_id):
     for line in readme_path.read_text(encoding="utf-8").splitlines():
         if line.startswith(prefix):
             return line
-    raise DraftError(f"README 索引缺 {pattern_id} 的列：{readme_path}")
+    raise DraftError(f"INDEX.md 索引缺 {pattern_id} 的列：{readme_path}")
 
 
 def _registry_block(registry_path, code, project_dir):
@@ -78,7 +78,7 @@ def build_draft(pattern_path, claude_dir):
         raise DraftError(f"{pattern_id} frontmatter 未填 carrier")
 
     patterns_dir = claude_dir / "error-patterns"
-    row = _readme_row(patterns_dir / "README.md", pattern_id)
+    row = _readme_row(patterns_dir / "INDEX.md", pattern_id)
     project_dir = claude_dir.resolve().parent.name
     registry, source_project = _registry_block(
         patterns_dir / "_project-registry.yaml", match.group(2), project_dir

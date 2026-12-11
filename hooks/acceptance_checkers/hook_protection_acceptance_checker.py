@@ -73,6 +73,7 @@ if str(_hooks_dir) not in sys.path:
     sys.path.insert(0, str(_hooks_dir))
 
 from acceptance_checkers.ticket_parser import extract_where_files_write_only
+from lib.ticket_id_pattern import SEARCH_WITH_SUFFIX_RE
 
 # 防護類 hook acceptance 的適用票型：驗證端（本模組）與建立端
 # （ticket create 的 apply_hook_acceptance_template）共用此常數。
@@ -557,7 +558,7 @@ _LOG_LINE_RE = re.compile(
 _FENCE_RE = re.compile(r"^\s*```")
 _CN_FAIL_WORD_RE = re.compile(r"放行|阻擋")
 _MARKER_RE = re.compile(r"(證據不適用|延後取證)[（(]([^）)]+)[）)]\s*[:：]\s*(\S.*)")
-_TICKET_ID_RE = re.compile(r"\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*")
+_TICKET_ID_RE = SEARCH_WITH_SUFFIX_RE
 _DEFERRED_LOG_PREFIX = "[evidence-deferred]"
 _MARKER_CATEGORY_KEYWORDS = {
     _LABEL_TRIGGER: ("實地觸發",),

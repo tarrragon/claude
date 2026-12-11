@@ -52,6 +52,7 @@ from lib import (  # noqa: E402
     save_check_log,
     validate_hook_input,
 )
+from lib.ticket_id_pattern import SEARCH_WITH_SUFFIX_RE  # noqa: E402
 
 # 共用 validator（.claude/skills/ticket/ticket_system/validators）
 _PROJECT_ROOT = Path(__file__).resolve().parents[4]
@@ -77,8 +78,9 @@ EXIT_ERROR = 1
 HOOK_NAME = "ticket-frontmatter-validator"
 
 # Ticket ID 正規：從檔名抽取
+# 不用 SSOT 的 SEARCH_WITH_SUFFIX_AND_SLUG_RE：其 slug 上限 60 字元，檔名 slug 原本無上限
 _TICKET_ID_FROM_FILENAME = re.compile(
-    r"(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*(?:-[a-z0-9][a-z0-9-]*)?)\.md$"
+    rf"({SEARCH_WITH_SUFFIX_RE.pattern}(?:-[a-z0-9][a-z0-9-]*)?)\.md$"
 )
 
 # Frontmatter 區塊

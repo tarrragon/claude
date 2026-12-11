@@ -101,6 +101,11 @@ def _build_worklog_path_for_stage(version: str) -> str:
 from ticket_system.lib.ui_constants import SEPARATOR_PRIMARY
 from ticket_system.lib.project_root import resolve_project_cwd
 from ticket_system.lib.blocker_resolution import is_fully_unblocked, list_open_versions
+from ticket_system.lib.where_overlap import (
+    normalized_where_files,
+    overlapping_paths,
+    where_file_entries,
+)
 from ticket_system.lib.machine_path_detector import scan_ticket_file_for_machine_paths
 from ticket_system.commands.claim_verification import (
     collect_ac_verifications,
@@ -133,7 +138,9 @@ def _print_source_ana_complete_hint(ticket: Dict[str, Any], version: str) -> Non
     if not source_id:
         return
 
-    source = load_ticket(version, source_id)
+    source = load_ticket(
+        extract_version_from_ticket_id(source_id) or version, source_id
+    )
     if not source:
         return
     if source.get("type") != "ANA":
@@ -146,7 +153,7 @@ def _print_source_ana_complete_hint(ticket: Dict[str, Any], version: str) -> Non
         return
 
     for sid in spawned_ids:
-        spawned = load_ticket(version, sid)
+        spawned = load_ticket(extract_version_from_ticket_id(sid) or version, sid)
         if not spawned:
             return
         if spawned.get("status") not in TERMINAL_STATUSES:
@@ -172,7 +179,7 @@ def _compute_file_heat(ticket_map: Dict[str, Any]) -> Dict[str, int]:
     """
     heat: Dict[str, int] = {}
     for other in ticket_map.values():
-        for file_path in other.get("where", {}).get("files") or []:
+        for file_path in normalized_where_files(other):
             heat[file_path] = heat.get(file_path, 0) + 1
     return heat
 
@@ -197,8 +204,8 @@ def _print_overlapping_pending_hint(
     判斷可信度。最終是否吸收仍由收尾者人工判定，本函式不做過濾。
     """
     own_id = ticket.get("id", "")
-    own_files = set(ticket.get("where", {}).get("files") or [])
-    if not own_files:
+    own_entries = where_file_entries(ticket)
+    if not own_entries:
         return
 
     file_heat = _compute_file_heat(ticket_map)
@@ -209,8 +216,7 @@ def _print_overlapping_pending_hint(
             continue
         if other.get("status") != STATUS_PENDING:
             continue
-        other_files = set(other.get("where", {}).get("files") or [])
-        intersection = own_files & other_files
+        intersection = overlapping_paths(own_entries, where_file_entries(other))
         if not intersection:
             continue
         specificity = min(file_heat.get(f, 0) for f in intersection)
@@ -266,7 +272,9 @@ def _auto_handoff_if_needed(ticket: Dict[str, Any], analysis: Dict[str, Any], ve
         return
 
     # 載入下一步任務
-    next_ticket = load_ticket(version, next_ticket_id)
+    next_ticket = load_ticket(
+        extract_version_from_ticket_id(next_ticket_id) or version, next_ticket_id
+    )
     if not next_ticket:
         return
 
@@ -542,6 +550,34 @@ def _judge_review_status(ticket: Dict[str, Any]) -> Optional[str]:
     if p4.has_phase4_review_evidence(ticket.get("_body", "")):
         return "reviewed"
     return None
+
+
+def _print_runtime_review_warnings(ticket: Dict[str, Any]) -> None:
+    """complete 執行期對 Phase 4 審查證據與 ANA multi_view_status 輸出警告（不阻擋）。
+
+    重用 hooks/acceptance_checkers 的判定（與 gate 同一份）；判定器不可用或
+    判定拋例外時寫 stderr 後略過，不影響 complete 結果。
+    """
+    try:
+        root = Path(__file__).resolve().parents[5]
+        hooks_dir = str(root / ".claude" / "hooks")
+        if hooks_dir not in sys.path:
+            sys.path.insert(0, hooks_dir)
+        from acceptance_checkers.phase4_review_checker import check_phase4_review_evidence
+        from acceptance_checkers.multi_view_checker import check_multi_view_status
+        log = logging.getLogger(__name__)
+        body = ticket.get("_body", "")
+        phase4_msg = check_phase4_review_evidence(body, ticket.get("type", ""), log)
+        _, mv_msg = check_multi_view_status(body, ticket, root, log)
+    except Exception as exc:  # noqa: BLE001 — 警告類重判失敗不阻擋 complete
+        sys.stderr.write(f"[complete] 執行期 Phase 4／multi_view 重判失敗，略過: {exc}\n")
+        return
+    if phase4_msg:
+        print()
+        print(format_warning(phase4_msg.replace("complete 被阻擋", "執行期僅警告，不阻擋")))
+    if mv_msg:
+        print()
+        print(format_warning(mv_msg))
 
 
 def _advance_tdd_phase_on_complete(ticket: Dict[str, Any]) -> None:
@@ -973,6 +1009,11 @@ class TicketLifecycle:
                     print()
                     print("   --skip-body-check 已啟用，強制完成；請於 Completion Info 記錄理由")
                     print()
+
+            # Step 3.55：執行期重判 Phase 4 證據與 multi_view_status（只警告，不阻擋）
+            # 同鏈 complete 時 hook 讀到滯後票面而略過這兩項，此處讀的是同鏈寫入後的票面。
+            if not force:
+                _print_runtime_review_warnings(ticket)
 
             # Step 3.6：ANA spawned 非 terminal blocking confirmation
             spawned_exit = _handle_ana_spawned_confirmation(ticket, self.version, yes_spawned)
@@ -1597,6 +1638,21 @@ def _print_next_steps(analysis: Dict[str, Any]) -> None:
         print()
 
 
+def _print_hook_closing_prerequisites(ticket: Dict[str, Any]) -> None:
+    """IMP hook 票認領時列結案前提（checker 只適用 IMP；措辭對齊派發範本〈結案前提清單〉）。"""
+    if ticket.get("type") != "IMP":
+        return
+    from ticket_system.commands.track_dispatch import _touches_hook_protection_scope
+
+    if not _touches_hook_protection_scope(ticket):
+        return
+    print("hook 票結案前提（缺項 complete 被阻擋）:")
+    print("  - 產生路徑盤點表：寫在 how.strategy（閘門不讀 Solution），格式見 ticket-body-schema「防護類 ticket」節")
+    print("  - hook-logs 引文：Test Results 貼 hook-logs/ 實地觸發日誌行，或 `ticket track hook-liveness` 輸出")
+    print("  - fail-open / fail-closed：標明其一並附「觸發條件：...」")
+    print()
+
+
 def _print_claim_checklist(ticket: Dict[str, Any]) -> None:
     """印出認領時的檢查清單"""
     _print_stage_separator("認領檢查清單")
@@ -1630,6 +1686,8 @@ def _print_claim_checklist(ticket: Dict[str, Any]) -> None:
     print(LifecycleMessages.CHECKLIST_SCOPE_VERIFICATION)
     print(LifecycleMessages.CHECKLIST_EXECUTION_LOG)
     print()
+
+    _print_hook_closing_prerequisites(ticket)
 
     # 2026-11-13：動手前就列出相關 error-pattern，不等到 complete 才比對
     _print_error_pattern_candidates(ticket)

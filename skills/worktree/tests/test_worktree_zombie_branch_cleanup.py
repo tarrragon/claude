@@ -148,3 +148,41 @@ class TestProcessWorktreeBranchDeletion:
         summary = hook.summarize(results)
         assert "已清理: 2 個" in summary
         assert "已刪分支: 1 個" in summary
+
+
+def _git(*args, cwd):
+    import subprocess as sp
+    sp.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
+
+
+class TestMainCheckoutRootInLinkedWorktree:
+    """WT session 內 get_project_root 回 WT 根：六處配對須改用主 checkout 根。"""
+
+    @pytest.fixture
+    def repos(self, tmp_path):
+        main = tmp_path / "main"
+        main.mkdir()
+        _git("init", "-b", "main", cwd=main)
+        _git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "i", cwd=main)
+        session_wt = tmp_path / "session-wt"
+        _git("worktree", "add", "-b", "sess", str(session_wt), cwd=main)
+        return main, session_wt
+
+    def test_main_receives_main_root_from_linked_worktree(self, monkeypatch, repos):
+        main, session_wt = repos
+        seen = []
+        monkeypatch.setattr(hook, "get_project_root", lambda: session_wt)
+        monkeypatch.setattr(hook, "list_agent_worktrees", lambda r: seen.append(r) or [])
+        assert hook.main() == 0
+        assert [Path(p).resolve() for p in seen] == [main.resolve()]
+
+    def test_main_root_unchanged_in_main_checkout(self, monkeypatch, repos):
+        main, _ = repos
+        seen = []
+        monkeypatch.setattr(hook, "get_project_root", lambda: main)
+        monkeypatch.setattr(hook, "list_agent_worktrees", lambda r: seen.append(r) or [])
+        assert hook.main() == 0
+        assert [Path(p).resolve() for p in seen] == [main.resolve()]
+
+    def test_resolve_falls_back_when_unresolvable(self, tmp_path):
+        assert hook.resolve_main_root(tmp_path) == tmp_path

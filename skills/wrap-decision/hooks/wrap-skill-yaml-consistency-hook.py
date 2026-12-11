@@ -40,10 +40,10 @@ try:
         setup_hook_logging,
         run_hook_safely,
         read_json_from_stdin,
-        get_project_root,
         extract_tool_input,
         emit_model_reminder,
     )
+    from lib.hook_base import get_target_root  # noqa: E402  # 未由 lib/__init__ re-export
     _LIB_AVAILABLE = True
 except ImportError:
     # 消費端未提供 .claude/lib/ 時優雅降級（portability-allow: 選用性依賴，
@@ -202,7 +202,10 @@ def main() -> int:
     if not file_path:
         return 0
 
-    project_root = get_project_root()
+    # 以 file_path 所屬 checkout 為根：session 在主 checkout、編輯 worktree 內檔案時，
+    # 相對化與 HEAD 比對須讀該 worktree（而非 session cwd 的主 checkout）
+    project_root = get_target_root(file_path)
+    logger.debug(f"target root: {project_root}")
     watched = _is_watched(file_path, project_root)
     if not watched:
         return 0

@@ -77,6 +77,29 @@ class TestNewExemptAgentTypesAllow:
         assert "permissionDecision" not in parsed["hookSpecificOutput"]
 
 
+class TestOreganoExemptAllow:
+    """oregano-data-miner（純諮詢型，tools 僅 Grep/Read）無 Ticket ID 派發時應放行。"""
+
+    def test_oregano_without_ticket_id_allows(self):
+        module = _load_hook_module()
+        rc, parsed = _run_main(
+            _payload("評估此網站的資料提取策略", "oregano-data-miner"),
+            module,
+        )
+        assert rc == 0
+        assert "permissionDecision" not in parsed["hookSpecificOutput"]
+
+    def test_non_exempt_writer_without_ticket_id_still_denies(self):
+        """正向對照（E2）：可寫入的非豁免代理人無票號仍被攔下。"""
+        module = _load_hook_module()
+        rc, parsed = _run_main(
+            _payload("實作資料提取程式碼", "thyme-python-developer"),
+            module,
+        )
+        assert rc == 2
+        assert parsed["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
 class TestNonWhitelistedReadOnlyAgentStillDenies:
     """非白名單唯讀 agent（如 incident-responder）無 Ticket ID 派發時仍應 deny（邊界案例）。"""
 

@@ -108,6 +108,8 @@ def _install_main_mocks(
     # 0.5.0-W1-300：0.5.0-W1-290 新增 locked／零提交判準；預設前提為
     # 「未 locked、分支有自己的提交」，使原清理提醒分支可達。
     monkeypatch.setattr(hook, "get_locked_paths", lambda logger: set(locked_paths))
+    # 3.9.0-W1-079：預設前提為 worktree 仍在 git worktree list 且目錄存在
+    monkeypatch.setattr(hook, "worktree_still_present", lambda path, logger: True)
     monkeypatch.setattr(
         hook,
         "has_no_own_commits",
@@ -490,3 +492,68 @@ def test_cleanup_falls_back_when_worktree_manager_import_fails(monkeypatch, caps
         msg = _messages_for(monkeypatch, capsys, branch, unmerged=False, dirty=False)
     assert f"建議: /worktree cleanup --branch {shlex.quote(branch)}" in msg
     assert not _BARE_REMOVE.search(msg)
+
+
+# ---------------------------------------------------------------------------
+# 3.9.0-W1-079：worktree remove 途中的刪檔狀態不報成大量未提交（E2 正向對照）
+# ---------------------------------------------------------------------------
+
+_REMOVAL_WT = "/path/to/wt"
+_DESTRUCTIVE = ("restore .", "clean -fd", "[遺失警告]")
+
+
+def _mass_status(code, n):
+    return [(code, "dir/file-{}.md".format(i)) for i in range(n)]
+
+
+class TestRemovalInProgress:
+    def test_vanished_worktree_is_in_progress_not_merged(self, monkeypatch):
+        """正向對照：目錄或 worktree 項目已消失 → 歸 in_progress，不進 merged。"""
+        _install_main_mocks(monkeypatch)
+        monkeypatch.setattr(hook, "worktree_still_present", lambda p, lg: False)
+        unmerged, merged, in_progress = hook.classify_worktrees(
+            [(_REMOVAL_WT, "feat/0.0.0-W1-010")], logging.getLogger("test-wmr")
+        )
+        assert merged == []
+        assert [(p, b) for p, b, _ in in_progress] == [(_REMOVAL_WT, "feat/0.0.0-W1-010")]
+        assert "移除中" in in_progress[0][2]
+
+    def test_mass_deletion_shows_recheck_not_destructive_advice(
+        self, monkeypatch, capsys
+    ):
+        """正向對照：全為刪除且數量異常 → 提示重查，不含 restore／clean／遺失警告。"""
+        _install_main_mocks(
+            monkeypatch,
+            worktrees=[(_REMOVAL_WT, "feat/0.0.0-W1-011")],
+            dirty_files_by_path={_REMOVAL_WT: _mass_status(" D", 3616)},
+        )
+        message = _run_main_and_get_message(capsys)
+        assert "疑似移除中" in message
+        assert "重查" in message
+        for token in _DESTRUCTIVE:
+            assert token not in message
+
+    def test_mass_modification_keeps_destructive_advice_control(
+        self, monkeypatch, capsys
+    ):
+        """對照組：同數量但為修改（非刪除）→ 維持原提醒，確認差異來自刪除判準。"""
+        _install_main_mocks(
+            monkeypatch,
+            worktrees=[(_REMOVAL_WT, "feat/0.0.0-W1-012")],
+            dirty_files_by_path={_REMOVAL_WT: _mass_status(" M", 3616)},
+        )
+        message = _run_main_and_get_message(capsys)
+        assert "疑似移除中" not in message
+        assert "[遺失警告]" in message
+        assert "restore ." in message
+
+    def test_few_deletions_keep_original_warning_control(self, monkeypatch, capsys):
+        """對照組：少量刪除（低於門檻）是正常未提交變更，維持原提醒。"""
+        _install_main_mocks(
+            monkeypatch,
+            worktrees=[(_REMOVAL_WT, "feat/0.0.0-W1-013")],
+            dirty_files_by_path={_REMOVAL_WT: _mass_status(" D", 3)},
+        )
+        message = _run_main_and_get_message(capsys)
+        assert "疑似移除中" not in message
+        assert "[遺失警告]" in message

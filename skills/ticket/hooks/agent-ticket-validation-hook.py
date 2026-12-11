@@ -51,6 +51,7 @@ from typing import Dict, Any, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks"))
 
+from lib.ticket_id_pattern import SEARCH_WITH_SUFFIX_RE
 from lib import (
     setup_hook_logging, run_hook_safely, read_json_from_stdin, get_project_root,
     find_ticket_files, find_ticket_file, validate_ticket_has_decision_tree, save_check_log,
@@ -101,9 +102,9 @@ except Exception as _depth_import_err:  # pragma: no cover - 環境缺套件時�
 
 # Ticket ID 引用格式（支援子任務 ID，如 <ticket-id>）
 TICKET_ID_PATTERNS = [
-    r"Ticket:\s*(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)",
-    r"#Ticket-(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)",
-    r"\[Ticket\s+(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)\]"
+    rf"Ticket:\s*{SEARCH_WITH_SUFFIX_RE.pattern}",
+    rf"#Ticket-{SEARCH_WITH_SUFFIX_RE.pattern}",
+    rf"\[Ticket\s+{SEARCH_WITH_SUFFIX_RE.pattern}\]"
 ]
 
 # 豁免 Ticket 驗證的代理人類型
@@ -119,8 +120,8 @@ TICKET_ID_PATTERNS = [
 #   應升級為「讀 agent definition 的 tools 欄位自動分類」的動態機制。
 # - 來源：ANA 方案 A（白名單擴充立即解除情報蒐集類 agent 派發阻礙）。
 #
-# 現況：7/10（已追加 2 個唯讀常駐審查委員，超過 10 時依上述升級路徑
-# 改為讀 agent definition tools 欄位自動分類）。
+# 現況：8/10（已追加 2 個唯讀常駐審查委員與純諮詢型 oregano-data-miner，
+# 超過 10 時依上述升級路徑改為讀 agent definition tools 欄位自動分類）。
 TICKET_EXEMPT_AGENT_TYPES = [
     "Explore",                    # codebase 探索：蒐集資訊以建立 Ticket（既有）
     "claude-code-guide",          # Claude Code / SDK / API 文件查詢（唯讀）
@@ -129,6 +130,7 @@ TICKET_EXEMPT_AGENT_TYPES = [
     "feature-dev:code-explorer",  # 既有功能深度分析（唯讀）
     "basil-writing-critic",       # parallel-evaluation 常駐審查委員，tools 純唯讀
     "linux",                      # parallel-evaluation 常駐審查委員，tools 純唯讀
+    "oregano-data-miner",         # 純諮詢型資料提取策略專家，tools 僅 Grep/Read
 ]
 
 # Exit Code

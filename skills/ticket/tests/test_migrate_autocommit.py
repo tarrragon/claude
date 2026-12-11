@@ -1,7 +1,7 @@
-"""migrate 自動提交與結構欄位改寫（0.4.1-W1-010.2）。
+"""migrate 自動提交（0.4.1-W1-010.2；3.9.0-W1-001.3 改為不發新 ID 的新語意）。
 
 E1 對照：同一 fixture（真實 git repo、真實票檔、真實 CLI 入口）下，
-  - 無鎖：改名、引用改寫、topic 追加以「單一 commit」入庫（rc 0、工作區乾淨）
+  - 無鎖：票（含子孫）搬到目標版本目錄，以「單一 commit」入庫（rc 0、工作區乾淨）
   - 殘留 ref 鎖：提交失敗，rc 75，stderr 的 [WARNING] 列出全部路徑，檔案仍在工作區
 殘鎖是兩側唯一差異；只斷言失敗側時，提交退化為空操作仍會綠。
 """
@@ -16,10 +16,11 @@ import yaml
 
 from ticket_system.lib import git_ops, git_utils
 from ticket_system.lib.parser import parse_frontmatter
-from ticket_system.lib.paths import get_ticket_path
+from ticket_system.lib.paths import get_ticket_path, get_tickets_dir
 from ticket_system.lib.topic_assignments import list_assignments
 
 _VER = "0.0.0"
+_NEW_VER = "0.1.0"
 _SRC = "0.0.0-W0-001"
 _NEW = "0.0.0-W0-009"
 _CHILD = "0.0.0-W0-001.1"
@@ -99,7 +100,9 @@ def repo(tmp_path, monkeypatch):
     _git(tmp_path, "config", "user.name", "t")
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "todolist.yaml").write_text(
-        yaml.dump({"versions": [{"version": _VER, "status": "active"}]}), encoding="utf-8"
+        yaml.dump({"versions": [{"version": _VER, "status": "active"},
+                                {"version": _NEW_VER, "status": "planned"}]}),
+        encoding="utf-8"
     )
     _seed(_SRC, children=f"[{_CHILD}]",
           body=f"Context Bundle 提到 {_SRC}，歷史事實")
@@ -156,73 +159,73 @@ def _head_name_status(repo: Path) -> dict:
     return {Path(path).name: code for code, path in pairs}
 
 
+def _dest(tid: str) -> Path:
+    return get_tickets_dir(_NEW_VER) / f"{tid}.md"
+
+
 class TestSingleMigrateCommit:
-    def test_one_commit_covers_rename_referrers_and_topic(self, repo, monkeypatch, capsys):
+    def test_one_commit_covers_move_of_root_and_child(self, repo, monkeypatch, capsys):
         before = _commit_count(repo)
-        rc = _run(monkeypatch, _SRC, _NEW)
+        rc = _run(monkeypatch, _SRC, _NEW_VER)
         assert rc == 0, capsys.readouterr()
         assert _dirty(repo) == ""
         assert _commit_count(repo) == before + 1
         by_name = _head_name_status(repo)
-        assert by_name[f"{_SRC}.md"] == "D"
-        assert by_name[f"{_NEW}.md"] == "A"
-        assert by_name[f"{_REF}.md"] == "M"
-        assert by_name[f"{_CHILD}.md"] == "D"
-        assert by_name[f"{_NEW_CHILD}.md"] == "A"
-        assert by_name["topic-assignments.txt"] == "M"
-        added = [ln for ln in _git(repo, "show", "HEAD", "--", _ASSIGN).splitlines()
-                 if ln.startswith("+") and not ln.startswith("+++")]
-        assert added == [f"+{_NEW}\t{_TOPIC}"]
+        # 同檔名在舊目錄刪除、新目錄新增：dict 只留一筆，改以原始輸出核對兩側
+        raw = _git(repo, "diff-tree", "--no-renames", "--name-status", "-r",
+                   "--no-commit-id", "HEAD")
+        for tid in (_SRC, _CHILD):
+            assert any(l.startswith("D") and f"v0.0.0/tickets/{tid}.md" in l
+                       for l in raw.splitlines())
+            assert any(l.startswith("A") and f"v0.1.0/tickets/{tid}.md" in l
+                       for l in raw.splitlines())
+        assert _dest(_SRC).exists() and _dest(_CHILD).exists()
+        # 引用者與 topic-assignments 不在提交內（不改寫引用、不追加行）
+        assert f"{_REF}.md" not in by_name
+        assert "topic-assignments.txt" not in by_name
 
     def test_locked_ref_exits_75_with_all_paths(self, repo, monkeypatch, capsys):
         _plant_lock(repo)
         before = _commit_count(repo)
-        rc = _run(monkeypatch, _SRC, _NEW)
+        rc = _run(monkeypatch, _SRC, _NEW_VER)
         err = capsys.readouterr().err
         assert rc == 75
         assert "[WARNING]" in err
-        for tid in (_NEW, _SRC, _REF, _CHILD):
+        for tid in (_SRC, _CHILD):
             assert f"{tid}.md" in err
         assert _commit_count(repo) == before
-        assert get_ticket_path(_VER, _NEW).exists()
+        assert _dest(_SRC).exists()
         assert _dirty(repo) != ""
 
 
-class TestStructuralRewrite:
-    def test_discovered_during_closed_by_and_chain_rewritten(self, repo, monkeypatch):
-        assert _run(monkeypatch, _SRC, _NEW) == 0
-        ref = _fm(get_ticket_path(_VER, _REF))
-        assert ref["blockedBy"] == [_NEW]
-        assert ref["discovered_during"] == _NEW
-        assert ref["closed_by"] == _NEW
-        child = _fm(get_ticket_path(_VER, _NEW_CHILD))
-        assert child["chain"]["root"] == _NEW
-        assert child["chain"]["parent"] == _NEW
-        assert child["parent_id"] == _NEW
+class TestFieldsAfterMove:
+    def test_only_version_changes_and_body_kept(self, repo, monkeypatch):
+        before_root = _fm(get_ticket_path(_VER, _SRC))
+        before_child = _fm(get_ticket_path(_VER, _CHILD))
+        assert _run(monkeypatch, _SRC, _NEW_VER) == 0
+        root, child = _fm(_dest(_SRC)), _fm(_dest(_CHILD))
+        assert root["version"] == child["version"] == _NEW_VER
+        for before, after in ((before_root, root), (before_child, child)):
+            assert {**before, "version": _NEW_VER} == after
+        assert f"Context Bundle 提到 {_SRC}" in _dest(_SRC).read_text(encoding="utf-8")
+        assert "previous_ids" not in root
 
-    def test_body_keeps_old_id_and_previous_ids_recorded(self, repo, monkeypatch):
-        assert _run(monkeypatch, _SRC, _NEW) == 0
-        new_text = get_ticket_path(_VER, _NEW).read_text(encoding="utf-8")
-        assert f"Context Bundle 提到 {_SRC}" in new_text
-        assert f"Solution 寫過 {_SRC}" in get_ticket_path(_VER, _REF).read_text(encoding="utf-8")
-        assert _fm(get_ticket_path(_VER, _NEW))["previous_ids"] == [_SRC]
-
-
-class TestTopicInheritance:
-    def test_new_id_gets_topic_and_old_line_kept(self, repo, monkeypatch):
-        assert _run(monkeypatch, _SRC, _NEW) == 0
-        assert list_assignments()[_NEW] == _TOPIC
-        lines = (repo / _ASSIGN).read_text(encoding="utf-8").splitlines()
-        assert f"{_SRC}\t{_TOPIC}" in lines
+    def test_referrer_and_topic_assignments_untouched(self, repo, monkeypatch):
+        ref_before = get_ticket_path(_VER, _REF).read_text(encoding="utf-8")
+        assign_before = (repo / _ASSIGN).read_text(encoding="utf-8")
+        assert _run(monkeypatch, _SRC, _NEW_VER) == 0
+        assert get_ticket_path(_VER, _REF).read_text(encoding="utf-8") == ref_before
+        assert (repo / _ASSIGN).read_text(encoding="utf-8") == assign_before
+        assert list_assignments()[_SRC] == _TOPIC
 
 
 class TestBatchConfig:
     def test_only_successes_in_single_commit(self, repo, monkeypatch, capsys):
         cfg = repo / "cfg.yaml"
         cfg.write_text(yaml.dump({"migrations": [
-            {"from": _SRC, "to": _NEW},
-            {"from": "0.0.0-W0-777", "to": "0.0.0-W0-778"},
-            {"from": _OTHER, "to": _OTHER_NEW},
+            {"source": _SRC, "target_version": _NEW_VER},
+            {"source": "0.0.0-W0-777", "target_version": _NEW_VER},
+            {"source": _OTHER, "target_version": _NEW_VER},
         ]}), encoding="utf-8")
         _git(repo, "add", "cfg.yaml")
         _git(repo, "commit", "-q", "-m", "cfg")
@@ -232,6 +235,6 @@ class TestBatchConfig:
         assert _dirty(repo) == ""
         assert _commit_count(repo) == before + 1
         names = set(_head_name_status(repo))
-        assert {f"{_NEW}.md", f"{_OTHER_NEW}.md", f"{_SRC}.md", f"{_OTHER}.md"} <= names
-        assert not any("778" in n for n in names)
-        assert list_assignments()[_OTHER_NEW] == _TOPIC
+        assert {f"{_SRC}.md", f"{_OTHER}.md"} <= names
+        assert not any("777" in n for n in names)
+        assert _dest(_OTHER).exists()

@@ -51,6 +51,7 @@ from lib import (
 
 # framework 類別清單改由 SSOT 提供（避免與 layer-boundary 雙寫漂移）
 from lib.framework_paths import get_categories as _get_framework_categories
+from lib.ticket_id_pattern import SEARCH_LOOKAROUND_RE, SEARCH_WITH_SUFFIX_RE
 from lib.checkout_identity import (
     is_absolute_path,
     owning_checkout_root,
@@ -340,9 +341,7 @@ def _emit_worktree_complete_warning(prompt: str, logger) -> None:
 
 
 # Ticket ID 偵測：完整 ID、短 ID、子任務 ID 等格式
-_TICKET_ID_PATTERN = re.compile(
-    r"(?<![.\w])(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)(?![\w])"
-)
+_TICKET_ID_PATTERN = SEARCH_LOOKAROUND_RE
 
 
 def _extract_ticket_ids(prompt: str) -> List[str]:
@@ -843,7 +842,7 @@ def _is_path_token(text: str) -> bool:
         return True
     return all(ch in _PATH_TOKEN_CHARS for ch in text)
 # Ticket ID 模式（如 <ticket-id>）
-_TICKET_ID_PATTERN = re.compile(r"\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*")
+_TICKET_ID_PATTERN = SEARCH_WITH_SUFFIX_RE
 
 # Meta-task 宣告關鍵字（prompt 前 100 字元內出現任一即視為 meta-task）
 # 類別清單改由 SSOT framework-paths.yaml 提供

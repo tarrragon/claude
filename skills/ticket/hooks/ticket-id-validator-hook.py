@@ -42,13 +42,14 @@ from lib import (
     setup_hook_logging, run_hook_safely, read_json_from_stdin,
     save_check_log, validate_hook_input
 )
+from lib.ticket_id_pattern import FULL_ANCHORED_RE, SEARCH_WITH_SUFFIX_RE
 
 # ============================================================================
 # 常數定義
 # ============================================================================
 
 # Ticket ID 正規表達式（支援描述性後綴）
-# ^(\d+\.\d+\.\d+)-W(\d+)-(\d+(?:\.\d+)*)(-[a-z0-9][a-z0-9-]{0,59})?$
+# 來源：lib/ticket_id_pattern.py 的 FULL_ANCHORED_RE（四群組：版本／wave／seq 含後綴／選填 slug）
 # 範例：<version>-W<wave>-<seq>, <version>-W<wave>-<seq>.1, <version>-W<wave>-<seq>.1.2
 #       <version>-W<wave>-<seq>-phase1-design, <version>-W<wave>-<seq>-analysis
 # 後綴可選，允許描述性後綴以 "-" 開頭，只含小寫字母、數字、連字號
@@ -59,7 +60,7 @@ from lib import (
 #   因此保持複製。修改此值時，務必同步更新：
 #   - .claude/skills/ticket/ticket_system/lib/constants.py (TICKET_ID_PATTERN)
 #   詳見 .claude/rules/core/ticket-id-conventions.md
-TICKET_ID_REGEX = r"^(\d+\.\d+\.\d+)-W(\d+)-(\d+(?:\.\d+)*)(-[a-z0-9][a-z0-9-]{0,59})?$"
+TICKET_ID_REGEX = FULL_ANCHORED_RE.pattern
 
 # 已知的標準後綴清單（定義於 .claude/rules/core/ticket-id-conventions.md）
 #
@@ -99,9 +100,9 @@ KNOWN_TICKET_SUFFIXES = [
 
 # Ticket ID 在檔案中可能出現的位置
 TICKET_ID_MARKERS = [
-    r"^ticket_id:\s*[\"']?(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)[\"']?",  # YAML frontmatter
-    r"^id:\s*[\"']?(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)[\"']?",  # 備選 YAML 欄位
-    r"^# [\[\#]?(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)[\]\:]?",  # Markdown 標題
+    rf"^ticket_id:\s*[\"']?{SEARCH_WITH_SUFFIX_RE.pattern}[\"']?",  # YAML frontmatter
+    rf"^id:\s*[\"']?{SEARCH_WITH_SUFFIX_RE.pattern}[\"']?",  # 備選 YAML 欄位
+    rf"^# [\[\#]?{SEARCH_WITH_SUFFIX_RE.pattern}[\]\:]?",  # Markdown 標題
 ]
 
 # Wave 合理範圍

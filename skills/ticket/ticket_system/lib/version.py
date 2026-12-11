@@ -11,7 +11,7 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-from .constants import WORK_LOGS_DIR
+from .constants import WORK_LOGS_DIR, BACKLOG_VERSION
 from .paths import get_ticket_state_root
 from .ui_constants import VERSION_PREFIX, VERSION_PREFIX_LENGTH
 
@@ -362,6 +362,9 @@ def validate_version_registered(version: str) -> tuple[bool, str]:
     """
     from .messages import ErrorMessages
 
+    if version == BACKLOG_VERSION:
+        return (True, "")  # backlog 不登記進 todolist
+
     root = get_ticket_state_root()
     todolist_path = root / "docs" / "todolist.yaml"
 
@@ -448,8 +451,12 @@ def is_version_registered(version: str) -> bool:
 
     Returns:
         bool: 已註冊，或 todolist.yaml 不存在（向後相容）時回傳 True；
-              版本不在 todolist.yaml 的 versions 列表中則回傳 False
+              版本不在 todolist.yaml 的 versions 列表中則回傳 False；
+              backlog 恆回傳 True（不登記進 todolist）
     """
+    if version == BACKLOG_VERSION:
+        return True
+
     root = get_ticket_state_root()
     todolist_path = root / "docs" / "todolist.yaml"
 

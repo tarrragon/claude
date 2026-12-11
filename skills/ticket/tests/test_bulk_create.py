@@ -316,7 +316,7 @@ class TestCreateBatchTickets:
                             # dry-run 不應該呼叫 save_ticket
                             mock_save.assert_not_called()
 
-    def test_create_batch_tickets_success(self):
+    def test_create_batch_tickets_success(self, tmp_path):
         """
         Given: 有效的模板和目標清單
         When: 呼叫 _create_batch_tickets
@@ -326,7 +326,7 @@ class TestCreateBatchTickets:
         targets = ["目標1", "目標2", "目標3"]
 
         with patch("ticket_system.commands.bulk_create.get_tickets_dir") as mock_dir:
-            mock_dir.return_value = Path("/tmp/tickets")
+            mock_dir.return_value = tmp_path / "tickets"
 
             with patch("ticket_system.commands.bulk_create.get_next_seq") as mock_seq:
                 mock_seq.return_value = 1
@@ -353,7 +353,7 @@ class TestCreateBatchTickets:
                                     assert len(result.created) == 3
                                     assert result.failed == []
 
-    def test_create_batch_tickets_with_parent(self):
+    def test_create_batch_tickets_with_parent(self, tmp_path):
         """
         Given: 指定了 parent_id
         When: 呼叫 _create_batch_tickets
@@ -364,7 +364,7 @@ class TestCreateBatchTickets:
         parent_id = "0.31.0-W1-001"
 
         with patch("ticket_system.commands.bulk_create.get_tickets_dir") as mock_dir:
-            mock_dir.return_value = Path("/tmp/tickets")
+            mock_dir.return_value = tmp_path / "tickets"
 
             with patch("ticket_system.commands.bulk_create.get_next_seq") as mock_seq:
                 mock_seq.return_value = 1
@@ -400,7 +400,7 @@ class TestCreateBatchTickets:
                                         assert result.total == 2
                                         assert len(result.created) == 2
 
-    def test_create_batch_tickets_wave_seq_allocation(self):
+    def test_create_batch_tickets_wave_seq_allocation(self, tmp_path):
         """
         Given: 同一 Wave 內多個 Targets
         When: 呼叫 _create_batch_tickets
@@ -410,7 +410,7 @@ class TestCreateBatchTickets:
         targets = ["目標1", "目標2", "目標3"]
 
         with patch("ticket_system.commands.bulk_create.get_tickets_dir") as mock_dir:
-            mock_dir.return_value = Path("/tmp/tickets")
+            mock_dir.return_value = tmp_path / "tickets"
 
             with patch("ticket_system.commands.bulk_create.get_next_seq") as mock_seq:
                 mock_seq.return_value = 5
@@ -439,7 +439,7 @@ class TestCreateBatchTickets:
                                     for ticket_id in result.created:
                                         assert "0.31.0-W1-" in ticket_id
 
-    def test_create_batch_tickets_partial_failure(self):
+    def test_create_batch_tickets_partial_failure(self, tmp_path):
         """
         Given: 部分 Targets 產生例外
         When: 呼叫 _create_batch_tickets
@@ -449,7 +449,7 @@ class TestCreateBatchTickets:
         targets = ["目標1", "目標2", "目標3"]
 
         with patch("ticket_system.commands.bulk_create.get_tickets_dir") as mock_dir:
-            mock_dir.return_value = Path("/tmp/tickets")
+            mock_dir.return_value = tmp_path / "tickets"
 
             with patch("ticket_system.commands.bulk_create.get_next_seq") as mock_seq:
                 mock_seq.return_value = 1

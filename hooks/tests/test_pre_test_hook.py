@@ -453,25 +453,39 @@ def test_suggestion_puts_redirect_outside_wrapper():
     assert "'2>&1'" not in line
 
 
-# --- shell 變數指定測試目標：無法判定即 fail-open ---
+# --- shell 變數指定測試目標：未包 wrapper 一律 deny（目標無法判定，清單為空時跑全套件） ---
 
-VARIABLE_TARGET_PASS = [
+VARIABLE_TARGET_DENY = [
     "t=tests/test_x.py && pytest $t -m wallclock",
     "t=tests/test_x.py; uv run pytest -q ${t}",
     "f=test/a_test.dart && flutter test $f",
     "pytest -m wallclock $t",
+    "pytest -q $F",
+]
+
+VARIABLE_TARGET_WRAPPED_PASS = [
+    "python3 .claude/scripts/run-with-timeout.py 600 -- pytest -q $F",
+    "t=tests/test_x.py && python3 .claude/scripts/run-with-timeout.py 600 -- uv run pytest -q $t",
 ]
 
 
-@pytest.mark.parametrize("command", VARIABLE_TARGET_PASS)
-def test_variable_target_passes(command):
+@pytest.mark.parametrize("command", VARIABLE_TARGET_DENY)
+def test_variable_target_unwrapped_denied(command):
+    reason = build_block_reason("Bash", {"command": command})
+    assert reason is not None and "run-with-timeout" in reason
+
+
+@pytest.mark.parametrize("command", VARIABLE_TARGET_WRAPPED_PASS)
+def test_variable_target_wrapped_passes(command):
     assert build_block_reason("Bash", {"command": command}) is None
 
 
 def test_variable_target_flips_against_literal_and_bare():
-    """E1／E2 對照：字面路徑放行、變數放行、未指定測試檔仍 deny。"""
+    """E1／E2 對照：字面路徑放行、已包 wrapper 放行、變數目標未包 deny。"""
     assert build_block_reason("Bash", {"command": "pytest tests/test_x.py -m wallclock"}) is None
-    assert build_block_reason("Bash", {"command": "t=tests/test_x.py && pytest $t -m wallclock"}) is None
+    assert build_block_reason(
+        "Bash", {"command": "python3 .claude/scripts/run-with-timeout.py 60 -- pytest -q $F"}) is None
+    assert build_block_reason("Bash", {"command": "pytest -q $F"}) is not None
     assert build_block_reason("Bash", {"command": "t=tests/test_x.py && pytest -m wallclock"}) is not None
     assert build_block_reason("Bash", {"command": "t=a && pytest -m $t"}) is not None  # 變數是選項值非目標
 
@@ -481,12 +495,24 @@ def test_variable_target_does_not_hide_other_bare_heavy_statement():
     assert reason is not None and "flutter test" in reason
 
 
-def test_variable_target_writes_stderr_and_passes_main(monkeypatch, capsys):
-    _run_main_with(monkeypatch, "t=tests/test_x.py && pytest $t")
-    assert pre_test_hook_module.main() == 0
-    captured = capsys.readouterr()
-    assert "fail-open" in captured.err and "$t" in captured.err
-    assert "deny" not in captured.out
+@pytest.mark.parametrize("command,variable", [
+    ("pytest -q $F", "$F"),
+    ("t=a.py; uv run pytest -q ${t}", "${t}"),
+])
+def test_variable_target_suggestion_keeps_variable_expandable(command, variable):
+    """建議寫法不可把變數包進單引號（單引號不展開，照抄會執行失敗）。"""
+    reason = build_block_reason("Bash", {"command": command})
+    line = [ln for ln in reason.splitlines() if ln.startswith("  python3 ")][0]
+    assert variable in line
+    assert "'{}'".format(variable) not in line
+
+
+def test_variable_target_deny_reaches_model_via_main(monkeypatch, capsys):
+    import json
+    _run_main_with(monkeypatch, "pytest -q $F")
+    pre_test_hook_module.main()
+    output = json.loads(capsys.readouterr().out)
+    assert output["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 # ---- 間接形態提醒（additionalContext，不阻擋）----

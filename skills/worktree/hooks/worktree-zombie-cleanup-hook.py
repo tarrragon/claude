@@ -38,7 +38,7 @@ from typing import Optional, Tuple, List, Dict, Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks"))
 
-from lib import setup_hook_logging, run_hook_safely, get_project_root, get_worktree_list  # type: ignore
+from lib import setup_hook_logging, run_hook_safely, get_project_root, get_worktree_list, get_main_checkout_root  # type: ignore
 from lib.git_utils import run_with_graceful_timeout, TERMINATE_GRACE_SECONDS  # type: ignore
 
 HOOK_NAME = "worktree-zombie-cleanup"
@@ -416,6 +416,16 @@ def summarize(results: List[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def resolve_main_root(project_root: Path) -> Path:
+    """換成主 checkout 根：列舉、locked、worktree list、log、branch -d、remove 六處共用。
+
+    WT session 內 get_project_root 回 WT 根，其下無 .claude/worktrees 與 .git/worktrees，
+    清理會整個失效；解析失敗時退回原根（維持既有行為）。
+    """
+    main_root = get_main_checkout_root(project_root)
+    return main_root if main_root is not None else project_root
+
+
 def main() -> int:
     logger = setup_hook_logging(HOOK_NAME)
 
@@ -425,7 +435,7 @@ def main() -> int:
         return 0
 
     try:
-        project_root = Path(get_project_root())
+        project_root = resolve_main_root(Path(get_project_root()))
     except Exception as exc:
         logger.error("無法取得 project root: %s", exc)
         print(json.dumps({"suppressOutput": True}))

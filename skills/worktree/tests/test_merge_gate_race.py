@@ -116,6 +116,66 @@ class TestInterleaving:
         assert follower_ok == is_ancestor(repo, "feat/f")  # 兩方結果一致
         assert not follower_ok  # 本交錯下跟隨者先撤回成功，領導者不寫入
 
+    def stage_failed_return_gap(self, repo, tmp_path, monkeypatch, fail_always):
+        """決定性交錯（事件取代 sleep）：跟隨者改名失敗後，領導者先歸還認領，跟隨者才讀 committing。
+
+        回傳 (領導者結果, 跟隨者結果)。領導者首次（fail_always 時每次）update-ref 失敗；
+        第二次起搶認領前等跟隨者判定完，使「跟隨者重試撤回」與「領導者重搶」的先後固定。
+        """
+        follower, hooks = follower_setup(repo, tmp_path)
+        st = {"seizes": 0, "rename_failed": threading.Event(), "restored": threading.Event()}
+        real_git, real_rename, real_seize, real_restore = mc._git_raw, slot_gate.rename_sidecar, hooks.seize, hooks.restore
+
+        def rename(directory, pid, key, src, dst):
+            ok = real_rename(directory, pid, key, src, dst)
+            if (src, dst) == ("claim", "withdrawn") and not ok and threading.current_thread().name == "fol":
+                if not st["rename_failed"].is_set():
+                    st["rename_failed"].set()
+                    assert st["restored"].wait(10)  # 讀 committing 前，領導者必已歸還認領
+            return ok
+
+        def git_raw(args, repo_dir, input_bytes=None):
+            if args[0] == "update-ref" and (fail_always or "thread" not in st):
+                if "thread" not in st:
+                    st["thread"] = threading.Thread(
+                        target=lambda: st.__setitem__("out", follower.landed_outcome("main", require_claim=False)),
+                        name="fol")
+                    st["thread"].start()
+                    assert st["rename_failed"].wait(10)
+                return subprocess.CompletedProcess(args, 1, b"", b"cannot lock ref")
+            return real_git(args, repo_dir, input_bytes)
+
+        def restore(item):
+            real_restore(item)
+            st["restored"].set()
+
+        def seize(item):
+            st["seizes"] += 1
+            if st["seizes"] > 1:
+                st["thread"].join(10)  # 重搶前跟隨者已做完判定
+            return real_seize(item)
+
+        monkeypatch.setattr(slot_gate, "rename_sidecar", rename)
+        monkeypatch.setattr(mc, "_git_raw", git_raw)
+        out = mc.merge_branch_cas("feat/l", repo=str(repo), max_retries=3,
+                                  batch=replace(hooks, seize=seize, restore=restore))
+        st["thread"].join(10)
+        return out, st["out"]
+
+    def test_failed_return_then_reseize_follower_result_matches_ref(self, repo, tmp_path, monkeypatch):
+        """領導者寫入失敗歸還後重搶：跟隨者不得把歸還當成已結束而錯報（W1-484）。"""
+        out, outcome = self.stage_failed_return_gap(repo, tmp_path, monkeypatch, fail_always=False)
+        follower_ok = outcome is not None and outcome.ok
+        assert follower_ok == is_ancestor(repo, "feat/f")
+        assert out.ok and not follower_ok  # 跟隨者重試撤回先成功，領導者重搶落敗
+
+    def test_leader_keeps_failing_follower_still_reports_failure(self, repo, tmp_path, monkeypatch):
+        """正向對照：領導者每次寫入都失敗、不寫入跟隨者分支時，跟隨者仍回報失敗。"""
+        out, outcome = self.stage_failed_return_gap(repo, tmp_path, monkeypatch, fail_always=True)
+        assert not out.ok
+        assert not is_ancestor(repo, "feat/f")
+        assert outcome is None or not outcome.ok
+
 
 DRIVER =textwrap.dedent("""
     import os, sys, time
@@ -179,3 +239,61 @@ class TestSidecarKinds:
             slot_gate.write_sidecar(d, kind, dead, key, {"x": 1})
         slot_gate.sweep_sidecars(d)
         assert json.dumps(sorted(os.listdir(d))) == json.dumps([f"committing-{os.getpid()}-{key}.json"])
+
+
+class TestBatchExemptAdvanceRetryBudget:
+    """批次路徑：main 只被豁免路徑推進時 update-ref 舊值不符不消耗重試預算。"""
+
+    @staticmethod
+    def advancing_check(repo, times, prefix):
+        def check(commit, ref, expected_old, attempt):
+            if attempt <= times:
+                path = repo / f"{prefix}{attempt}.txt"
+                path.write_text("x\n")
+                git(repo, "add", path.name)
+                git(repo, "commit", "-m", f"concurrent {attempt}")
+            return mc.CheckResult(True)
+        return check
+
+    def test_exempt_advance_batch_retry_reuses_check(self, repo, tmp_path, monkeypatch):
+        _follower, hooks = follower_setup(repo, tmp_path)
+        real, state, calls = mc._git_raw, {"n": 0}, []
+
+        def advance_before_update_ref(args, repo_path, input_bytes=None):
+            if args and args[0] == "update-ref" and state["n"] < 3:
+                state["n"] += 1
+                (repo / f"tk-{state['n']}.txt").write_text("x\n")
+                git(repo, "add", f"tk-{state['n']}.txt")
+                git(repo, "commit", "-m", f"concurrent {state['n']}")
+            return real(args, repo_path, input_bytes)
+
+        def check(commit, ref, expected_old, attempt):
+            calls.append(attempt)
+            return mc.CheckResult(True)
+
+        monkeypatch.setattr(mc, "_git_raw", advance_before_update_ref)
+
+        out = mc.merge_branch_cas("feat/l", repo=str(repo), batch=hooks, pre_merge_check=check,
+                                  exempt_paths=lambda p: p.startswith("tk-"))
+
+        assert out.ok and calls == [1]
+
+    def test_exempt_advances_beyond_limit_batch_lands(self, repo, tmp_path):
+        _follower, hooks = follower_setup(repo, tmp_path)
+
+        out = mc.merge_branch_cas("feat/l", repo=str(repo), batch=hooks, max_retries=3,
+                                  pre_merge_check=self.advancing_check(repo, 4, "tk-"),
+                                  exempt_paths=lambda p: p.startswith("tk-"))
+
+        assert out.ok
+        assert is_ancestor(repo, "feat/l")
+
+    def test_non_exempt_advances_batch_still_aborts(self, repo, tmp_path):
+        _follower, hooks = follower_setup(repo, tmp_path)
+
+        out = mc.merge_branch_cas("feat/l", repo=str(repo), batch=hooks, max_retries=3,
+                                  pre_merge_check=self.advancing_check(repo, 4, "src-"),
+                                  exempt_paths=lambda p: p.startswith("tk-"))
+
+        assert not out.ok
+        assert "but expected" in out.error or "CAS 重試超過上限" in out.error

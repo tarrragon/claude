@@ -816,7 +816,7 @@ class TestMainEndToEnd:
         root = tmp_path / "project"
         error_patterns = root / ".claude" / "error-patterns"
         error_patterns.mkdir(parents=True)
-        (error_patterns / "README.md").write_text(readme_body, encoding="utf-8")
+        (error_patterns / "INDEX.md").write_text(readme_body, encoding="utf-8")
         for category, filenames in files_by_category.items():
             cat_dir = error_patterns / category
             cat_dir.mkdir(parents=True, exist_ok=True)
@@ -870,7 +870,7 @@ class TestMainEndToEnd:
         root = tmp_path / "project"
         error_patterns = root / ".claude" / "error-patterns"
         error_patterns.mkdir(parents=True)
-        (error_patterns / "README.md").write_text(
+        (error_patterns / "INDEX.md").write_text(
             "| ID | 標題 | 風險 | 來源版本 |\n|----|----|----|----|\n"
             "| PC-001 | 標題 A | 高 | v0.1.0 |\n"
             "| PC-002 | 標題 B | 高 | v0.1.0 |\n",
@@ -900,7 +900,7 @@ class TestMainEndToEnd:
         root = tmp_path / "project"
         error_patterns = root / ".claude" / "error-patterns"
         error_patterns.mkdir(parents=True)
-        (error_patterns / "README.md").write_text(
+        (error_patterns / "INDEX.md").write_text(
             "| ID | 標題 | 風險 | 來源版本 |\n|----|----|----|----|\n"
             "| PC-001 | 標題 A | 高 | v0.1.0 |\n"
             "| PC-002 | 標題 B | 高 | v0.1.0 |\n",
@@ -926,7 +926,7 @@ class TestMainEndToEnd:
         root = tmp_path / "project"
         error_patterns = root / ".claude" / "error-patterns"
         error_patterns.mkdir(parents=True)
-        (error_patterns / "README.md").write_text(
+        (error_patterns / "INDEX.md").write_text(
             "| ID | 標題 | 風險 | 來源版本 |\n|----|----|----|----|\n"
             "| PC-001 | 標題 A | 高 | v0.1.0 |\n"
             "| PC-002 | 標題 B | 高 | v0.1.0 |\n",
@@ -956,7 +956,7 @@ class TestMainEndToEnd:
         root = tmp_path / "project"
         error_patterns = root / ".claude" / "error-patterns"
         error_patterns.mkdir(parents=True)
-        (error_patterns / "README.md").write_text(
+        (error_patterns / "INDEX.md").write_text(
             "| ID | 標題 | 風險 | 來源版本 |\n|----|----|----|----|\n"
             "| TEST-001 | 標題 A | 高 | v0.1.0 |\n"
             "| TEST-001 | 標題 A | 高 | v0.1.0 |\n"
@@ -1058,7 +1058,7 @@ class TestCurrentRepoBaseline:
             pytest.skip("error-patterns 目錄不存在，略過回歸基線檢查")
 
         dir_id_map = _hook.collect_dir_id_map(error_patterns_root)
-        readme_id_counts = _hook.collect_readme_id_counts(error_patterns_root / "README.md")
+        readme_id_counts = _hook.collect_readme_id_counts(error_patterns_root / "INDEX.md")
         readme_ids = set(readme_id_counts)
         frozen_registry, frozen_error = _hook.parse_frozen_registry(methodology_path)
         assert frozen_error is None, f"凍結表解析失敗：{frozen_error}"

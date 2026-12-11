@@ -80,7 +80,7 @@ def test_control_default_partial_clone_triggers_gc(upstream, tmp_path):
 
 def test_clone_repo_disables_auto_gc(upstream, tmp_path, monkeypatch):
     bare, sha = upstream
-    monkeypatch.setattr(scp, "REPO_URL", "file://" + str(bare))
+    monkeypatch.setattr(sys.modules["lib.sync_pull_merge"], "REPO_URL","file://" + str(bare))
     clone = tmp_path / "fixed"
     scp.clone_repo(clone)
     assert sh("git", "-C", str(clone), "config", "--get", "gc.auto") == "0"

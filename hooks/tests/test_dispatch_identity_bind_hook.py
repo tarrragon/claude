@@ -66,6 +66,14 @@ class TestExtractTicketId:
         """ID 出現在後續行不算（PC-065 規範首行）"""
         assert extract_ticket_id("執行審查\n參考 1.5.0-W5-005.2 的結論") is None
 
+    def test_readonly_header_reads_second_line_ticket(self):
+        """464.2 正向對照：首行 Dispatch-Mode 宣告時改讀第二行"""
+        p = "Dispatch-Mode: readonly\nTicket: 1.0.0-W2-001.2\n審查"
+        assert extract_ticket_id(p) == "1.0.0-W2-001.2"
+
+    def test_readonly_header_without_ticket_line_is_none(self):
+        assert extract_ticket_id("Dispatch-Mode: readonly\n審查") is None
+
     def test_prefers_labeled_ticket_over_earlier_positional_decoy(self):
         """首行同時含多個票號時，優先信任『Ticket:』標籤錨定的目標票，
         而非位置在前的背景／參考票（收斂 SSOT 時一併處理的殘留缺口）。"""

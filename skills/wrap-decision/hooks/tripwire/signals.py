@@ -23,7 +23,12 @@ try:
         parse_ticket_frontmatter,
         find_ticket_file,
     )
-    from lib.ticket_id_pattern import extract_ticket_id_anchored
+    from lib.ticket_id_pattern import (
+        BARE_BOTH_BOUNDED_RE,
+        FEAT_BRANCH_PREFIX_RE,
+        SEARCH_BOUNDED_RE,
+        extract_ticket_id_anchored,
+    )
     from lib.hook_base import get_shared_state_root
 except ImportError:
     # 消費端未提供 .claude/lib/ 時優雅降級（portability-allow: 選用性依賴，
@@ -34,6 +39,9 @@ except ImportError:
     parse_ticket_frontmatter = None
     find_ticket_file = None
     extract_ticket_id_anchored = None
+    SEARCH_BOUNDED_RE = None
+    FEAT_BRANCH_PREFIX_RE = None
+    BARE_BOTH_BOUNDED_RE = None
 
 
 @dataclass
@@ -100,7 +108,7 @@ def derive_ticket(event: Dict[str, Any], cwd: Path, logger) -> Optional[str]:
         )
         if result.returncode == 0:
             branch = result.stdout.strip()
-            m = re.match(r"feat/(?P<id>[0-9.]+-W\d+-\d+)", branch)
+            m = FEAT_BRANCH_PREFIX_RE.match(branch)
             if m:
                 return m.group("id")
     except (subprocess.SubprocessError, FileNotFoundError, OSError) as e:
@@ -388,12 +396,12 @@ class AnaClaimStrategy:
         return DetectResult(hit=True, ticket_id=ticket_id, should_warn=True, signal_id=sd.id)
 
     def _extract_ticket_id(self, cmd: str) -> Optional[str]:
-        m = re.search(r"\b([0-9]+\.[0-9]+\.[0-9]+-W\d+-\d+)\b", cmd)
+        m = SEARCH_BOUNDED_RE.search(cmd)
         if m:
-            return m.group(1)
-        m = re.search(r"\b(W\d+-\d+)\b", cmd)
+            return m.group(0)
+        m = BARE_BOTH_BOUNDED_RE.search(cmd)
         if m:
-            return m.group(1)
+            return m.group(0)
         return None
 
     def apply(self, state: Dict[str, Any], result: DetectResult,

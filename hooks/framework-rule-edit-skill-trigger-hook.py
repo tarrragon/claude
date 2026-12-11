@@ -46,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 # runtime 記為 non-blocking error、relay 轉告模型（hook-system-operations〈輸出規範〉）
 from lib import setup_hook_logging, run_hook_safely, read_json_from_stdin, get_hook_log_dir
 from lib import framework_paths
+from lib.hook_base import get_target_root
 
 
 # 常數：路徑與檔名
@@ -110,9 +111,15 @@ def _get_project_dir() -> Path:
     return Path.cwd()
 
 
-def _is_strict_mode(logger) -> bool:
-    """讀取 strict 配置；任何錯誤皆視為 false（保守降級）。"""
-    config_path = _get_project_dir() / STRICT_CONFIG_REL
+def _is_strict_mode(logger, file_path: Optional[str] = None) -> bool:
+    """讀取 strict 配置；任何錯誤皆視為 false（保守降級）。
+
+    配置根為 file_path 所屬 checkout（get_target_root）；file_path 為 None 時
+    get_target_root 回退 session 專案根。
+    """
+    target_root = get_target_root(file_path)
+    logger.debug("strict 配置作用根（get_target_root）: %s", target_root)
+    config_path = target_root / STRICT_CONFIG_REL
     if not config_path.exists():
         logger.debug("strict 配置不存在，預設 false: %s", config_path)
         return False
@@ -355,7 +362,7 @@ def main() -> int:
         return 0
 
     # 未呼叫 SKILL：依 strict 模式決定 exit code
-    strict = _is_strict_mode(logger)
+    strict = _is_strict_mode(logger, file_path)
 
     # 寫入 cache：同 session 內同路徑只警告 / 阻擋一次
     warned_paths.add(rel_path)

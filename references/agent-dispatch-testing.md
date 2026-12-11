@@ -58,13 +58,14 @@
 
 驗收方（acceptance-auditor）在合併前只驗相關測試檔與專案的靜態分析命令（依 acceptance-auditor 定義〈測試與分析命令的來源〉取得），complete 時（合併後）讀 `.claude/logs/worktree-merge.log` 的 `[合併閘門] 結束｜target main｜分支 <分支>｜commit <sha>｜結果 寫入` 行，不自跑全套件；合併前找不到閘門結果時等合併後再驗。
 
-**相關測試檔怎麼找**：以被改動物的字面 grep 所有測試目錄，命中的檔全數列入，命中幾個套件就各以該套件的〈測試入口〉跑一次。
+**相關測試檔怎麼找**：先跑 `python3 <checkout>/.claude/skills/worktree/scripts/test_subset.py --root <checkout> <改動檔 repo 相對路徑...>`，輸出即合併閘門選測試檔的同一函式（`select_test_files`）的結果；再以被改動物的字面 grep 所有測試目錄補漏，兩者聯集全數列入，命中幾個套件就各以該套件的〈測試入口〉跑一次。
 
 | 改動物 | 搜尋鍵 |
 |--------|-------|
 | hook 檔 | hook 檔名（含連字號，測試只能以路徑載入，檔名必出現在測試檔中） |
 | Python 模組 | 模組名（import 路徑）與主要符號名 |
 | 參數或旗標的驗證 | 參數的 Namespace 欄位名與 CLI 旗標名兩種寫法（例：`dedup_checked` 與 `dedup-checked`） |
+| 改函式簽名、替換或移除函式 | 舊函式名（涵蓋 lambda 或 fake 替身、`monkeypatch.setattr` 的字串引數、`patch` 的目標字串；檔名與模組名取不到這些測試）。替身少一個參數、patch 打到已被取代的舊名，路由 `.claude/error-patterns/process-compliance/PC-BAL-061-acceptance-scope-bounded-by-where-files-misses-sibling-mock-drift.md`〈變體：換掉被 patch 的函式，測試仍 setattr 舊名〉 |
 | 輸出字面、錯誤訊息 | 改動前的字面 |
 
 搜尋範圍是所有測試目錄，不只改動檔所在套件：`.claude/hooks/tests`、`.claude/lib/tests`、`.claude/scripts/tests`、`.claude/skills/*/tests`、`.claude/skills/*/ticket_system/tests`。範例：

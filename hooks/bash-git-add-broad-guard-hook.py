@@ -154,8 +154,52 @@ def _resolve_base_dir(entry: GitInvocation, cwd: Optional[str]) -> Path:
     return base
 
 
+def _fallback_logger():
+    """直接呼叫 `_is_broad_add` 且未傳 logger 時的備援（main 一律傳 named logger）。"""
+    import logging
+    return logging.getLogger("bash-git-add-broad-guard")
+
+
+def _report_list_read_failure(list_file: str, exc: Exception, logger) -> None:
+    """R5：讀清單失敗不靜默（規則 4）：stderr + 日誌；呼叫端據此視為廣域。"""
+    message = f"[bash-git-add-broad-guard] 無法讀取清單檔 {list_file}：{exc}，視為廣域"
+    logger.warning(message)
+    print(message, file=sys.stderr)
+
+
+def _list_entries(text: str, nul_separated: bool) -> List[str]:
+    """切出清單條目。非 NUL 模式 git 會去掉行尾 CR（R3），這裡同樣剝除，
+    否則目錄條目帶 `\\r` 使 is_dir() 為 False 而繞過。NUL 模式 git 不剝，不處理。"""
+    if nul_separated:
+        return [e for e in text.split("\0") if e]
+    return [e for e in (line.rstrip("\r") for line in text.split("\n")) if e]
+
+
+def _entry_is_enumerable(entry_path: str, nul_separated: bool, base_dir: Path) -> bool:
+    """單一清單條目是否為具體檔案（形式：literal、非 magic、非 C 引號、非磁碟目錄）。"""
+    if not is_literal_pathspec_token(entry_path):
+        return False
+    if entry_path.startswith(":"):
+        return False
+    if not nul_separated and entry_path.startswith('"'):
+        return False
+    return not (base_dir / entry_path).is_dir()
+
+
+def _list_rewritten_in_same_command(list_file: str, command: Optional[str]) -> bool:
+    """R2：清單檔名在整條命令中出現超過一次，視為同命令改寫或複用清單。
+
+    hook 在命令執行前讀檔，同命令先改寫清單再 add 時讀到舊內容（TOCTOU）。
+    以檔名（basename）計次，涵蓋相對／絕對路徑混用的寫入；兩個 add 共用同一
+    清單也會命中，屬保守多擋（拆成各自一個 Bash 呼叫即可）。"""
+    if not command or list_file == "-":
+        return False
+    name = Path(list_file).name
+    return bool(name) and command.count(name) > 1
+
+
 def _pathspec_file_is_enumerable(
-    list_file: str, nul_separated: bool, base_dir: Path
+    list_file: str, nul_separated: bool, base_dir: Path, logger=None
 ) -> bool:
     """`--pathspec-from-file` 的清單檔內容是否全為可靜態列舉的具體檔案。
 
@@ -172,36 +216,26 @@ def _pathspec_file_is_enumerable(
         path = base_dir / path
     try:
         text = path.read_bytes().decode("utf-8")
-    except (OSError, UnicodeDecodeError):
+    except (OSError, UnicodeDecodeError) as exc:
+        _report_list_read_failure(list_file, exc, logger or _fallback_logger())
         return False
-    separator = "\0" if nul_separated else "\n"
-    entries = [e for e in text.split(separator) if e]
+    entries = _list_entries(text, nul_separated)
     if not entries:
         return False
-    for entry_path in entries:
-        if not is_literal_pathspec_token(entry_path):
-            return False
-        if entry_path.startswith(":") or (
-            not nul_separated and entry_path.startswith('"')
-        ):
-            return False
-        if (base_dir / entry_path).is_dir():
-            return False
-    return True
+    return all(_entry_is_enumerable(e, nul_separated, base_dir) for e in entries)
 
 
-def _is_broad_add(entry: GitInvocation, cwd: Optional[str] = None) -> bool:
-    """判定 git add 呼叫是否為廣域 add：pathspec 是否可靜態列舉為具體檔案，
-    不可列舉（含目錄 / 萬用字元 / 特殊 pathspec / 廣域 flag）即視為廣域。
+def _parse_add_args(args: List[str]) -> Tuple[bool, bool, Optional[str], bool, List[str]]:
+    """掃描 add 引數。
 
-    `--pathspec-from-file=<檔>` 讀取清單檔內容後以同一判準判定（見
-    `_pathspec_file_is_enumerable`）；清單檔須在命令執行前已存在，
-    同一命令內才產生的清單讀不到，視為廣域。"""
-    args = entry.args
+    Returns:
+        (命中不可列舉 flag 或 pathspec, 是否見到 pathspec, 清單檔, NUL 模式, 命令列 pathspec)
+    """
     saw_pathspec = False
     list_file: Optional[str] = None
     nul_separated = False
     skip_next = False
+    cli_paths: List[str] = []
     for index, arg in enumerate(args):
         if skip_next:
             skip_next = False
@@ -209,7 +243,7 @@ def _is_broad_add(entry: GitInvocation, cwd: Optional[str] = None) -> bool:
         if arg == "--":
             continue
         if arg in _ADD_UNENUMERABLE_FLAGS:
-            return True
+            return True, saw_pathspec, list_file, nul_separated, cli_paths
         if arg == _PATHSPEC_FILE_NUL:
             nul_separated = True
             continue
@@ -218,7 +252,7 @@ def _is_broad_add(entry: GitInvocation, cwd: Optional[str] = None) -> bool:
             continue
         if arg == _PATHSPEC_FROM_FILE:
             if index + 1 >= len(args):
-                return True
+                return True, saw_pathspec, list_file, nul_separated, cli_paths
             list_file = args[index + 1]
             skip_next = True
             continue
@@ -226,22 +260,48 @@ def _is_broad_add(entry: GitInvocation, cwd: Optional[str] = None) -> bool:
             continue  # 其餘長 flag 不影響列舉（如 --verbose --dry-run）
         if arg.startswith("-") and len(arg) > 1:
             if "A" in arg[1:] or "u" in arg[1:]:
-                return True
+                return True, saw_pathspec, list_file, nul_separated, cli_paths
             continue  # 其餘短 flag（如 -v）不影響列舉
         if not is_literal_pathspec_token(arg):
-            return True
+            return True, saw_pathspec, list_file, nul_separated, cli_paths
         saw_pathspec = True
+        cli_paths.append(arg)
+    return False, saw_pathspec, list_file, nul_separated, cli_paths
+
+
+def _is_broad_add(
+    entry: GitInvocation,
+    cwd: Optional[str] = None,
+    command: Optional[str] = None,
+    logger=None,
+) -> bool:
+    """判定 git add 呼叫是否為廣域 add：pathspec 是否可靜態列舉為具體檔案，
+    不可列舉（含目錄 / 萬用字元 / 特殊 pathspec / 廣域 flag）即視為廣域。
+
+    `--pathspec-from-file=<檔>` 讀取清單檔內容後以同一判準判定（見
+    `_pathspec_file_is_enumerable`）；清單檔須在命令執行前已存在，
+    同一命令內才產生的清單讀不到，視為廣域。"""
+    broad, saw_pathspec, list_file, nul_separated, cli_paths = _parse_add_args(entry.args)
+    if broad:
+        return True
+    logger = logger or _fallback_logger()
+    if cli_paths and not entry.dir_unknown:
+        # R31：無尾斜線的既有目錄（如 `.claude`）是目錄層級 add，與清單條目判準一致
+        base_dir = _resolve_base_dir(entry, cwd)
+        if any((base_dir / path).is_dir() for path in cli_paths):
+            return True
     if list_file is not None:
         if entry.dir_unknown:
             return True  # 目標目錄未知，清單檔與其條目都無從解析
+        if _list_rewritten_in_same_command(list_file, command):
+            logger.warning("清單檔 %s 在同一命令內另有出現（可能改寫），不信任既有內容", list_file)
+            return True
         if not _pathspec_file_is_enumerable(
-            list_file, nul_separated, _resolve_base_dir(entry, cwd)
+            list_file, nul_separated, _resolve_base_dir(entry, cwd), logger
         ):
             return True
         saw_pathspec = True
-    if not saw_pathspec:
-        return True  # 無任何具體 pathspec（如裸 `git add`），視為廣域
-    return False
+    return not saw_pathspec  # 無任何具體 pathspec（如裸 `git add`）視為廣域
 
 
 def _is_target_worktree(cwd: Optional[str]) -> bool:
@@ -421,7 +481,7 @@ def main() -> int:
 
     broad_entry: Optional[GitInvocation] = None
     for entry in invocations:
-        if _is_broad_add(entry, input_data.get("cwd") or None):
+        if _is_broad_add(entry, input_data.get("cwd") or None, raw_command, logger):
             broad_entry = entry
             break
 

@@ -291,6 +291,51 @@ x: error: the following arguments are required: --a
 
 **適用邊界**：本節與上一節「截斷方向」共用同一機制（依內容特徵選擇性移除），上一節聚焦 `tail` 單一過濾手段，本節泛化至任何過濾手段；兩節合併適用範圍見主文 `bash-tool-usage-rules.md` 規則二「輸出過濾方向」條款。
 
+### 長時間、背景或有副作用的命令不接 `| head`（SIGPIPE 最小重現）
+
+**Why**：`head -N` 讀滿 N 行即結束並關閉管線讀端；上游命令此後再寫 stdout 時收到 SIGPIPE，行程被終止（結束碼 141），其後尚未執行的步驟不會執行。管線結束碼預設取自最後一個命令（`head`，結束碼 0），失敗在結束碼上看不見。曾有排隊中的合併行程因此消失（3.3.0 事件，3.7.0 分析重現確認）。
+
+**最小重現**（macOS bash 實測，2026-12-09；以 `PIPESTATUS` 觀察各段結束碼）：
+
+```bash
+# 上游持續輸出，head 讀 1 行後關閉管線
+bash -c 'for i in 1 2 3; do echo l$i; sleep 0.3; done | head -1 >/dev/null; echo "rc=$? st=${PIPESTATUS[*]}"'
+# 輸出：rc=0 st=141 0   （整條管線結束碼 0，上游實為 141）
+```
+
+**Consequence**：長時間或有副作用的上游（worktree merge、批次寫入、後續清理）在 head 滿足後被中途終止，後續動作未跑，而呼叫端讀到結束碼 0 判定成功。
+
+**Action**：
+
+| 情境 | 寫法 |
+|------|------|
+| 只需看開頭 | 先寫入檔案再 `head`：`cmd > "$f" 2>&1; rc=$?; head -100 "$f"` |
+| 需判成敗 | `out=$(cmd 2>&1); rc=$?`，`rc` 非 0 一律當失敗，再 `printf '%s\n' "$out" \| head -100` |
+| 唯讀、短命、無副作用且輸出很大 | 可接 `\| head`（上游被截斷無後果） |
+
+**適用邊界**：只限「上游行程完成本身重要」的命令；`tail` 讀完全部輸入才輸出，不觸發 SIGPIPE，不在本條範圍。
+
+### 背景命令收尾的 `; echo rc=$?` 掩蓋結束碼
+
+**Why**：shell 以最後執行的命令決定結束碼，harness 的任務完成通知取整段命令的結束碼。`cmd > log 2>&1; echo rc=$?` 的最後一個命令是 `echo`，恆為 0；`cmd` 的失敗只存在於日誌的 `rc=` 文字（PC-LLM-058；與 SIGPIPE 段同為「結束碼取自最後一個命令」，上段是管線末端，本段是命令序列末端）。
+
+**最小重現**（macOS bash 實測，2026-12-10）：
+
+```bash
+bash -c 'sh -c "exit 3" > "$f" 2>&1; echo rc=$?'; echo "outer=$?"
+# 輸出：outer=0   （被包裝命令實為 3）
+```
+
+**Consequence**：背景合併、推送、遷移失敗時通知顯示 exit 0，被當成成功繼續推進。
+
+**Action**：
+
+| 情境 | 寫法 |
+|------|------|
+| 需把結束碼留在日誌且通知同步反映 | `cmd > log 2>&1; rc=$?; echo rc=$rc >> log; exit $rc` |
+| 只需通知反映成敗 | `cmd > log 2>&1`，不接收尾命令 |
+| 已用 `; echo` 送出的任務 | 通知的 exit code 不作判定；讀日誌末段結果行，並以固定值（如 `git merge-base --is-ancestor`）確認副作用 |
+
 ### 顯示與轉送擷取的輸出：用 `printf '%s'`，不用 `echo`
 
 **原則**：在 zsh 下顯示擷取的字串（`out=$(cmd)` 之後），或把字串轉送給另一個程式（手動餵 hook payload），一律寫成 `printf '%s\n' "$out"` 或 `printf '%s' "$P" | <cmd>`，不寫 `echo`。
@@ -1013,7 +1058,8 @@ LC_ALL=C sort /tmp/t.txt | LC_ALL=C uniq -c
 
 ---
 
-**Last Updated**: 2026-12-04
+**Last Updated**: 2026-12-09
+**Version**: 1.26.0 — 規則二新增〈長時間、背景或有副作用的命令不接 `| head`（SIGPIPE 最小重現）〉
 **Version**: 1.25.0 — 新增〈規則七速查：邊界與收尾〉：自 `bash-tool-usage-rules.md` 逐字移入規則七速查列的收尾情境、三段邊界引言與 5 條規則七情境檢查項（主檔自動載入預算收斂）；引言內原指向「details.md 某節」的引用改為本檔小節名
 **Version**: 1.24.0 — 規則二補三段：〈輸出過濾泛化〉的白名單改為不分大小寫並附 argparse 小寫 `error:` 的最小重現（第四實例）；〈Action 第 0 項〉補 zsh 管線結束碼用 `pipestatus`、沒有 `PIPESTATUS`；新增〈zsh 特殊變數不可作迴圈變數或一般變數名〉（`path` 覆寫 `PATH`、`status` 唯讀），各附最小重現。
 **Last Updated**: 2026-11-20

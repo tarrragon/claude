@@ -14,6 +14,7 @@ from ticket_system.commands.track_relations import (
     execute_add_child,
     execute_phase,
     execute_agent,
+    execute_set_parent,
 )
 
 
@@ -371,3 +372,132 @@ class TestAgent:
             result = execute_agent(args, "0.31.0")
 
             assert result == 0
+
+
+class TestSetParentSyncsOldParentChildren:
+    """set-parent 清除或改指時，同步原父票 children（含跨版本）"""
+
+    OLD_PARENT = "3.9.0-W1-364"
+    NEW_PARENT = "3.10.0-W1-200"
+    CHILD = "3.10.0-W1-119"
+
+    def _run(self, tmp_path, new_parent_id, clear):
+        tickets = {
+            self.OLD_PARENT: {"id": self.OLD_PARENT, "children": [self.CHILD, "3.9.0-W1-364.2"]},
+            self.NEW_PARENT: {"id": self.NEW_PARENT, "status": "pending", "children": []},
+            self.CHILD: {"id": self.CHILD, "status": "pending", "parent_id": self.OLD_PARENT},
+        }
+        saved = {}
+
+        def load_side_effect(version, ticket_id):
+            # 票庫依 ID 版本前綴分目錄：版本與 ID 前綴不符即找不到
+            if not ticket_id.startswith(version + "-"):
+                return None
+            return {k: (list(v) if isinstance(v, list) else v) for k, v in tickets[ticket_id].items()}
+
+        def save_side_effect(ticket, path):
+            saved[ticket["id"]] = ticket
+
+        def path_side_effect(*a):
+            return str(tmp_path / f"{a[-1]}.md")
+
+        args = Mock()
+        args.child_id = self.CHILD
+        args.new_parent_id = new_parent_id
+        args.clear = clear
+        args.version = "3.10.0"
+        m = "ticket_system.commands.track_relations."
+        with patch(m + "load_ticket", side_effect=load_side_effect), \
+                patch(m + "save_ticket", side_effect=save_side_effect), \
+                patch(m + "get_ticket_path", side_effect=path_side_effect), \
+                patch(m + "resolve_ticket_path", side_effect=path_side_effect), \
+                patch(m + "git_utils.commit_ticket_mds_reporting", return_value=False):
+            result = execute_set_parent(args, "3.10.0")
+        return result, saved
+
+    def test_clear_removes_child_from_cross_version_old_parent(self, tmp_path):
+        result, saved = self._run(tmp_path, None, True)
+
+        assert result == 0
+        assert saved[self.OLD_PARENT]["children"] == ["3.9.0-W1-364.2"]
+        assert saved[self.CHILD]["parent_id"] is None
+
+    def test_repoint_moves_child_between_parents(self, tmp_path):
+        result, saved = self._run(tmp_path, self.NEW_PARENT, False)
+
+        assert result == 0
+        assert self.CHILD not in saved[self.OLD_PARENT]["children"]
+        assert saved[self.NEW_PARENT]["children"] == [self.CHILD]
+        assert saved[self.CHILD]["parent_id"] == self.NEW_PARENT
+
+
+class TestSetParentCrossVersionNewParent:
+    """set-parent 指向跨版本新父票（子票 3.10.0、新父票 3.9.0）"""
+
+    PARENT = "3.9.0-W1-364"
+    CHILD = "3.10.0-W1-119"
+
+    def _set_parent(self, store, tmp_path, new_parent_id, clear):
+        """依序可重複呼叫的 set-parent；store 為跨呼叫共用的票庫（依 ID 版本前綴分目錄）。"""
+        saved = []
+
+        def load_side_effect(version, ticket_id):
+            if not ticket_id.startswith(version + "-") or ticket_id not in store:
+                return None
+            return {k: (list(v) if isinstance(v, list) else v) for k, v in store[ticket_id].items()}
+
+        def save_side_effect(ticket, path):
+            store[ticket["id"]] = ticket
+            saved.append(ticket["id"])
+
+        def path_side_effect(*a):
+            return str(tmp_path / f"{a[-1]}.md")
+
+        args = Mock()
+        args.child_id = self.CHILD
+        args.new_parent_id = new_parent_id
+        args.clear = clear
+        args.version = "3.10.0"
+        m = "ticket_system.commands.track_relations."
+        with patch(m + "load_ticket", side_effect=load_side_effect), \
+                patch(m + "save_ticket", side_effect=save_side_effect), \
+                patch(m + "get_ticket_path", side_effect=path_side_effect), \
+                patch(m + "resolve_ticket_path", side_effect=path_side_effect), \
+                patch(m + "git_utils.commit_ticket_mds_reporting", return_value=False):
+            result = execute_set_parent(args, "3.10.0")
+        return result, saved
+
+    def _store(self, with_parent=True):
+        store = {self.CHILD: {"id": self.CHILD, "status": "pending", "parent_id": None}}
+        if with_parent:
+            store[self.PARENT] = {"id": self.PARENT, "status": "pending", "children": [self.CHILD]}
+        return store
+
+    def test_cross_version_new_parent_is_linked(self, tmp_path):
+        store = self._store()
+        store[self.PARENT]["children"] = []
+
+        result, _ = self._set_parent(store, tmp_path, self.PARENT, False)
+
+        assert result == 0
+        assert store[self.CHILD]["parent_id"] == self.PARENT
+        assert store[self.PARENT]["children"] == [self.CHILD]
+
+    def test_missing_new_parent_is_rejected_without_writes(self, tmp_path):
+        store = self._store(with_parent=False)
+
+        result, saved = self._set_parent(store, tmp_path, self.PARENT, False)
+
+        assert result == 1
+        assert saved == []
+        assert store[self.CHILD]["parent_id"] is None
+
+    def test_link_then_clear_leaves_no_residual_child(self, tmp_path):
+        store = self._store()
+        store[self.PARENT]["children"] = [self.CHILD]  # 模擬 364 殘留
+
+        assert self._set_parent(store, tmp_path, self.PARENT, False)[0] == 0
+        assert self._set_parent(store, tmp_path, None, True)[0] == 0
+
+        assert self.CHILD not in store[self.PARENT]["children"]
+        assert store[self.CHILD]["parent_id"] is None

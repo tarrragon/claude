@@ -571,14 +571,14 @@ Ticket 的 `what` / `how` 含以下任一特徵即屬於驗證類：
 | 5 | 本線佇列的票被移給他線時，已開工的由本線直接交接給接手線 | `<skill>/SKILL.md` §1〈線空出時移票〉 |
 | 6 | 驗收需要本線的分支先合併時，由本線自行合併，結果直接傳給驗收方 | `<skill>/SKILL.md` §1〈驗收需要他線的分支先合併〉 |
 | 7 | 非票面的修改一律在 worktree 做；閘門紅燈時先在 main 跑同一個失敗測試，判定是 main 既有回歸還是本分支造成 | `<skill>/SKILL.md` §3；`<skill>/references/shared-resources.md` §1、§4 |
-| 7a | 合併閘門持有名額期間，或主控通知暫停推送時，只推只改票面的 commit，其他檔案先不推 main，至主控解除 | `<skill>/references/shared-resources.md` §1〈暫停推送的寫法〉 |
+| 7a | 合併閘門持有名額期間，非票面檔推進 main 會被 reference-transaction 守衛擋下，被擋時等閘門釋放名額；主控通知暫停推送時同樣停推非票面 commit，至主控解除 | `<skill>/references/shared-resources.md` §1〈暫停推送的寫法〉；`.claude/hooks/git-ref-transaction-content-guard.py` |
 | 8 | 合併後在主 checkout 收尾 complete 時以 PM 身份申報（先 set-who，再 complete --as） | 本檔〈PM 側 worktree 合入與驗收三軸（強制）〉 |
 | 9 | 階段收尾時在所持票寫〈階段收尾狀態〉並回報主控 | `<skill>/references/wrap-up-and-handoff.md` §1、§2 |
 | 10 | 主軸不變時（續做、轉階段、context 達門檻），收尾後在原 session `/clear`，不關閉重開 | `<skill>/references/session-naming.md` §1、§4 |
 | 11 | 寫有程式讀者的行（等用戶標記、等候標記、解除行）時守格式約定 | `<skill>/references/line-continuity.md` §2 |
 | 12 | 回合結束時佇列還有可做的票就續做；不能續做時，在所持票寫等用戶或等候標記並傳訊主控 | `<skill>/references/line-continuity.md` §2〈等候〉 |
 
-**第 7a 條與強制層的銜接**：目前靠線自律。合併閘門持有名額期間由 reference-transaction 守衛阻擋非豁免檔推進 target 分支的強制層落地時，實作該守衛的票同步把本條出處改為該守衛，本條改寫為「被守衛擋下時等閘門釋放名額」。
+**第 7a 條與強制層的銜接**：已落地。合併閘門持有名額期間，reference-transaction 守衛阻擋非豁免檔推進閘門 target 分支，被擋時等閘門釋放名額。只對同 repo 生效：holder 的 cwd 與本次交易的 git common dir 相同才算持有，他 repo 的 holder 不判定，holder.cwd 無法解析時放行並寫 stderr 與日誌。豁免範圍：只改票面（豁免清單內路徑）的 commit、閘門自身的寫入（`CLAUDE_SLOT_HELD_BY` 等於 holder pid）、無存活 holder 時的提交。逃生閥：命令前加環境變數 `MERGE_GATE_HOLDER_BYPASS_REASON=<理由>`，理由非空才放行，並寫 stderr 與日誌；holder 檔不可讀時同樣放行並寫 stderr 與日誌。豁免清單只有一份來源：`merge_gate.RETRY_REUSE_EXEMPT_GLOBS`，守衛直接載入該清單，不另存副本。
 
 **第 12 條的「可做」**：票的 blockedBy 已全部完成、不在等用戶或等他方結果、檔案不與他線在途的票衝突。三項都成立就續做，不等主控再派。
 
@@ -602,6 +602,8 @@ Ticket 的 `what` / `how` 含以下任一特徵即屬於驗證類：
 
 ---
 
+**Last Updated**: 2026-12-10
+**Version**: 4.41.0 - 第 7a 條改由 reference-transaction 守衛強制：主張改為被擋時等閘門釋放名額，出處加守衛檔，〈第 7a 條與強制層的銜接〉改寫為已落地敘述（豁免範圍、逃生閥、豁免清單單一來源）
 **Last Updated**: 2026-12-04
 **Version**: 4.40.0 - 新增〈分線時線的義務（強制）〉：線要遵守的 12 條規則（含新增的第 12 條「回合結束時續做或寫標記」與第 7a 條閘門持有期間暫停推送），每條只寫主張並路由到 multi-session-orchestration 的出處；第 7a 條寫明強制層落地前靠線自律
 **Last Updated**: 2026-11-19

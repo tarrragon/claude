@@ -193,8 +193,10 @@ def _check_children_recursive(children_ids: List[str], version: str, visited: Op
             continue
         visited.add(child_id)
 
-        # 載入子任務
-        child_ticket = load_ticket(version, child_id)
+        # 載入子任務：以子票自身 ID 的版本載入，取不到才退回父票版本
+        child_ticket = load_ticket(
+            extract_version_from_ticket_id(child_id) or version, child_id
+        )
         if not child_ticket:
             incomplete.append(f"找不到檔案：{child_id}")
             continue
@@ -936,10 +938,9 @@ def run_audit(ticket_id: str, version: Optional[str] = None) -> AuditReport:
     """
     # 解析版本號
     if version is None:
-        try:
-            version = resolve_version(None)
-        except ValueError as e:
-            raise ValueError(f"無法解析版本號：{e}")
+        version = extract_version_from_ticket_id(ticket_id)
+        if not version:
+            raise ValueError(f"無法由票號解析版本號：{ticket_id}")
 
     # 載入 Ticket
     ticket = load_ticket(version, ticket_id)

@@ -19,8 +19,8 @@ from lib.ticket_id_pattern import (
 # 括號（即句中位置），改用 placeholder 取代而非清空，避免留下無主詞的
 # 斷句（見 strip_project_specific_info）。
 PROJECT_SPECIFIC_PATTERNS = [
-    (r"\b\d+\.\d+\.\d+-W\d+-\d+\b", "某票"),   # 完整格式 Ticket ID
-    (r"\bW\d+-\d+\b", "某票"),                  # 短格式 Ticket（省略版本前綴）
+    (_VERSIONED_TICKET_RE.pattern, "某票"),   # 完整格式 Ticket ID
+    (_BARE_TICKET_RE.pattern, "某票"),         # 短格式 Ticket（省略版本前綴）
     (r"\bv\d+\.\d+\.\d+\b", "某版本"),         # 版本號: v0.2.0（框架自身版本保留，見 framework_version_set）
     (r"\bWave\s*\d+\b", "某 Wave"),            # Wave 5
     (r"\b0\.\d+\.\d+\b", "某版本"),            # 裸版本: 0.2.0

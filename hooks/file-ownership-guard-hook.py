@@ -38,7 +38,11 @@ from lib.hook_ticket import (
     extract_where_files_from_frontmatter,
     scan_ticket_files_by_version,
 )
-from lib.ticket_id_pattern import MATCH_GROUPED_STR, extract_ticket_id_anchored
+from lib.ticket_id_pattern import (
+    MATCH_GROUPED_STR,
+    extract_ticket_id_anchored,
+    prompt_ticket_line,
+)
 
 # 讀寫意圖標記剝離改 import ticket_system 共用實作（比照
 # parallel-suggestion-hook.py 的落地方式）：PEP 723 單檔限制的是依賴解析，
@@ -90,6 +94,29 @@ CONFLICT_TYPE_NONE = "none"
 # pending 的票還沒有人在改，派發時不算衝突。
 ACTIVE_STATUSES = {"in_progress"}
 
+# 重疊層級：file = 同一檔且至少一方寫入（完整衝突區塊）；
+# dir = 目錄項對目錄下的檔，或聚合檔重疊（降級為警告末尾一行）
+OVERLAP_FILE = "file"
+OVERLAP_DIR = "dir"
+
+# 聚合檔：多張票常態共寫、各改不同段，重疊不代表爭用同一段內容。
+# 路徑為 normalize_path 後的小寫形式；定義一次，判定只經 _is_aggregate_file。
+AGGREGATE_FILES_EXACT = frozenset({
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".claude/hooks/tests/conftest.py",
+    ".claude/lib/__init__.py",
+})
+# 各層索引與變更記錄（任何目錄下的同名檔）
+AGGREGATE_BASENAMES = frozenset({"readme.md", "index.md", "changelog.md"})
+
+# 目錄層重疊行最多列出的票數（其餘以「等 N 張」收斂，控制警告長度）
+DIR_OVERLAP_MAX_TICKETS = 5
+
+# status 前置篩選：只讀 frontmatter 開頭這麼多行，找 status 欄位
+STATUS_PEEK_MAX_LINES = 80
+_STATUS_LINE_RE = re.compile(r"^status:\s*['\"]?([A-Za-z_]+)['\"]?\s*$")
+
 
 # ============================================================================
 # 資料結構
@@ -106,17 +133,23 @@ class ConflictInfo:
     common_parent_id: Optional[str] = None
     target_parent_id: Optional[str] = None
     other_parent_id: Optional[str] = None
+    overlap_level: str = OVERLAP_FILE
 
 
 @dataclass
 class TicketInfo:
-    """Ticket 的基本資訊"""
+    """Ticket 的基本資訊
+
+    where_files 為規範化路徑清單；is_write 為路徑 -> 是否寫入
+    （同路徑多筆標記取 OR；未標記視為寫入）。
+    """
     ticket_id: str
     version: str
     wave: int
     status: str
     parent_id: Optional[str] = None
     where_files: list[str] = field(default_factory=list)
+    is_write: dict[str, bool] = field(default_factory=dict)
 
 
 # ============================================================================
@@ -196,13 +229,30 @@ def _parse_ticket_files(
     Returns:
         list[str]: 規範化後的檔案清單（空時返回 []）
     """
+    return list(_parse_ticket_entries(frontmatter, logger))
+
+
+def _parse_ticket_entries(
+    frontmatter: dict | None,
+    logger: logging.Logger
+) -> dict[str, bool]:
+    """提取 where.files 並保留讀寫意圖：規範化路徑 -> 是否寫入
+
+    僅明示 `::read` 視為唯讀；未標記與 `::write` 視為寫入（保守，與
+    衝突偵測舊行為一致）。同路徑多筆取 OR（任一筆寫入即寫入）。
+    """
     raw_files = extract_where_files_from_frontmatter(frontmatter)
     if not raw_files:
-        return []
+        return {}
 
-    stripped = [_strip_intent_marker(f) for f in raw_files]
-    normalized = [normalize_path(f) for f in stripped if f]
-    return [f for f in normalized if f]
+    entries: dict[str, bool] = {}
+    for raw in raw_files:
+        path, override = parse_file_intent(raw)
+        normalized = normalize_path(path) if path else ""
+        if not normalized:
+            continue
+        entries[normalized] = entries.get(normalized, False) or override != "read"
+    return entries
 
 
 def _classify_conflict_type(
@@ -289,7 +339,7 @@ def extract_ticket_id(input_data: dict) -> Optional[str]:
     if not isinstance(prompt, str) or not prompt.strip():
         return None
 
-    ticket_id = extract_ticket_id_anchored(prompt.strip().splitlines()[0])
+    ticket_id = extract_ticket_id_anchored(prompt_ticket_line(prompt))
     if not ticket_id:
         return None
 
@@ -388,7 +438,8 @@ def _build_ticket_info(
     if status not in ACTIVE_STATUSES:
         return None
 
-    normalized_files = _parse_ticket_files(frontmatter, logger)
+    entries = _parse_ticket_entries(frontmatter, logger)
+    normalized_files = list(entries)
     if not normalized_files:
         logger.debug("Ticket %s 無有效 where.files，跳過", ticket_id)
         return None
@@ -402,8 +453,32 @@ def _build_ticket_info(
         wave=wave,
         status=status,
         parent_id=parent_id,
-        where_files=normalized_files
+        where_files=normalized_files,
+        is_write=entries
     )
+
+
+def _peek_status(ticket_file: Path, logger: logging.Logger) -> Optional[str]:
+    """輕量讀取 frontmatter 的 status 欄位（不做 YAML 解析）
+
+    只掃 frontmatter 開頭至多 STATUS_PEEK_MAX_LINES 行；找不到、格式不符或
+    讀檔失敗一律回 None，由呼叫端退回完整解析（fail-safe：不因前置篩選
+    漏掉 in_progress 票）。
+    """
+    try:
+        with ticket_file.open("r", encoding="utf-8") as fh:
+            if fh.readline().strip() != "---":
+                return None
+            for _ in range(STATUS_PEEK_MAX_LINES):
+                line = fh.readline()
+                if not line or line.strip() == "---":
+                    return None
+                match = _STATUS_LINE_RE.match(line.rstrip("\n"))
+                if match:
+                    return match.group(1)
+    except (OSError, UnicodeDecodeError) as e:
+        logger.debug("輕量讀取 status 失敗，改完整解析 %s: %s", ticket_file.name, e)
+    return None
 
 
 def _process_ticket_file(
@@ -434,6 +509,11 @@ def _process_ticket_file(
     if not _should_include_ticket(
         ticket_id, target_ticket_id, target_version, target_wave, logger
     ):
+        return None
+
+    # 前置篩選：非 in_progress 的票不做 YAML 完整解析
+    peeked_status = _peek_status(ticket_file, logger)
+    if peeked_status is not None and peeked_status not in ACTIVE_STATUSES:
         return None
 
     try:
@@ -542,12 +622,67 @@ def detect_path_conflicts(where_files: list[str], other_files: list[str]) -> lis
     return conflicts
 
 
+def _is_aggregate_file(path: str) -> bool:
+    """判斷規範化路徑是否為聚合檔（見 AGGREGATE_FILES_EXACT / AGGREGATE_BASENAMES）"""
+    return path in AGGREGATE_FILES_EXACT or path.rsplit("/", 1)[-1] in AGGREGATE_BASENAMES
+
+
+def classify_overlaps(
+    target_entries: dict[str, bool],
+    other_entries: dict[str, bool]
+) -> tuple[list[str], list[str]]:
+    """依判準分類兩票 where.files 重疊，回傳 (檔案層, 目錄層)
+
+    - 雙方都唯讀：不算重疊
+    - 同一檔且至少一方寫入、非聚合檔：檔案層（完整警告）
+    - 目錄項對目錄下的檔，或聚合檔重疊：目錄層（降級；記錄較短的路徑）
+    同一目標路徑若同時命中兩層，歸檔案層。
+
+    Args:
+        target_entries: 目標票 路徑 -> 是否寫入
+        other_entries: 對方票 路徑 -> 是否寫入
+
+    Returns:
+        tuple: (檔案層重疊路徑, 目錄層重疊路徑)，皆去重、保持順序
+    """
+    file_level: list[str] = []
+    dir_level: list[str] = []
+
+    for path_a, write_a in target_entries.items():
+        found_file = False
+        dir_anchors: list[str] = []
+
+        for path_b, write_b in other_entries.items():
+            if not (write_a or write_b):
+                continue
+
+            if path_a == path_b:
+                if _is_aggregate_file(path_a):
+                    dir_anchors.append(path_a)
+                else:
+                    found_file = True
+                    break
+            elif path_b.startswith(path_a + "/"):
+                dir_anchors.append(path_a)
+            elif path_a.startswith(path_b + "/"):
+                dir_anchors.append(path_b)
+
+        if found_file:
+            file_level.append(path_a)
+        else:
+            for anchor in dir_anchors:
+                if anchor not in dir_level:
+                    dir_level.append(anchor)
+
+    return file_level, dir_level
+
+
 def _read_target_ticket(
     target_ticket_id: str,
     project_root: Path,
     logger: logging.Logger
-) -> tuple[list[str], str | None] | tuple[None, None]:
-    """讀取並提取目標 Ticket 的 where.files 和 parent_id
+) -> tuple[dict[str, bool], str | None] | tuple[None, None]:
+    """讀取並提取目標 Ticket 的 where.files（含讀寫意圖）和 parent_id
 
     Args:
         target_ticket_id: 派發目標的 Ticket ID
@@ -555,7 +690,7 @@ def _read_target_ticket(
         logger: 日誌物件
 
     Returns:
-        tuple: (where_files, parent_id) 或 (None, None) 如果讀取失敗
+        tuple: (路徑 -> 是否寫入, parent_id) 或 (None, None) 如果讀取失敗
     """
     try:
         target_file = find_ticket_file(target_ticket_id, project_root, logger)
@@ -567,13 +702,13 @@ def _read_target_ticket(
         if not target_frontmatter:
             return None, None
 
-        target_where_files = _parse_ticket_files(target_frontmatter, logger)
-        if not target_where_files:
+        target_entries = _parse_ticket_entries(target_frontmatter, logger)
+        if not target_entries:
             logger.debug("目標 Ticket %s 無 where.files", target_ticket_id)
             return None, None
 
         target_parent_id = target_frontmatter.get("parent_id")
-        return target_where_files, target_parent_id
+        return target_entries, target_parent_id
 
     except Exception as e:
         logger.error("讀取目標 Ticket %s 失敗: %s", target_ticket_id, e)
@@ -582,15 +717,15 @@ def _read_target_ticket(
 
 def _build_conflicts(
     target_ticket_id: str,
-    target_where_files: list[str],
+    target_entries: dict[str, bool],
     target_parent_id: str | None,
     active_tickets: list[TicketInfo]
 ) -> list[ConflictInfo]:
-    """建立衝突資訊清單
+    """建立衝突資訊清單（檔案層與目錄層各自成一筆 ConflictInfo）
 
     Args:
         target_ticket_id: 派發目標 Ticket ID
-        target_where_files: 目標 Ticket 的 where.files
+        target_entries: 目標 Ticket 的 where.files（路徑 -> 是否寫入）
         target_parent_id: 目標 Ticket 的 parent_id
         active_tickets: 同 Wave 活躍 Ticket 清單
 
@@ -600,8 +735,8 @@ def _build_conflicts(
     conflicts = []
 
     for ticket in active_tickets:
-        conflicting_files = detect_path_conflicts(target_where_files, ticket.where_files)
-        if not conflicting_files:
+        file_level, dir_level = classify_overlaps(target_entries, ticket.is_write)
+        if not file_level and not dir_level:
             continue
 
         conflict_type, is_parent_child, common_parent_id = _classify_conflict_type(
@@ -611,16 +746,20 @@ def _build_conflicts(
             ticket.parent_id
         )
 
-        conflicts.append(ConflictInfo(
-            target_ticket_id=target_ticket_id,
-            conflicting_ticket_id=ticket.ticket_id,
-            conflicting_files=conflicting_files,
-            is_parent_child=is_parent_child,
-            conflict_type=conflict_type,
-            common_parent_id=common_parent_id,
-            target_parent_id=target_parent_id,
-            other_parent_id=ticket.parent_id
-        ))
+        for level, paths in ((OVERLAP_FILE, file_level), (OVERLAP_DIR, dir_level)):
+            if not paths:
+                continue
+            conflicts.append(ConflictInfo(
+                target_ticket_id=target_ticket_id,
+                conflicting_ticket_id=ticket.ticket_id,
+                conflicting_files=paths,
+                is_parent_child=is_parent_child,
+                conflict_type=conflict_type,
+                common_parent_id=common_parent_id,
+                target_parent_id=target_parent_id,
+                other_parent_id=ticket.parent_id,
+                overlap_level=level
+            ))
 
     return conflicts
 
@@ -641,10 +780,10 @@ def find_file_ownership_conflicts(
         list[ConflictInfo]: 衝突清單
     """
     # 讀取目標 Ticket
-    target_where_files, target_parent_id = _read_target_ticket(
+    target_entries, target_parent_id = _read_target_ticket(
         target_ticket_id, project_root, logger
     )
-    if target_where_files is None:
+    if target_entries is None:
         return []
 
     # 掃描活躍 Ticket
@@ -656,7 +795,7 @@ def find_file_ownership_conflicts(
     # 建立衝突清單
     conflicts = _build_conflicts(
         target_ticket_id,
-        target_where_files,
+        target_entries,
         target_parent_id,
         active_tickets
     )
@@ -730,6 +869,21 @@ def _format_action_items(conflicts: list[ConflictInfo]) -> list[str]:
     return lines
 
 
+def _format_dir_overlap_line(dir_conflicts: list[ConflictInfo]) -> str:
+    """格式化目錄層重疊的單行摘要（對象票號 + 目錄）；無則回空字串"""
+    if not dir_conflicts:
+        return ""
+
+    shown = dir_conflicts[:DIR_OVERLAP_MAX_TICKETS]
+    items = [
+        f"{c.conflicting_ticket_id}（{', '.join(c.conflicting_files[:2])}）"
+        for c in shown
+    ]
+    extra = len(dir_conflicts) - len(shown)
+    suffix = f" 等 {len(dir_conflicts)} 張" if extra > 0 else ""
+    return "目錄層重疊（僅提示，未必爭用同一檔）：" + "；".join(items) + suffix
+
+
 def format_conflict_warning(
     target_ticket_id: str,
     conflicts: list[ConflictInfo]
@@ -753,6 +907,14 @@ def format_conflict_warning(
     if not conflicts:
         return ""
 
+    file_conflicts = [c for c in conflicts if c.overlap_level != OVERLAP_DIR]
+    dir_conflicts = [c for c in conflicts if c.overlap_level == OVERLAP_DIR]
+    dir_line = _format_dir_overlap_line(dir_conflicts)
+
+    if not file_conflicts:
+        return f"[檔案所有權提示] Ticket {target_ticket_id} {dir_line}"
+
+    conflicts = file_conflicts
     lines = [
         MSG_WARNING_HEADER,
         MSG_WARNING_TITLE,
@@ -785,6 +947,9 @@ def format_conflict_warning(
     max_length = 2000
     if len(message) > max_length:
         message = message[:max_length - 20] + "\n[訊息已截斷...]"
+
+    if dir_line:
+        message += "\n" + dir_line
 
     return message
 

@@ -61,7 +61,7 @@ def _setup(tmp_path, files):
     ep = claude_dir / "error-patterns"
     impl = ep / "implementation"
     impl.mkdir(parents=True)
-    (ep / "README.md").write_text(_README, encoding="utf-8")
+    (ep / "INDEX.md").write_text(_README, encoding="utf-8")
     for name, content in files.items():
         (impl / name).write_text(content, encoding="utf-8")
     return claude_dir
@@ -141,6 +141,6 @@ def test_cli_refresh_write(tmp_path, capsys):
     })
     rc = main(["sync", "--refresh", "--write", "--claude-dir", str(claude_dir)])
     assert rc == 0
-    text = (claude_dir / "error-patterns/README.md").read_text(encoding="utf-8")
+    text = (claude_dir / "error-patterns/INDEX.md").read_text(encoding="utf-8")
     assert _row_line(text, "IMP-001") == "| IMP-001 | 內文標題 | 高 | v0.1.0 |"
     assert _row_line(text, "IMP-002") == "| IMP-002 | 索引獨有標題 | 中 | v0.1.1 |"

@@ -77,6 +77,16 @@ def isolate_project_root():
 
 
 @pytest.fixture(autouse=True)
+def isolate_slot_lock_dir(tmp_path, monkeypatch):
+    """每測試把名額目錄導到 tmp，測試與其子程序不讀寫真實 ~/.cache/claude-slot。
+
+    Why：reference-transaction 守衛會讀名額 holder 判斷閘門持有；全域目錄的真實 holder
+    不應影響 hooks 測試（3.9.0-W1-087 第一版因此誤攔 fixture repo 推進）。
+    """
+    monkeypatch.setenv("CLAUDE_SLOT_LOCK_DIR", str(tmp_path / "claude-slot-isolated"))
+
+
+@pytest.fixture(autouse=True)
 def clear_caller_effort(monkeypatch):
     """清除呼叫者的 CLAUDE_EFFORT，使測試紅綠不取決於呼叫者環境。
 

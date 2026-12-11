@@ -17,7 +17,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from ticket_system.constants import PRIORITY_LEVELS, TICKET_TYPES
+from ticket_system.constants import BACKLOG_VERSION, PRIORITY_LEVELS, TICKET_TYPES
 from ticket_system.lib.git_utils import EXIT_AUTO_COMMIT_FAILED
 from ticket_system.lib.file_conflict import parse_file_intent
 from ticket_system.lib.list_args import expand_list_arg
@@ -45,10 +45,16 @@ from ticket_system.lib.command_lifecycle_messages import (
     CreateMessages,
     format_msg,
 )
-from ticket_system.lib.command_tracking_messages import TrackMessages
+from ticket_system.lib.command_tracking_messages import (
+    CreateCollisionMessages,
+    TrackMessages,
+)
 from ticket_system.lib.ambiguous_prefix import register_ambiguous_prefix
 from ticket_system.lib.acceptance_parser import parse_acceptance_items
-from ticket_system.lib.ticket_id_allocator import resolve_ticket_id_and_wave
+from ticket_system.lib.ticket_id_allocator import (
+    resolve_id_prefix_version,
+    resolve_ticket_id_and_wave,
+)
 from ticket_system.lib.field_validators import (
     build_decision_tree_path,
     check_when_blocked_by_consistency,
@@ -74,6 +80,7 @@ from ticket_system.lib.constants import (
     DEFAULT_UNDEFINED_VALUE,
 )
 from ticket_system.lib import dedup_runner
+from ticket_system.lib.file_conflict import no_write_entry_hint
 from ticket_system.lib.where_overlap import print_where_overlap_hint
 from ticket_system.lib.tdd_sequence import suggest_tdd_sequence
 from ticket_system.lib.ticket_builder import (
@@ -81,6 +88,7 @@ from ticket_system.lib.ticket_builder import (
     create_ticket_frontmatter,
     create_ticket_body,
     insert_dedup_record,
+    ticket_id_in_use,
     update_parent_children,
     update_source_spawned_tickets,
     validate_create_checklist,
@@ -259,7 +267,9 @@ def _parse_cli_args_to_config(
     # 如果是子任務，載入父 Ticket 以繼承欄位
     parent_ticket: Optional[Dict[str, Any]] = None
     if args.parent:
-        parent_ticket = load_ticket(version, args.parent)
+        parent_ticket = load_ticket(
+            extract_version_from_ticket_id(args.parent) or version, args.parent
+        )
 
     # 若有 TDD Phase 順序，取第一個 Phase 作為初始階段
     tdd_phase = tdd_result.phases[0] if tdd_result.phases else None
@@ -687,7 +697,8 @@ def _build_and_save_ticket(
     # （quality-baseline 規則 4：異常必須可觀測）。顯式 --seq 模式已在更早的
     # resolve_ticket_id_and_wave 檢查過存在性，故此處命中只會是 auto-seq
     # 計算出撞號候選值（並行 create race 的殘跡）。
-    if ticket_path.exists():
+    # 全域存在性：票 migrate 後 ID 不變、檔案在其他版本目錄，ticket_path 查不到
+    if ticket_path.exists() or ticket_id_in_use(ticket_id):
         sys.stderr.write(
             f"[ERROR] _build_and_save_ticket: ticket {ticket_id} 目標路徑已存在"
             f"（{ticket_path}），拒絕覆寫。可能為並行 create 撞號（跨 worktree /"
@@ -714,6 +725,70 @@ def _build_and_save_ticket(
     return ticket
 
 
+def _bump_ticket_id(ticket_id: str) -> str:
+    """遞增票號最後一段數字（根票 seq 或子票 child seq），直到未被占用。"""
+    match = re.match(r"^(.*?)(\d+)$", ticket_id)
+    if match is None:
+        return ticket_id
+    prefix, digits = match.group(1), match.group(2)
+    number, width = int(digits), len(digits)
+    candidate = ticket_id
+    while ticket_id_in_use(candidate) or candidate == ticket_id:
+        number += 1
+        candidate = f"{prefix}{number:0{width}d}"
+    return candidate
+
+
+def _print_collision_envelope(hint: str) -> None:
+    print(format_error(ErrorEnvelope(
+        component=CreateCollisionMessages.COMPONENT,
+        action=CreateCollisionMessages.ACTION,
+        errno=CreateCollisionMessages.ERRNO,
+        hint=hint,
+    )))
+
+
+def _persist_with_collision_retry(
+    args: argparse.Namespace,
+    version: str,
+    ticket_id: str,
+    wave: int,
+    tdd_result: Any,
+) -> int:
+    """持久化並處理撞號：自動配號時撞號回 error envelope 並換號重試一次。
+
+    顯式 --seq 不重試（尊重使用者指定）；重試仍撞即以 envelope 失敗並回傳 1。
+    """
+    config = _parse_cli_args_to_config(args, version, ticket_id, wave, tdd_result)
+    if config is None:
+        return 1
+    try:
+        return _persist_and_report(args, config, version, ticket_id, tdd_result)
+    except FileExistsError as first:
+        auto_seq = bool(args.parent) or args.seq is None
+        if not auto_seq:
+            _print_collision_envelope(format_msg(
+                CreateCollisionMessages.EXPLICIT_SEQ_HINT,
+                ticket_id=ticket_id, reason=first,
+            ))
+            return 1
+        new_id = _bump_ticket_id(ticket_id)
+        _print_collision_envelope(format_msg(
+            CreateCollisionMessages.RETRY_HINT, ticket_id=ticket_id, new_id=new_id,
+        ))
+    args.resolved_ticket_id = new_id
+    config = _parse_cli_args_to_config(args, version, new_id, wave, tdd_result)
+    if config is None:
+        return 1
+    try:
+        return _persist_and_report(args, config, version, new_id, tdd_result)
+    except FileExistsError as second:
+        _print_collision_envelope(format_msg(
+            CreateCollisionMessages.FAILED_HINT, ticket_id=new_id, reason=second,
+        ))
+        return 1
+
+
 def _update_parent_and_get_parent_info(
     args: argparse.Namespace,
     version: str,
@@ -738,7 +813,9 @@ def _update_parent_and_get_parent_info(
     if args.parent:
         if update_parent_children(version, args.parent, ticket_id):
             print(format_msg(CreateMessages.PARENT_UPDATED, parent_id=args.parent))
-            parent_info = load_ticket(version, args.parent)
+            parent_info = load_ticket(
+                extract_version_from_ticket_id(args.parent) or version, args.parent
+            )
         else:
             print(format_warning(
                 WarningMessages.PARENT_UPDATE_FAILED,
@@ -914,6 +991,10 @@ def _persist_and_report(
         ticket_id, ((ticket.get("where") or {}).get("files") or [])
     )
 
+    hint = no_write_entry_hint(ticket)
+    if hint:
+        print(hint)
+
     # 步驟 5：未帶 --parent 時提示 in_progress group
     if not args.parent:
         wave_for_hint = config.get("wave") if isinstance(config, dict) else None
@@ -1084,7 +1165,11 @@ def execute(args: argparse.Namespace) -> int:
             return 1
     else:
         # 根票：版本歸屬引導：根據 type + action 建議目標版本
-        suggestion = suggest_version_for_ticket(ticket_type, action)
+        # 明示 --version backlog 是「刻意不排版本」，不做版本歸屬引導與不符警告
+        suggestion = (
+            None if args.version == BACKLOG_VERSION
+            else suggest_version_for_ticket(ticket_type, action)
+        )
 
         if suggestion and not user_specified_version:
             suggested_ver, reason = suggestion
@@ -1160,7 +1245,13 @@ def execute(args: argparse.Namespace) -> int:
     # process / 跨 session 並行 create 會同讀相同 max seq 配出同一 ID，後寫者
     # 靜默覆寫前者。目錄級 fcntl lock 將整段臨界區序列化；lock 取得失敗時
     # graceful degradation（stderr warn + 無鎖續行），不阻斷單 process create。
-    with create_id_allocation_lock(get_tickets_dir(version)):
+    # 鎖定「票號前綴版本」的目錄：backlog 根票以 active 版本為前綴取號，須與該版本的
+    # 一般 create 序列化，否則兩邊同讀相同 max seq。無前綴版本時（無 active）退回自身目錄，
+    # 由 resolve_ticket_id_and_wave 報錯。
+    lock_version = (
+        version if args.parent else (resolve_id_prefix_version(version) or version)
+    )
+    with create_id_allocation_lock(get_tickets_dir(lock_version)):
         # Step 1: 解析版本和 Ticket ID
         resolved = resolve_ticket_id_and_wave(args, version)
         if resolved is None:
@@ -1182,13 +1273,10 @@ def execute(args: argparse.Namespace) -> int:
         ticket_type = args.type or "IMP"
         tdd_result = suggest_tdd_sequence(task_type=ticket_type)
 
-        # Step 2: CLI 參數轉換為 TicketConfig
-        config = _parse_cli_args_to_config(args, version, ticket_id, wave, tdd_result)
-        if config is None:
-            return 1
-
-        # Step 3: 驗證 blockedBy + 重複偵測 + 持久化 + 輸出
-        rc = _persist_and_report(args, config, version, ticket_id, tdd_result)
+        # Step 2 + 3: CLI 參數轉 TicketConfig、驗證、持久化、輸出；
+        # 撞號時回 error envelope 並換號重試一次（換號後的票號寫回 args）
+        rc = _persist_with_collision_retry(args, version, ticket_id, wave, tdd_result)
+        ticket_id = getattr(args, "resolved_ticket_id", None) or ticket_id
 
     dry_run = bool(getattr(args, "dry_run", False))
 

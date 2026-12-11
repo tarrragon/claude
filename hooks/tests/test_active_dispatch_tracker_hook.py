@@ -32,6 +32,18 @@ _hook = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_hook)
 
 
+class TestReadonlyDispatchModeHeader:
+    """464.2：首行 Dispatch-Mode 宣告時改讀第二行（含正向對照）"""
+
+    def test_readonly_header_reads_second_line_ticket(self):
+        p = "Dispatch-Mode: readonly\nTicket: 1.0.0-W2-001.2\n審查"
+        assert _hook.extract_ticket_id(p, "") == "1.0.0-W2-001.2"
+
+    def test_normal_first_line_unchanged(self):
+        p = "Ticket: 1.0.0-W2-001\nDispatch-Mode: readonly"
+        assert _hook.extract_ticket_id(p, "") == "1.0.0-W2-001"
+
+
 # ---------------------------------------------------------------------------
 # helper
 # ---------------------------------------------------------------------------

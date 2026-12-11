@@ -157,6 +157,17 @@ HOOK_TICKET_REMINDER = """本票觸及 hooks 目錄，acceptance 中 hook 模板
 產生路徑盤點表於建票時寫入 how.strategy（先於 acceptance），派發前確認存在，執行中只在發現新路徑時補列；格式見 .claude/pm-rules/ticket-body-schema.md「防護類 ticket」節。"""
 
 
+# 結案前提前移（措辭對齊 agent-dispatch-template.md〈結案前提清單〉）：
+# IMP 於 Phase 4 留多視角審查證據；ANA 結案閘門必填項。各一行，守 PROMPT_LINE_LIMIT。
+IMP_MULTI_VIEW_LINE = (
+    "Phase 4 須執行多視角審查（/parallel-evaluation 或等價），審查結論與證據寫入 Solution。"
+)
+ANA_CLOSING_GATE_LINE = (
+    "結案閘門必填：Problem Analysis 不留 placeholder、Solution 平鋪 `multi_view_status`、"
+    "Spawn 落地確認、`### 自檢結果`。"
+)
+_TYPE_LINE_BY_TICKET_TYPE = {"IMP": IMP_MULTI_VIEW_LINE, "ANA": ANA_CLOSING_GATE_LINE}
+
 # 含測試 acceptance 的 IMP 票加一行：修改產品碼前先實跑紅燈。
 # 推論出口限於環境無法執行並須寫明原因與命令；出口不設條件時，
 # 「先改產品碼、事後把紅燈標為推論」會成為不違規的路徑。
@@ -319,6 +330,7 @@ def build_skeleton(
     require_red_run: bool = False,
     test_entries=(),
     gate_checks=(),
+    ticket_type: str = "",
 ) -> str:
     """依 `kind` 產生骨架文字（review 變體不含 claim/收尾協議）。
 
@@ -346,6 +358,10 @@ def build_skeleton(
             ticket_id=ticket_id, agent_name=agent_name, pre_commit=pre_commit
         ),
     )
+
+    type_line = _TYPE_LINE_BY_TICKET_TYPE.get(ticket_type)
+    if type_line:
+        skeleton = skeleton.replace(_RED_RUN_ANCHOR, f"{type_line}\n{_RED_RUN_ANCHOR}", 1)
 
     if require_red_run:
         skeleton = skeleton.replace(

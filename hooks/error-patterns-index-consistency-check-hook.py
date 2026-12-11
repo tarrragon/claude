@@ -9,7 +9,7 @@ Error Patterns Index Consistency Check Hook - README 索引與目錄一致性檢
 觸發時機: SessionStart
 模式: 提醒為主（不阻擋操作，比照 file-size-guardian-hook.py）
 
-掃描 .claude/error-patterns/ 各分類目錄的實際檔案清單，比對 README.md
+掃描 .claude/error-patterns/ 各分類目錄的實際檔案清單，比對 INDEX.md
 「現有模式」章節各分類表格的 ID 欄位，做五項比對：
 
 1. 目錄 -> 索引：檔名推出的 ID 不在 README（新模式未入索引）
@@ -370,7 +370,7 @@ def parse_frozen_registry(methodology_path: Path):
 
 
 def collect_readme_id_counts(readme_path: Path) -> Counter:
-    """解析 README.md「現有模式」表格列出的 ID 計數（保留重複列，不合併）。
+    """解析 INDEX.md「現有模式」表格列出的 ID 計數（保留重複列，不合併）。
 
     與 collect_readme_ids 共用同一抽取樣式（README_ROW_PATTERN），差異在
     collect_readme_ids 回傳 set 會在解析當下合併同 ID 多列，看不見重複列
@@ -384,7 +384,7 @@ def collect_readme_id_counts(readme_path: Path) -> Counter:
 
 
 def collect_readme_ids(readme_path: Path) -> set:
-    """解析 README.md「現有模式」表格列出的 ID 集合。"""
+    """解析 INDEX.md「現有模式」表格列出的 ID 集合。"""
     return set(collect_readme_id_counts(readme_path))
 
 
@@ -480,19 +480,19 @@ def format_report(result: dict, frozen_error: str = None) -> str:
         return ""
 
     lines.append("=" * 60)
-    lines.append("[Error Patterns Index Consistency] README 索引一致性檢查")
+    lines.append("[Error Patterns Index Consistency] INDEX.md 索引一致性檢查")
     lines.append("=" * 60)
 
     if show_frozen_error:
         lines.append(f"\n[WARNING] 凍結登記表解析失敗，已 fail-open 為全部碰撞列 WARNING：{frozen_error}")
 
     if missing:
-        lines.append(f"\n[WARNING] 目錄有 {len(missing)} 個 ID 未列入 README.md：")
+        lines.append(f"\n[WARNING] 目錄有 {len(missing)} 個 ID 未列入 INDEX.md：")
         for file_id in missing:
             lines.append(f"  {file_id}")
 
     if stale:
-        lines.append(f"\n[WARNING] README.md 列出 {len(stale)} 個 ID 無對應檔案（過時條目）：")
+        lines.append(f"\n[WARNING] INDEX.md 列出 {len(stale)} 個 ID 無對應檔案（過時條目）：")
         for file_id in stale:
             lines.append(f"  {file_id}")
 
@@ -514,7 +514,7 @@ def format_report(result: dict, frozen_error: str = None) -> str:
 
     if duplicate:
         lines.append(
-            f"\n[WARNING] README.md 有 {len(duplicate)} 個 ID 重複列（非凍結表登記碰撞）："
+            f"\n[WARNING] INDEX.md 有 {len(duplicate)} 個 ID 重複列（非凍結表登記碰撞）："
         )
         for file_id in duplicate:
             lines.append(f"  {file_id}")
@@ -563,10 +563,10 @@ def main() -> int:
 
     root = Path(root)
     error_patterns_root = root / ".claude" / "error-patterns"
-    readme_path = error_patterns_root / "README.md"
+    readme_path = error_patterns_root / "INDEX.md"
 
     if not error_patterns_root.is_dir() or not readme_path.is_file():
-        logger.info("error-patterns 目錄或 README.md 不存在，略過檢查")
+        logger.info("error-patterns 目錄或 INDEX.md 不存在，略過檢查")
         return 0
 
     methodology_path = root / ".claude" / "methodologies" / "error-pattern-numbering-methodology.md"

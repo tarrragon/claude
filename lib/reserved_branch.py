@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from .hook_ticket import find_ticket_file, find_ticket_files, parse_ticket_frontmatter
+from .ticket_id_pattern import FEAT_BRANCH_ANCHORED_RE as _BRANCH_TICKET_RE
 
-_BRANCH_TICKET_RE = re.compile(r"^feat/(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*)$")
 _RESERVED_STATUS = "pending"
 
 

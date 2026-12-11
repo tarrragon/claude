@@ -31,7 +31,7 @@ def find_pending_sibling_tickets(
 
     搜尋邏輯:
     1. 從 ticket_id 提取 wave 號和版本號
-    2. 掃描 docs/work-logs/v{version}/tickets/ 目錄
+    2. 以 scan_ticket_files_by_version 掃描該版本目錄（版本取自票檔 version 欄位）
     3. 找出所有同 Wave 且 status=pending 的 tickets
     4. 排除當前 ticket 自身
 
@@ -50,13 +50,7 @@ def find_pending_sibling_tickets(
         logger.warning(f"無法從 {ticket_id} 提取 wave 或 version，返回空清單")
         return []
 
-    tickets_dir = project_dir / "docs" / "work-logs" / f"v{version}" / "tickets"
-
-    if not tickets_dir.exists():
-        logger.debug(f"Tickets 目錄不存在: {tickets_dir}，返回空清單")
-        return []
-
-    logger.info(f"掃描 sibling tickets 在 Wave {wave_num}，目錄: {tickets_dir}")
+    logger.info(f"掃描 sibling tickets 在 Wave {wave_num}，版本: {version}")
 
     sibling_tickets = []
 

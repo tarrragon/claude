@@ -544,7 +544,10 @@ def execute_set_parent(args: argparse.Namespace, version: str) -> int:
     if new_parent_id:
         lock_ids.add(new_parent_id)
     lock_paths = sorted(
-        (Path(get_ticket_path(version, tid)) for tid in lock_ids),
+        (
+            Path(get_ticket_path(resolve_reference_version(version, tid), tid))
+            for tid in lock_ids
+        ),
         key=str,
     )
 
@@ -559,8 +562,12 @@ def execute_set_parent(args: argparse.Namespace, version: str) -> int:
         old_parent_id = child_ticket.get("parent_id")
 
         new_parent_ticket = None
+        new_parent_version = None
         if new_parent_id:
-            new_parent_ticket, success = validate_ticket_exists(version, new_parent_id)
+            new_parent_version = resolve_reference_version(version, new_parent_id)
+            new_parent_ticket, success = validate_ticket_exists(
+                new_parent_version, new_parent_id
+            )
             if not success:
                 return 1
             terminal_hint = terminal_parent_hint(new_parent_id, new_parent_ticket)
@@ -589,7 +596,8 @@ def execute_set_parent(args: argparse.Namespace, version: str) -> int:
 
         # Step 3：從舊 parent 的 children 移除本票（舊 parent 可能已不存在票庫中）
         if old_parent_id:
-            old_parent_ticket = load_ticket(version, old_parent_id)
+            old_parent_version = resolve_reference_version(version, old_parent_id)
+            old_parent_ticket = load_ticket(old_parent_version, old_parent_id)
             if old_parent_ticket:
                 children = old_parent_ticket.get("children", [])
                 if child_id in children:
@@ -597,7 +605,7 @@ def execute_set_parent(args: argparse.Namespace, version: str) -> int:
                         cid for cid in children if cid != child_id
                     ]
                     old_parent_path = resolve_ticket_path(
-                        old_parent_ticket, version, old_parent_id
+                        old_parent_ticket, old_parent_version, old_parent_id
                     )
                     save_ticket(old_parent_ticket, old_parent_path)
                     written_paths.append(str(old_parent_path))
@@ -609,7 +617,7 @@ def execute_set_parent(args: argparse.Namespace, version: str) -> int:
                 children.append(child_id)
             new_parent_ticket["children"] = children
             new_parent_path = resolve_ticket_path(
-                new_parent_ticket, version, new_parent_id
+                new_parent_ticket, new_parent_version, new_parent_id
             )
             save_ticket(new_parent_ticket, new_parent_path)
             written_paths.append(str(new_parent_path))

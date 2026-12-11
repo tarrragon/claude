@@ -219,13 +219,11 @@ def _format_where_field(where_value) -> str:
 
 
 def _iter_all_ticket_frontmatters():
-    """依序產出全部版本目錄（扁平與三層）票檔的 (path, frontmatter)。"""
+    """依序產出全部票目錄（扁平、三層版本目錄與 backlog）票檔的 (path, frontmatter)。"""
     from ticket_system.lib.parser import parse_frontmatter
-    from ticket_system.lib.paths import get_ticket_state_root
+    from ticket_system.lib.paths import get_ticket_state_root, iter_ticket_dirs
 
-    work_logs_root = get_ticket_state_root() / "docs" / "work-logs"
-    dirs = set(work_logs_root.glob("v*/tickets")) | set(work_logs_root.glob("v*/v*/v*/tickets"))
-    for path in (f for d in sorted(dirs) for f in sorted(d.glob("*.md"))):
+    for path in (f for d in iter_ticket_dirs(get_ticket_state_root()) for f in sorted(d.glob("*.md"))):
         try:
             frontmatter, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         except Exception as e:  # 單一票檔損壞不中斷掃描，記 stderr
@@ -527,7 +525,7 @@ def _compute_reflection_chain_depth(
         source_id = current.get("source_ticket")
         if not source_id:
             break
-        current = load_ticket(version, source_id)
+        current = load_ticket(extract_version_from_ticket_id(source_id) or version, source_id)
     chain.reverse()  # 由遠到近
     return len(chain), chain
 
@@ -594,7 +592,7 @@ def execute_deps(args: argparse.Namespace, version: str) -> int:
     if not source_id:
         print("  （無）")
     else:
-        src = load_ticket(version, source_id)
+        src = load_ticket(extract_version_from_ticket_id(source_id) or version, source_id)
         if not src:
             print(f"  - {source_id} (not_found)")
         else:

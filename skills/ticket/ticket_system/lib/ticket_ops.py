@@ -20,6 +20,19 @@ from ticket_system.lib.messages import (
 )
 
 
+def find_ticket_path_by_id(ticket_id: str) -> Optional[Path]:
+    """經全域索引由 Ticket ID 找票檔路徑（票已搬出出生版本目錄也找得到）。
+
+    查無票檔回傳 None；供後續批次取代「ID 前綴 -> 版本 -> 路徑」推導。
+    """
+    from ticket_system.lib.claude_lib_loader import load_claude_lib
+
+    hook_ticket = load_claude_lib("hook_ticket")
+    if hook_ticket is None:
+        return None
+    return hook_ticket.find_ticket_file(ticket_id)
+
+
 def resolve_id_from_ref(ref: Any) -> str:
     """
     從任務引用（字串 ID 或字典）提取 Ticket ID。

@@ -80,5 +80,5 @@ set-who <id> --current <agent>`）——回報 PM 執行該指令重新指派，
 `ticket track who <id>` 才知道該填什麼。
 
 ## worktree 票務寫入提醒與整版改號
-**整版改號**（`version-shift` 已於 2.44.21 移除）：`ticket migrate --config` 搬票，再手動完成 todolist 版本條目、worklog 主檔、舊目錄三步，每步驗證方式見 `references/migrate-command.md`〈整版改號流程〉。
+**整版搬票**（`version-shift` 已於 2.44.21 移除）：`ticket migrate --config` 把票搬到另一版本，票 ID 不變，只改 `version` 欄位並搬檔；配置每筆 `{source, target_version}`，用法與衝突處理見 `references/migrate-command.md`〈批量遷移配置檔案格式〉〈目標檔衝突〉。todolist 版本條目、worklog 主檔、舊目錄不由 migrate 處理，需手動。
 提醒：worktree 不隔離票務寫入；票務 CLI 實驗請用獨立 clone 或 tmp_path 測試 repo（導回主倉庫時 stderr 會輸出 `[INFO]`）。詳見 `.claude/error-patterns/process-compliance/PC-GPD-030-worktree-not-isolated-for-ticket-cli-writes.md`。

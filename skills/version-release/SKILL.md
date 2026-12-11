@@ -52,7 +52,7 @@ metadata:
 | `start` | 啟動新版本（Options: `--version`(必填)、`--from`、`--description`、`--dry-run`） |
 | `release` | 完整發布流程（Options: `--version`、`--dry-run`、`--force`、`--defer-td`、`--activate-next`） |
 | `check` | 只執行 Pre-flight 檢查（發版判準見下方〈發版判準：blocker 阻擋、其餘前移〉） |
-| `finish` | 發版收尾：對前移清單逐張 `ticket migrate` 至目標版本，成功後接續 `release` 同一套流程（Options 同 `release`）。前移目標撞號時 `--dry-run` 以 rc=0 預覽改號並續行，finish 結尾列出「原目標 -> 實際目標」對照表 |
+| `finish` | 發版收尾：對前移清單逐張 `ticket migrate` 至目標版本，成功後接續 `release` 同一套流程（Options 同 `release`）。票號不變，只改 `version` 欄位並搬檔（含待辦子孫），不再輸出新舊票號對照表；目標版本目錄已有同 ID 票檔時該張前移失敗並中止 |
 | `update-docs` | 只更新文件 |
 
 ### 發版前置關卡：版本必須已凍結
@@ -90,14 +90,14 @@ metadata:
 `scope` 非 `frozen`）的最近後繼版本時，前移目標一律為該後繼版本**；僅當
 無此開放後繼時才回退舊規則（IMP 型別且 `what` 欄位首詞屬新功能動詞
 「實作/新增/建立/開發」→ minor+1；其餘 → patch+1）。`finish` 對此清單逐張
-執行 `ticket migrate <source_id> <target_id>
---version <target_version>`，任一張失敗即中止、不留半搬狀態。**目標版本
+執行 `ticket migrate <source_id> <target_version>
+--version <target_version>`（票號不變），任一張失敗即中止、不留半搬狀態。**目標版本
 必須已在 `docs/todolist.yaml` 登記**（planned 或 active 皆可），未登記時
 整批阻擋並提示先登記，`finish` 不自動登記。
 
 **前移順序**：依 ID 階層深度排序，父票先於子票（同深度維持原序）。父票的子樹遷移會
-連帶搬走仍為 pending 的子孫，輪到該子孫時來源已不存在：若目標版本有票的
-`previous_ids` 含該來源 ID，輸出 `[INFO]` 略過；否則仍判失敗並中止。前移清單中的票
+連帶搬走仍為 pending 的子孫，輪到該子孫時來源已不存在：若目標版本目錄有同 ID
+票且其 `version` 欄位等於目標版本，輸出 `[INFO]` 略過；否則仍判失敗並中止。前移清單中的票
 若有 completed／closed 祖先（留在原版本），單獨前移後新版本缺父票，輸出 `[WARNING]`
 列出該票與留下的祖先。
 

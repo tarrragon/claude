@@ -99,6 +99,72 @@ BARE_START_BOUNDED_RE = re.compile(rf"\bW{_WAVE_NUM}-{_SEQ_BASE}")
 BARE_BOTH_BOUNDED_RE = re.compile(rf"\bW{_WAVE_NUM}-{_SEQ_BASE}\b")
 
 # ============================================================================
+# 其他變體（S2 B0 新增，供後續批次呼叫端收斂；各自保留原定義點字面）
+# ============================================================================
+
+# lookbehind：完整形／短 ID／3 位數字三選一 —— coordination-queue-line-check-hook.py
+SEARCH_LOOKBEHIND_RE = re.compile(
+    rf"(?<![\w.-])({_FULL_CORE}{_SUFFIX_MULTI}|W{_WAVE_NUM}-{_SEQ_BASE}{_SUFFIX_MULTI}"
+    rf"|\d{{3}}{_SUFFIX_MULTI})"
+)
+
+# lookaround：前不接 `.`/字元、後不接字元 —— agent-dispatch-validation-hook.py
+SEARCH_LOOKAROUND_RE = re.compile(rf"(?<![.\w])({_FULL_CORE}{_SUFFIX_MULTI})(?![\w])")
+
+# feat/ 分支錨定 —— reserved_branch.py
+FEAT_BRANCH_ANCHORED_RE = re.compile(rf"^feat/({_FULL_CORE}{_SUFFIX_MULTI})$")
+
+# 短 ID（無版本）全字串錨定 —— ticket_system/commands/show.py
+SHORT_ID_ANCHORED_RE = re.compile(rf"^W{_WAVE_NUM}-{_SEQ_BASE}{_SUFFIX_MULTI}$")
+
+# 帶 \b 邊界的版本化票號，版本為 group 1 —— skill_residue_detector.py
+RESIDUE_BOUNDED_RE = re.compile(rf"\b({_VERSION})-W{_WAVE_NUM}-{_SEQ_BASE}{_SUFFIX_MULTI}\b")
+
+# 裸票號：無前導邊界、多層後綴 —— prompt-submit-hook.py TICKET_ID_PATTERNS 第二項
+BARE_SUFFIX_RE = re.compile(rf"W{_WAVE_NUM}-{_SEQ_BASE}{_SUFFIX_MULTI}")
+
+# 協調者 ID 全字串錨定（可選 v 前綴；group 1 版本、group 2 含 W 的 wave）
+# —— coordination-queue-line hook、queue_line.py COORDINATOR_ID
+COORDINATOR_ID_ANCHORED_RE = re.compile(
+    rf"^v?({_VERSION})-(W{_WAVE_NUM})-{_SEQ_BASE}{_SUFFIX_MULTI}$"
+)
+
+# 短 ID 帶多層後綴為 group 1、其後尾段為 group 2 —— queue_line.py STEP_WAVE_ID
+SHORT_ID_TAIL_CAPTURE_RE = re.compile(rf"^(W{_WAVE_NUM}-{_SEQ_BASE}{_SUFFIX_MULTI})(.*)$")
+
+# feat/ 分支前綴（無尾錨定、版本段寬鬆，match 用）—— signals.py
+FEAT_BRANCH_PREFIX_RE = re.compile(r"feat/(?P<id>[0-9.]+-W\d+-\d+)")
+
+# 版本前綴，match 取 group 1 —— hook_ticket.extract_version_from_ticket_id
+VERSION_PREFIX_RE = re.compile(rf"({_VERSION})-W")
+
+# wave 中綴，search 取 group 1 —— hook_ticket／ticket_validator extract_wave_from_ticket_id
+WAVE_INFIX_RE = re.compile(rf"-W({_WAVE_NUM})-")
+
+# 單獨 wave 提及 —— layer-boundary-validator-hook.py
+WAVE_ONLY_BOUNDED_RE = re.compile(rf"\bW{_WAVE_NUM}\b")
+
+# 前綴 `<prefix>-W<n>-` 結尾 —— queue_line.py／coordination-queue-line-check-hook.py
+PREFIX_WAVE_TAIL_RE = re.compile(rf"^(.+)-W{_WAVE_NUM}-$")
+
+# 前綴與 wave 分解 —— coordination_ticket.py
+PREFIX_WAVE_SPLIT_RE = re.compile(rf"^(.+?)-(W{_WAVE_NUM}-){_SEQ_BASE}{_SUFFIX_MULTI}$")
+
+# 寬鬆 seq（允許字母）—— stop-worklog-handoff-sync-check-hook.py
+_LOOSE_SEQ = rf"W{_WAVE_NUM}-[\d\w]+{_SUFFIX_SINGLE}"
+LOOSE_SEQ_VERSIONED_RE = re.compile(rf"\b({_VERSION})-({_LOOSE_SEQ})\b")
+LOOSE_SEQ_BARE_RE = re.compile(rf"\b({_LOOSE_SEQ})\b")
+
+# 檔名前綴 `<ver>-W<n>-<任意>.md` —— worklog-path-guard-hook.py（呼叫端用 re.match）
+FILENAME_PREFIX_RE = re.compile(rf"{_VERSION}-W{_WAVE_NUM}-.+\.md")
+
+# when 欄位 ticket 引用（單層可選後綴）—— ticket_system/constants.py
+WHEN_TICKET_REF_RE = re.compile(rf"W{_WAVE_NUM}-{_SEQ_BASE}{_SUFFIX_SINGLE}")
+
+# schema id_pattern 寬鬆前綴字串 —— doc_system/core/tracking_schema.py
+SCHEMA_LOOSE_PREFIX_STR = rf"^[\w.]+-W{_WAVE_NUM}-{_SEQ_BASE}(\.\d+)*$"
+
+# ============================================================================
 # 標籤錨定提取（多票號同行殘留缺口處理）
 # ============================================================================
 
@@ -129,3 +195,21 @@ def extract_ticket_id_anchored(line: str) -> Optional[str]:
         return anchored.group(1)
     fallback = SEARCH_WITH_SUFFIX_RE.search(line)
     return fallback.group(1) if fallback else None
+
+
+_DISPATCH_MODE_PREFIX = "Dispatch-Mode:"
+
+
+def prompt_ticket_line(prompt: str) -> str:
+    """回傳派發 prompt 中承載票號的那一行。
+
+    唯讀派發首行為 `Dispatch-Mode: ...` 宣告、票號在第二行；其餘派發票號在
+    首行。首行為 Dispatch-Mode 宣告時改讀第二行（無第二行回傳空字串），
+    否則回傳首行。空 prompt 回傳空字串。
+    """
+    lines = (prompt or "").strip().splitlines()
+    if not lines:
+        return ""
+    if lines[0].strip().startswith(_DISPATCH_MODE_PREFIX):
+        return lines[1] if len(lines) > 1 else ""
+    return lines[0]

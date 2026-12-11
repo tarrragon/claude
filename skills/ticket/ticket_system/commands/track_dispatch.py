@@ -140,6 +140,7 @@ def _build_skeleton(args: argparse.Namespace, test_entries=(), gate_checks=()) -
         require_red_run=getattr(args, "_require_red_run", False),
         test_entries=test_entries,
         gate_checks=gate_checks,
+        ticket_type=getattr(args, "_ticket_type", "") or "",
     )
 
 
@@ -368,6 +369,23 @@ def _warn_missing_isolation(ticket: dict, args: argparse.Namespace) -> None:
     )
 
 
+def _warn_missing_test_path(ticket: dict) -> None:
+    """acceptance 要求測試而 where.files 無測試路徑時，stderr 印 WARNING（不阻擋）。
+
+    判斷沿用 readiness 檢查 4（`check_acceptance_writeset_consistency`），
+    不另寫一份判準；readiness 其他檢查的輸出維持由 precheck 靜音。
+    """
+    from ticket_system.commands.track_dispatch_readiness import (
+        check_acceptance_writeset_consistency,
+    )
+
+    status, _, msg = check_acceptance_writeset_consistency(
+        ticket.get("acceptance"), write_files(ticket)
+    )
+    if status == "warn":
+        sys.stderr.write(f"[WARNING] {msg}\n")
+
+
 DISPATCH_PUSH_HINT = (
     "[提示] 派發日誌已提交到 local main。worktree 隔離以 origin/main 為基底，"
     "派發前先執行 git push origin main，否則 worktree-commit-before-dispatch-hook "
@@ -460,7 +478,12 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
         return 1
 
     _warn_missing_isolation(ticket, args)
-    args._touches_hook_scope = _touches_hook_protection_scope(ticket)
+    _warn_missing_test_path(ticket)
+    args._ticket_type = ticket.get("type")
+    # hook 類提醒對應 hook_protection checker（只適用 IMP），ANA/DOC 不顯示
+    args._touches_hook_scope = (
+        ticket.get("type") == "IMP" and _touches_hook_protection_scope(ticket)
+    )
     args._require_red_run = requires_red_run(
         ticket.get("type"), ticket.get("acceptance")
     )

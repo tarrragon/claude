@@ -1206,6 +1206,7 @@ def extract_and_write_context_bundle(
     # file_lock 包圍 load → modify → save 完整序列，消除 logical
     # read-modify-write race（同 ticket_builder.update_* 模式）。
     # ticket_path 必須在 lock 之前計算（用於決定 lock file 位置）。
+    version = extract_version_from_ticket_id(ticket_id) or version
     ticket_path = get_ticket_path(version, ticket_id)
     with file_lock(ticket_path):
         try:

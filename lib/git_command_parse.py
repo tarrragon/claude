@@ -610,14 +610,14 @@ def _consume_global_options(
             idx += 1
             continue
         if tok.startswith("-C") and len(tok) > 2:
-            dash_c_paths.append(tok[2:])  # `-C<path>` 黏寫
+            dash_c_paths.append(normalize_msys_path(tok[2:]))  # `-C<path>` 黏寫
             global_options.append(tok)
             idx += 1
             continue
         if tok == "-C":
             if idx + 1 >= len(statement):
                 return None  # -C 後無值，語句不完整，非可辨識的 git 呼叫
-            dash_c_paths.append(statement[idx + 1])
+            dash_c_paths.append(normalize_msys_path(statement[idx + 1]))
             global_options.append(tok)
             idx += 2
             continue
@@ -662,6 +662,28 @@ def _is_dynamic_path(path: str) -> bool:
     return "$" in path or "`" in path
 
 
+_MSYS_DRIVE_RE = re.compile(r"^/([a-zA-Z])(/|$)")
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def normalize_msys_path(path: str) -> str:
+    """Windows 上把 Git Bash 的 MSYS 磁碟機形式 `/d/x` 轉為 `D:/x`（與 Git Bash 轉換規則一致）。
+
+    hook 讀到的是命令字串原文，Windows 原生 Python 以 `/d/x` 作 subprocess cwd 會拋
+    WinError 267。多字元首段（`/tmp`）與非 Windows 平台原樣回傳。公開供其他路徑
+    （如 `--pathspec-from-file` 清單檔）沿用。
+    """
+    if not _is_windows():
+        return path
+    match = _MSYS_DRIVE_RE.match(path)
+    if not match:
+        return path
+    return f"{match.group(1).upper()}:/" + path[match.end():]
+
+
 def resolve_dir_path(base: Optional[str], target: str) -> str:
     """依 cd／-C 語意解析單一路徑：展開 `~`，絕對路徑取代 base，相對路徑接續，
     結果一律 normpath（消除 `..` 與重複分隔符）。base 為 None 時相對路徑以相對字串回傳。
@@ -670,6 +692,7 @@ def resolve_dir_path(base: Optional[str], target: str) -> str:
     使三支 hook 對同一 `-C` 字面解析出同一目錄。
     """
     target = os.path.expanduser(target) if target.startswith("~") else target
+    target = normalize_msys_path(target)
     if os.path.isabs(target) or base is None:
         return os.path.normpath(target)
     return os.path.normpath(os.path.join(base, target))

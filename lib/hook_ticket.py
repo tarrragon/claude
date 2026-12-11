@@ -28,6 +28,7 @@ from typing import List, Optional, Tuple, Union
 import yaml
 
 from .hook_base import get_shared_state_root
+from .ticket_id_pattern import VERSION_PREFIX_RE, WAVE_INFIX_RE
 
 # ============================================================================
 # 快取變數（模組級，用於效能改善）
@@ -543,6 +544,43 @@ def find_ticket_files(
     return all_tickets
 
 
+# 全域索引：project_root -> {ticket_id: 票檔路徑}（process 內快取）
+_TICKET_INDEX_CACHE: "dict[Path, dict[str, Path]]" = {}
+
+
+def _build_ticket_index(project_root: Path) -> "dict[str, Path]":
+    """掃描 docs/work-logs 下所有 tickets/ 目錄，建立 ID -> 票檔路徑對照。"""
+    index: "dict[str, Path]" = {}
+    work_logs_dir = project_root / "docs" / "work-logs"
+    if not work_logs_dir.exists():
+        return index
+    try:
+        for tickets_dir in work_logs_dir.rglob("tickets"):
+            if not tickets_dir.is_dir():
+                continue
+            for ticket_file in tickets_dir.glob("*.md"):
+                index.setdefault(ticket_file.stem, ticket_file)
+    except (OSError, PermissionError) as e:
+        # 掃描失敗降級為部分索引，呼叫端會再走全量掃描 fallback
+        sys.stderr.write("[hook_ticket] ticket 索引掃描失敗: {}\n".format(e))
+    return index
+
+
+def find_ticket_path_in_index(ticket_id: str, project_root: Path) -> Optional[Path]:
+    """以全域索引由 ID 找票檔，不依賴 ID 前綴推導的版本目錄。
+
+    快取命中但檔案已不存在、或快取未命中時重建一次索引，確保新增／搬移後可見。
+    """
+    cached = _TICKET_INDEX_CACHE.get(project_root)
+    if cached is not None:
+        hit = cached.get(ticket_id)
+        if hit is not None and hit.exists():
+            return hit
+    rebuilt = _build_ticket_index(project_root)
+    _TICKET_INDEX_CACHE[project_root] = rebuilt
+    return rebuilt.get(ticket_id)
+
+
 def find_ticket_file(
     ticket_id: str,
     project_root: Optional[Path] = None,
@@ -607,6 +645,13 @@ def find_ticket_file(
         if logger:
             logger.info("找到 Ticket: {} 於 {} (old location)".format(ticket_id, old_path))
         return old_path
+
+    # Strategy 2.5: 全域索引（票已搬出出生版本目錄時，ID 前綴路徑必然落空）
+    indexed = find_ticket_path_in_index(ticket_id, project_root)
+    if indexed is not None:
+        if logger:
+            logger.info("找到 Ticket: {} 於 {} (global index)".format(ticket_id, indexed))
+        return indexed
 
     # Strategy 3: Fallback 到全量掃描（版本號解析失敗或直接路徑不存在）
     if logger:
@@ -780,10 +825,13 @@ def extract_where_files(
 
 
 def extract_version_from_ticket_id(ticket_id: str) -> Optional[str]:
-    """從 Ticket ID 中提取版本號
+    """取得 Ticket 的版本號（全專案唯一定義）
 
-    Ticket ID 標準格式：{version}-W{wave}-{seq}
-    回傳 {version} 段（如 "0.1.0"）
+    取值來源優先序：
+    1. 全域索引找到票檔 -> 票檔 frontmatter 的 `version` 欄位
+    2. 找不到票檔或欄位缺失 -> ID 前綴（{version}-W{wave}-{seq} 的 {version} 段）
+
+    ID 前綴只代表出生版本；票搬出出生版本目錄後以 version 欄位為準。
 
     Args:
         ticket_id: Ticket ID 字串
@@ -794,12 +842,25 @@ def extract_version_from_ticket_id(ticket_id: str) -> Optional[str]:
     if not ticket_id:
         return None
 
-    # 使用正則表達式提取版本號（格式：\d+\.\d+\.\d+）
-    version_match = re.match(r'(\d+\.\d+\.\d+)-W', ticket_id)
-    if version_match:
-        return version_match.group(1)
+    prefix_match = VERSION_PREFIX_RE.match(ticket_id)
+    if prefix_match is None:
+        return None
 
-    return None
+    field_version = _read_version_field(ticket_id)
+    return field_version or prefix_match.group(1)
+
+
+def _read_version_field(ticket_id: str) -> Optional[str]:
+    """經全域索引讀票檔 version 欄位；查無票檔或欄位缺失回傳 None。"""
+    try:
+        indexed = find_ticket_path_in_index(ticket_id, get_shared_state_root())
+        if indexed is None:
+            return None
+        value = parse_ticket_frontmatter(indexed).get("version")
+    except Exception as e:  # 取值為輔助路徑，失敗降級為 ID 前綴並留 stderr 痕跡
+        sys.stderr.write("[hook_ticket] 讀取 version 欄位失敗 {}: {}\n".format(ticket_id, e))
+        return None
+    return str(value).lstrip("v") if value else None
 
 
 def extract_wave_from_ticket_id(ticket_id: str) -> Optional[int]:
@@ -818,7 +879,7 @@ def extract_wave_from_ticket_id(ticket_id: str) -> Optional[int]:
         return None
 
     # 使用正則表達式提取 Wave 號
-    wave_match = re.search(r'-W(\d+)-', ticket_id)
+    wave_match = WAVE_INFIX_RE.search(ticket_id)
     if wave_match:
         return int(wave_match.group(1))
 
@@ -982,9 +1043,15 @@ def find_active_in_progress_ticket(
         return None
 
     try:
-        # glob 限定 docs/work-logs/v*/**/tickets/*.md（thyme 視角：排除非版本目錄）
+        # glob 限定 docs/work-logs/v*/**/tickets/*.md（thyme 視角：排除非版本目錄），
+        # 另納入 backlog/tickets（version: backlog 的票）。目錄規則（flat、三層、backlog）
+        # 與 ticket skill 的 lib/paths.iter_ticket_dirs 相同；.claude/lib 不能 import
+        # ticket skill，故在此複製規則，兩處待統一為單一實作（另案追蹤）。
         candidates = [
-            p for p in work_logs_dir.glob("v*/**/tickets/*.md")
+            p for p in (
+                *work_logs_dir.glob("v*/**/tickets/*.md"),
+                *work_logs_dir.glob("backlog/tickets/*.md"),
+            )
             if not _is_excluded_ticket_path(p)
         ]
         # 依 mtime 由新到舊排序，命中第一個 in_progress 即返回

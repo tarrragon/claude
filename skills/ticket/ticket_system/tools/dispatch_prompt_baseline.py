@@ -34,6 +34,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import sys
@@ -92,7 +93,16 @@ def find_ticket_body(ticket_id: str) -> str | None:
     return matches[0].read_text(encoding="utf-8", errors="ignore")
 
 
-TICKET_ID_PATTERN = re.compile(r"\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)?")
+def _load_ticket_id_ssot():
+    """依檔案路徑載入 .claude/lib/ticket_id_pattern.py（SSOT，僅用標準函式庫）。"""
+    ssot_path = Path(__file__).resolve().parents[4] / "lib" / "ticket_id_pattern.py"
+    spec = importlib.util.spec_from_file_location("_ticket_id_pattern_ssot", ssot_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+TICKET_ID_PATTERN = _load_ticket_id_ssot().SEARCH_SINGLE_SUFFIX_RE
 
 
 def extract_ticket_id(prompt: str) -> tuple[str | None, str | None]:

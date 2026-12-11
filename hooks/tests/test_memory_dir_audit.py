@@ -381,6 +381,10 @@ class TestResolveCandidateMemoryDirsBranchCorrectness(unittest.TestCase):
         self._tmp_root = tempfile.mkdtemp()
         self._fake_home = Path(self._tmp_root) / "fake-home"
         self._fake_home.mkdir()
+        # 比對鍵優先取 CLAUDE_PROJECT_DIR；清掉開發者真實值以走 get_project_root 替身
+        saved = os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        if saved is not None:
+            self.addCleanup(os.environ.__setitem__, "CLAUDE_PROJECT_DIR", saved)
 
     def tearDown(self):
         shutil.rmtree(self._tmp_root, ignore_errors=True)
@@ -420,41 +424,55 @@ class TestResolveCandidateMemoryDirsBranchCorrectness(unittest.TestCase):
             "無法證明分支切換的必要性",
         )
 
-    def test_uses_get_project_root_not_raw_env_var(self):
-        """比對鍵須來自 get_project_root()，即使 CLAUDE_PROJECT_DIR 指向
-        別的路徑也不受影響——模擬 worktree session 中兩者不一致的情境。"""
-        hook = _load_hook_module()
-        distinct_project_root = (
-            self._fake_home / "worktree-copy" / "demo-project-agent-x"
-        )
-        distinct_project_root.mkdir(parents=True)
+    def _make_slug_dir(self, root):
+        slug = _full_path_slug(os.path.normpath(str(root)))
+        memory_dir = self._fake_home / ".claude" / "projects" / slug / "memory"
+        memory_dir.mkdir(parents=True)
+        return memory_dir
 
-        slug = _full_path_slug(os.path.normpath(str(distinct_project_root)))
-        matching_dir = (
-            self._fake_home / ".claude" / "projects" / slug / "memory"
-        )
-        matching_dir.mkdir(parents=True)
-        (matching_dir / "leaked-fact.md").write_text("x")
-
-        hook._HOME = str(self._fake_home)
-        hook.get_project_root = lambda: distinct_project_root
-
+    def _resolve_with_env(self, hook, env_value):
         old_env = os.environ.get("CLAUDE_PROJECT_DIR")
-        os.environ["CLAUDE_PROJECT_DIR"] = "/totally/different/main-repo/path"
+        if env_value is None:
+            os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        else:
+            os.environ["CLAUDE_PROJECT_DIR"] = env_value
         try:
-            candidates = hook.resolve_candidate_memory_dirs()
+            return hook.resolve_candidate_memory_dirs()
         finally:
             if old_env is None:
                 os.environ.pop("CLAUDE_PROJECT_DIR", None)
             else:
                 os.environ["CLAUDE_PROJECT_DIR"] = old_env
 
-        self.assertIn(
-            str(matching_dir),
-            candidates,
-            "resolve_candidate_memory_dirs() 未依 get_project_root() 命中，"
-            "可能仍受 CLAUDE_PROJECT_DIR 或 os.getcwd() 影響",
-        )
+    def test_uses_session_launch_root_from_env_in_worktree_scenario(self):
+        """情境 C：從 main 啟動後 cd 進 wt，get_project_root 指向 wt，
+        CLAUDE_PROJECT_DIR 指向啟動根；slug 須對應啟動根。"""
+        hook = _load_hook_module()
+        launch_root = self._fake_home / "main-repo"
+        worktree_root = self._fake_home / "main-repo-wt"
+        launch_root.mkdir()
+        worktree_root.mkdir()
+        launch_memory = self._make_slug_dir(launch_root)
+        wt_memory = self._make_slug_dir(worktree_root)
+        hook._HOME = str(self._fake_home)
+        hook.get_project_root = lambda: worktree_root
+
+        candidates = self._resolve_with_env(hook, str(launch_root))
+
+        self.assertIn(str(launch_memory), candidates)
+        self.assertNotIn(str(wt_memory), candidates)
+
+    def test_falls_back_to_get_project_root_when_env_missing(self):
+        hook = _load_hook_module()
+        root = self._fake_home / "fallback-project"
+        root.mkdir()
+        memory_dir = self._make_slug_dir(root)
+        hook._HOME = str(self._fake_home)
+        hook.get_project_root = lambda: root
+
+        candidates = self._resolve_with_env(hook, None)
+
+        self.assertIn(str(memory_dir), candidates)
 
 
 class TestResolveCandidateMemoryDirsScopeNarrowing(unittest.TestCase):
@@ -470,6 +488,9 @@ class TestResolveCandidateMemoryDirsScopeNarrowing(unittest.TestCase):
         self._tmp_root = tempfile.mkdtemp()
         self._fake_home = Path(self._tmp_root) / "fake-home"
         self._fake_home.mkdir()
+        saved = os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        if saved is not None:
+            self.addCleanup(os.environ.__setitem__, "CLAUDE_PROJECT_DIR", saved)
 
     def tearDown(self):
         shutil.rmtree(self._tmp_root, ignore_errors=True)

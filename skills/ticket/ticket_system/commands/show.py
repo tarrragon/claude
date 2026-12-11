@@ -15,7 +15,6 @@ ticket show 子命令
 """
 
 import argparse
-import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +22,7 @@ from typing import Dict, List, Optional
 
 import yaml
 
+from ticket_system.lib.claude_lib_loader import load_claude_lib
 from ticket_system.lib.ticket_loader import resolve_version
 from ticket_system.lib.ticket_ops import load_and_validate_ticket
 
@@ -40,7 +40,10 @@ RENDERER_INSTALL_HINTS: Dict[str, str] = {
 }
 
 # Short-ID 模式：W{wave}-{seq}[.sub...]，無版本前綴
-SHORT_ID_RE = re.compile(r"^W\d+-\d+(?:\.\d+)*$")
+_TICKET_ID_SSOT = load_claude_lib("ticket_id_pattern")
+if _TICKET_ID_SSOT is None:
+    raise ImportError("找不到 .claude/lib/ticket_id_pattern.py（ticket ID SSOT）")
+SHORT_ID_RE = _TICKET_ID_SSOT.SHORT_ID_ANCHORED_RE
 
 
 def detect_installed_renderers() -> Dict[str, bool]:

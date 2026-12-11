@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 # runtime 記為 non-blocking error、relay 轉告模型（hook-system-operations〈輸出規範〉）
 from lib import setup_hook_logging, is_subagent_environment, read_json_from_stdin, run_hook_safely, get_effort_level
 from lib.hook_messages import AUQOptionPatternMessages
+from lib.ticket_id_pattern import WHEN_TICKET_REF_RE
 from lib.transcript_tail_reader import read_last_assistant_text as _shared_read_last_assistant_text
 
 
@@ -101,7 +102,7 @@ E2_HISTORY_KEYWORDS = (
     "歷史",
     "最後選了",
 )
-E2_HISTORY_TICKET_RE = re.compile(r"W\d+-\d+")
+E2_HISTORY_TICKET_RE = WHEN_TICKET_REF_RE  # 僅作 bool(search)，可選後綴不影響命中與否
 
 # §3.4-bis Markdown 表格選項偵測
 # 資料列：行首 | 後至少一個非 | 字元，再接 |

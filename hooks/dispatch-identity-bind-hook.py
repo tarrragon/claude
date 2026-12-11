@@ -53,7 +53,7 @@ from lib import (
     get_project_root,
     run_hook_safely,
 )
-from lib.ticket_id_pattern import extract_ticket_id_anchored
+from lib.ticket_id_pattern import extract_ticket_id_anchored, prompt_ticket_line
 
 # ============================================================================
 # 常數定義
@@ -96,8 +96,7 @@ def extract_ticket_id(prompt: str) -> Optional[str]:
     """
     if not prompt or not prompt.strip():
         return None
-    first_line = prompt.strip().splitlines()[0]
-    return extract_ticket_id_anchored(first_line)
+    return extract_ticket_id_anchored(prompt_ticket_line(prompt))
 
 
 def _run_ticket_cli(

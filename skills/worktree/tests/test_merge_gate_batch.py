@@ -350,3 +350,65 @@ class TestManagerPaths:
 
     def test_timeout_without_landing_still_refused(self, repo, monkeypatch):
         assert self.run_timeout(repo, monkeypatch, land=False) == 125
+
+
+class TestLandedCommitLocation:
+    """3.9.0-W1-054：回報的合併 commit 為本票的 merge commit，找不到標未定位而非 tip。"""
+
+    def test_reports_own_merge_commit_not_tip(self, repo):
+        make_branch(repo, "feat/a", ["lib/f1.txt"])
+        make_branch(repo, "feat/b", ["lib/f2.txt"])
+        git(repo, "merge", "--no-ff", "-m", "Merge feat/a", "feat/a")
+        own = git(repo, "rev-parse", "HEAD")
+        git(repo, "merge", "--no-ff", "-m", "Merge feat/b", "feat/b")
+        gate = gate_for(repo)
+        found = gate._merge_commit_of(sha_of(repo, "feat/a"), "main")
+        assert found == own and found != git(repo, "rev-parse", "main")
+
+    def test_unlocatable_is_marked_not_tip(self, repo):
+        make_branch(repo, "feat/a", ["lib/f1.txt"])
+        git(repo, "merge", "--ff-only", "feat/a")  # fast-forward：無 merge commit 可定位
+        gate = gate_for(repo)
+        assert gate._merge_commit_of(sha_of(repo, "feat/a"), "main") == mg.COMMIT_UNLOCATED
+
+
+class TestSyncRangePerSegment:
+    def external_commit(self, repo):
+        import os
+        env = {**os.environ, "GIT_INDEX_FILE": str(repo / ".git" / "ext-index")}
+
+        def run(*args, **kw):
+            return subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True,
+                                  text=True, **kw).stdout.strip()
+
+        run("read-tree", "main")
+        blob = run("hash-object", "-w", "--stdin", input="ext\n")
+        run("update-index", "--add", "--cacheinfo", f"100644,{blob},ext/x.txt")
+        commit = run("commit-tree", run("write-tree"), "-p", "main", "-m", "external")
+        git(repo, "update-ref", "refs/heads/main", commit)
+
+    def test_external_commit_between_writes_not_synced(self, repo, monkeypatch):
+        for i in (1, 2, 3, 4):
+            make_branch(repo, f"feat/t{i}", [f"lib/f{i}.txt"])
+        base = git(repo, "rev-parse", "main")
+        state = {"injected": False}
+
+        def check(commit, ref, old, attempt):
+            if git(repo, "rev-parse", "main") != base and not state["injected"]:
+                state["injected"] = True  # 前綴已寫入後、下一次寫入前插入外部 commit
+                self.external_commit(repo)
+            shown = subprocess.run(["git", "show", f"{commit}:lib/f2.txt"],
+                                   capture_output=True, text=True).stdout
+            return mc.CheckResult(False, "紅燈 f2") if shown.strip() != "base" else mc.CheckResult(True)
+
+        calls = []
+        real = mc._sync_shared_checkout
+        monkeypatch.setattr(mc, "_sync_shared_checkout",
+                            lambda r, b, o, n: calls.append((o, n)) or real(r, b, o, n))
+        mc.merge_branch_cas("feat/t1", repo=str(repo), pre_merge_check=check,
+                            message="Merge feat/t1 (T-feat/t1)",
+                            batch=hooks_for(repo, ["feat/t2", "feat/t3", "feat/t4"]))
+        assert state["injected"] and len(calls) >= 2
+        for old, new in calls:  # 每段範圍都不含外部 commit 的檔
+            changed = git(repo, "diff-tree", "-r", "--name-only", old, new).splitlines()
+            assert "ext/x.txt" not in changed

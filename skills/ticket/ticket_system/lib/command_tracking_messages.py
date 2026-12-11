@@ -273,12 +273,10 @@ class AuditVersionMessages:
 
     # 不一致項目格式
     MISMATCH_ITEM = "[不一致] {ticket_id}"
-    MISMATCH_ID_VERSION = "  ID 版本: {version}"
     MISMATCH_DIR_VERSION = "  目錄版本: {version}（source of truth）"
     MISMATCH_FRONTMATTER_VERSION = "  Frontmatter 版本: {version}"
 
     # 修復建議
-    FIX_SUGGESTION_MOVE = "  建議: 將檔案從 v{old_version} 搬移到 v{new_version}"
     FIX_SUGGESTION_FRONTMATTER = "  建議: 修正 frontmatter 中的 version 欄位為 {version}"
 
     # 重複項目格式
@@ -504,7 +502,18 @@ class MigrateMessages:
     INVALID_TICKET_ID_FORMAT = "[ERROR] Ticket ID 格式無效"
 
     # _migrate_single_ticket 中的預覽頭
-    DRY_RUN_HEADER = "預覽遷移: {source_id} → {target_id}"
+    DRY_RUN_HEADER = "預覽遷移: {source_id} → 版本 {target_version}（票 ID 不變）"
+    INFO_MIGRATED = "[OK] 已遷移 {source_id} 至版本 {target_version}（票 ID 不變）"
+    ERR_TARGET_IS_TICKET_ID = (
+        "[ERROR] 第 2 個參數 {target} 是票號。migrate 不再發新 ID，"
+        "請改傳目標版本：ticket migrate <source_id> <target_version>（如 3.10.0）"
+    )
+    ERR_TARGET_VERSION_INVALID = "[ERROR] 目標版本 {target} 格式無效，應為 X.Y.Z（如 3.10.0）"
+    ERR_CONFIG_LEGACY_TARGET = (
+        "[ERROR] {source_id}：配置的舊格式 to/target（票號）已不支援，"
+        "請改用 {{source, target_version}}"
+    )
+    WARN_FLAG_NO_EFFECT = "[WARNING] {flag} 已無作用（migrate 不再發新 ID），可移除"
 
     # _migrate_single_ticket 中的標籤
     DRY_RUN_TITLE_PREFIX = "  標題:"
@@ -522,14 +531,14 @@ class MigrateMessages:
 
     # execute 中的錯誤訊息
     VERSION_NOT_SPECIFIED = "[ERROR] 無法自動偵測版本，請使用 --version 指定"
-    MISSING_PARAMETERS = "[ERROR] 缺少必要參數: source_id 和 target_id"
+    MISSING_PARAMETERS = "[ERROR] 缺少必要參數: source_id 和 target_version"
 
     # _update_cross_references 中的成功訊息
     CROSS_REFERENCES_UPDATED = "[OK] 已更新 {count} 個 Ticket 的交叉引用"
 
     # 命令參數 help 文字
     ARG_SOURCE_ID = "來源 Ticket ID (格式: {version}-W{wave}-{seq})"
-    ARG_TARGET_ID = "目標 Ticket ID (格式: {version}-W{wave}-{seq})"
+    ARG_TARGET_VERSION = "目標版本 (X.Y.Z，須已在 todolist.yaml 註冊)；票 ID 不變"
     ARG_CONFIG = "批量遷移配置檔案 (.yaml 或 .json)"
     ARG_VERSION = "指定版本 (如不指定則自動偵測)"
     ARG_DRY_RUN = "預覽遷移結果，不實際執行"
@@ -537,40 +546,7 @@ class MigrateMessages:
     ARG_NO_BACKUP = "停用備份"
     ARG_FORCE_OVERWRITE = "明示授權覆寫目標 ID 既有 Ticket（預設拒絕；會記錄至 audit log）"
     ARG_RESERVE_ID = "dry-run 預覽時視為已被佔用的目標 ID（可重複；供 finish 跨程序避免預覽同一目標）"
-    HELP_MIGRATE = "遷移 Ticket ID（支援單一和批量遷移）"
-
-    # Collision detection 訊息
-    # dry-run 階段警告：目標已存在會被覆寫
-    WARN_MIGRATE_TARGET_EXISTS = (
-        "[WARNING] 目標 Ticket 已存在，實際執行時將被覆寫:\n"
-        "  目標路徑: {target_path}\n"
-        "  既有標題: {existing_title}\n"
-        "  既有狀態: {existing_status}\n"
-        "  若確認覆寫請執行時加上 --force-overwrite"
-    )
-    # 發版前移撞號改號機制
-    # dry-run 階段：碰撞 rc=0 並印改號預覽（預告正式執行結果，不中止 finish）
-    DRY_RUN_COLLISION_PREVIEW = (
-        "[WARNING] dry-run 偵測到目標 Ticket 已存在，正式執行將自動改號:\n"
-        "  原目標: {target_id}\n"
-        "  目標路徑: {target_path}\n"
-        "  既有標題: {existing_title}\n"
-        "  既有狀態: {existing_status}\n"
-        "  改號預覽: {resolved_id}\n"
-        "  若確認覆寫既有 Ticket 請改用 --force-overwrite"
-    )
-    # 實際執行階段：自動改號完成通知
-    INFO_MIGRATE_RENUMBERED = (
-        "[INFO] 目標 Ticket {original_target_id} 已存在，自動改號為 {resolved_id}"
-        "（已寫入 migrated_from: {original_target_id}）"
-    )
-
-    # --force-overwrite audit log
-    INFO_FORCE_OVERWRITE = (
-        "[AUDIT] --force-overwrite 已啟用，覆寫既有 Ticket: {target_id}\n"
-        "  覆寫時間: {timestamp}\n"
-        "  既有標題: {existing_title}"
-    )
+    HELP_MIGRATE = "遷移 Ticket 到另一版本（票 ID 不變；支援單一和批量遷移）"
 
 
 # ============================================================================
@@ -624,6 +600,31 @@ class BulkCreateMessages:
 
     # _create_batch_tickets 中的 checklist 缺欄位警告格式
     CHECKLIST_WARNING_FORMAT = "缺必填欄位: {fields}"
+
+
+# ============================================================================
+# CreateCollisionMessages - create.py 撞號換號重試訊息
+# ============================================================================
+
+class CreateCollisionMessages:
+    """create.py 撞號 error envelope 的 hint 範本"""
+
+    COMPONENT = "create"
+    ACTION = "persist_ticket"
+    ERRNO = "TICKET_ID_COLLISION"
+
+    RETRY_HINT = (
+        "票號 {ticket_id} 已被占用（可能為並行 create 或票已搬到其他版本目錄）："
+        "改配 {new_id} 重試一次"
+    )
+    FAILED_HINT = (
+        "票號 {ticket_id} 撞號，重試後仍失敗：{reason}。請稍後重跑 create，"
+        "或以 --seq 指定其他序號"
+    )
+    EXPLICIT_SEQ_HINT = (
+        "票號 {ticket_id} 已被占用：{reason}。顯式 --seq 不自動換號，"
+        "請指定其他序號"
+    )
 
 
 # ============================================================================

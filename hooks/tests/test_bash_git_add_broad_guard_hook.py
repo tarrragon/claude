@@ -696,3 +696,112 @@ class TestPathspecFromFile:
         err = capsys.readouterr().err
         assert "> sync-pull-paths.lst" in err
         assert "--pathspec-from-file=sync-pull-paths.lst" in err
+
+
+# ============================================================================
+# 3.9.0-W1-404：R2（同命令改寫清單）、R3（CRLF）、R5（讀取失敗可觀測）、R31（命令列目錄）
+# ============================================================================
+
+
+class TestRewriteListInSameCommand:
+    """R2：hook 在命令執行前讀檔，同一命令改寫清單時讀到的是舊內容，不可信任。"""
+
+    @pytest.fixture
+    def base(self, tmp_path):
+        (tmp_path / "a.py").write_text("x", encoding="utf-8")
+        (tmp_path / "sync-pull-paths.lst").write_bytes(b"a.py\0")
+        return tmp_path
+
+    def _broad(self, command: str, base: Path) -> bool:
+        entries = _find_git_add_invocations(command)
+        return _is_broad_add(entries[0], str(base), command=command)
+
+    def test_control_existing_list_without_rewrite_allowed(self, base):
+        cmd = "git add --pathspec-from-file=sync-pull-paths.lst --pathspec-file-nul"
+        assert self._broad(cmd, base) is False
+
+    def test_redirect_rewrite_then_add_blocked(self, base):
+        cmd = (
+            "git ls-files -z -m -o > sync-pull-paths.lst && "
+            "git add --pathspec-from-file=sync-pull-paths.lst --pathspec-file-nul"
+        )
+        assert self._broad(cmd, base) is True
+
+    def test_rewrite_via_absolute_path_blocked(self, base):
+        lst = base / "sync-pull-paths.lst"
+        cmd = f"echo . > {lst}; git add --pathspec-from-file=sync-pull-paths.lst"
+        assert self._broad(cmd, base) is True
+
+    def test_main_denies_rewrite_then_add(self, monkeypatch, capsys):
+        cmd = "git ls-files -z > l.lst && git add --pathspec-from-file=l.lst"
+        code = _run_hook(monkeypatch, cmd, uncommitted=[_fs("M ", "a.py")])
+        assert code == 2
+
+
+class TestCrlfList:
+    """R3：git 會去掉行尾 CR，清單條目不可帶 \\r 繞過目錄判定。"""
+
+    @pytest.fixture
+    def base(self, tmp_path):
+        (tmp_path / "d").mkdir()
+        (tmp_path / "d" / "f.py").write_text("x", encoding="utf-8")
+        return tmp_path
+
+    def _broad(self, base: Path) -> bool:
+        cmd = "git add --pathspec-from-file=crlf.txt"
+        return _is_broad_add(_find_git_add_invocations(cmd)[0], str(base))
+
+    def test_crlf_directory_entry_blocked(self, base):
+        (base / "crlf.txt").write_bytes(b"d\r\n")
+        assert self._broad(base) is True
+
+    def test_crlf_file_entries_allowed(self, base):
+        (base / "crlf.txt").write_bytes(b"d/f.py\r\nd/f.py\r\n")
+        assert self._broad(base) is False
+
+
+class TestReadFailureObservable:
+    """R5：讀清單失敗不可靜默，須寫日誌與 stderr。"""
+
+    def test_missing_list_logs_and_writes_stderr(self, tmp_path, capsys):
+        from unittest.mock import MagicMock
+        logger = MagicMock()
+        cmd = "git add --pathspec-from-file=nope.lst"
+        broad = _is_broad_add(
+            _find_git_add_invocations(cmd)[0], str(tmp_path), logger=logger
+        )
+        assert broad is True
+        assert "nope.lst" in capsys.readouterr().err
+        assert logger.warning.called
+
+
+class TestCommandLineDirectoryToken:
+    """R31：命令列 token 對應既有目錄（無尾斜線）即視為廣域。"""
+
+    @pytest.fixture
+    def base(self, tmp_path):
+        (tmp_path / ".claude").mkdir()
+        (tmp_path / ".claude" / "VERSION").write_text("1", encoding="utf-8")
+        return tmp_path
+
+    def _broad(self, command: str, base: Path) -> bool:
+        return _is_broad_add(_find_git_add_invocations(command)[0], str(base))
+
+    def test_existing_directory_without_trailing_slash_blocked(self, base):
+        assert self._broad("git add .claude", base) is True
+
+    def test_file_inside_directory_allowed(self, base):
+        assert self._broad("git add .claude/VERSION", base) is False
+
+    def test_nonexistent_path_allowed(self, base):
+        """已刪除的檔案無對應目錄，維持放行（pull 的刪除也要能 stage）。"""
+        assert self._broad("git add gone.py", base) is False
+
+    def test_dash_c_dir_used_as_base(self, base):
+        (base / "other" / "sub").mkdir(parents=True)
+        assert self._broad("git -C other add sub", base) is True
+
+    def test_list_path_unchanged(self, base):
+        (base / "l.lst").write_bytes(b".claude/VERSION\0")
+        cmd = "git add --pathspec-from-file=l.lst --pathspec-file-nul"
+        assert self._broad(cmd, base) is False

@@ -566,6 +566,36 @@ class TestUcVerifyWorktreeMirror:
         assert _run_verify(root, ".claude/worktrees/w1/.claude/hooks") == 0
 
 
+class TestUcVerifyWorktreeSsot:
+    """081：worktree 下檔案的合法 UC 集合取自該 worktree 的 SSOT。"""
+
+    _WT_SSOT = "## UC-01: 匯入書庫\n\n## UC-03: worktree 新增\n"
+
+    def _project(self, tmp_path, files):
+        files = {".claude/worktrees/w1/docs/app-use-cases.md": self._WT_SSOT, **files}
+        return _setup_project(tmp_path, files)
+
+    def test_worktree_added_uc_passes(self, tmp_path, monkeypatch):
+        root = self._project(tmp_path, {".claude/worktrees/w1/lib/a.dart": "// UC-03\n"})
+        monkeypatch.chdir(tmp_path)
+        assert _run_verify(root, ".claude/worktrees/w1/lib") == 0
+
+    def test_worktree_uc_missing_in_worktree_ssot_fails(self, tmp_path, monkeypatch):
+        root = self._project(tmp_path, {".claude/worktrees/w1/lib/a.dart": "// UC-02\n"})
+        monkeypatch.chdir(tmp_path)
+        assert _run_verify(root, ".claude/worktrees/w1/lib") == 1
+
+    def test_non_worktree_path_uses_main_ssot(self, tmp_path, monkeypatch):
+        root = self._project(tmp_path, {"lib/a.dart": "// UC-03\n"})
+        monkeypatch.chdir(tmp_path)
+        assert _run_verify(root, "lib") == 1
+
+    def test_non_worktree_main_uc_passes(self, tmp_path, monkeypatch):
+        root = self._project(tmp_path, {"lib/a.dart": "// UC-02\n"})
+        monkeypatch.chdir(tmp_path)
+        assert _run_verify(root, "lib") == 0
+
+
 class TestUcVerifyExternalDualRoot:
     """C2：外接模式交叉案例不豁免，各自根內的豁免保留。"""
 

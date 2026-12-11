@@ -480,3 +480,59 @@ def test_forbidden_line_shows_only_category_c_tag_when_only_c_missing(monkeypatc
     )
     assert "Category C" in forbidden_line
     assert "Category A" not in forbidden_line
+
+
+# --- 3.9.0-W1-455：中文改寫的制式句（Category A 與 C 中文片語）---
+
+ZH_PROMPT_EXACT_ADD = (
+    "提交時用精確 git add <確切檔>，再以 git diff --cached --name-only 核對 index，"
+    "最後裸 git commit -m"
+)
+ZH_PROMPT_PRECISE_STAGING = (
+    "commit 時精準 staging，再 git diff --cached --name-only 核對，裸 commit 不帶 pathspec"
+)
+
+
+def test_missing_categories_zh_exact_add_bare_commit_all_hit():
+    """E2 正向：中文改寫句（精確 git add、核對、裸 git commit）三類皆命中。"""
+    assert _missing_categories(ZH_PROMPT_EXACT_ADD.lower()) == []
+
+
+def test_missing_categories_zh_precise_staging_bare_commit_all_hit():
+    """E2 正向：精準 staging + 裸 commit 不帶 pathspec 三類皆命中。"""
+    assert _missing_categories(ZH_PROMPT_PRECISE_STAGING.lower()) == []
+
+
+def test_missing_categories_zh_forbidden_only_still_flags_a_and_c():
+    """E2 對照：只寫禁令（禁廣域 add、禁 pathspec commit）仍報缺 A、C。"""
+    prompt = "commit 時禁 git add -A，禁 git commit -- <paths>，請 git diff --cached --name-only 核對".lower()
+    assert _missing_categories(prompt) == ["A", "C"]
+
+
+# 來源：3.9.0-W1-129 why（源自 3.6.0-W1-350.4 派發實測）
+REGRESSION_NEGATION_CROSS_LINE = (
+    "commit 時不用同一命令中賦值的變數\n"
+    "- 精準 staging：git -C <wt> add <exact files>"
+)
+
+
+def test_negation_window_does_not_cross_newline_regression():
+    """前一行結尾的「不用」不得否定下一行的 Category A 片語。"""
+    assert _hook._has_negation_free_hit(REGRESSION_NEGATION_CROSS_LINE.lower(), "精準 staging")
+
+
+def test_negation_window_same_line_still_negates():
+    """正向對照：同一行的否定仍判為否定。"""
+    assert not _hook._has_negation_free_hit("commit 時不用精準 staging", "精準 staging")
+
+
+def test_missing_categories_git_dash_c_diff_cached_counts_as_b():
+    """git -C <path> diff --cached --name-only 計入 B 類。"""
+    prompt = "commit 前 git -C <wt> diff --cached --name-only 核對".lower()
+    assert "B" not in _missing_categories(prompt)
+
+
+def test_missing_categories_zh_negated_phrases_still_flag():
+    """E2 對照：否定語境（不用精確 git add、不用裸 commit）仍報缺 A、C。"""
+    prompt = "commit 前先 git diff --cached --name-only 核對。另外不用精確 git add，也不用裸 commit".lower()
+    assert _missing_categories(prompt) == ["A", "C"]

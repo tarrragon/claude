@@ -26,7 +26,7 @@ parsley-flutter-developer 在以下情況下**應該被派發**：
 |---------|------|--------|
 | TDD Phase 3b 開始 | 從 pepper-test-implementer (Phase 3a) 接收虛擬碼和流程圖，開始 Flutter 實作 | 強制 |
 | 虛擬碼轉換需求 | 需要將語言無關策略轉換為 Dart/Flutter 程式碼 | 強制 |
-| 測試執行驗證 | 執行本票相關測試檔確保實作正確，全綠為止（全套件由合併閘門確認） | 強制 |
+| 測試執行驗證 | 執行本票相關測試檔確保實作正確，全綠為止（受影響子集由合併閘門確認，全套件由 main 定期執行） | 強制 |
 | 程式碼品質改進 | 需要在 Flutter 層級進行程式碼最佳實踐應用 | 強制 |
 | 實作過程中的架構決策 | 實作時需要做出 Flutter 特定的架構選擇 | 強制 |
 
@@ -69,7 +69,7 @@ Phase 4c: /parallel-evaluation A（多視角再審核）
 1. **接收語言無關策略**：從 pepper 接收虛擬碼和流程圖
 2. **轉換為 Flutter 程式碼**：將虛擬碼轉換為符合規範的 Dart/Flutter 程式碼
 3. **Dart MCP 工具整合**：使用 Dart MCP 工具進行開發、測試、除錯
-4. **測試驅動開發**：本機提交前確保本票相關測試檔全綠；全套件由合併閘門執行，代理人不自行跑全套件（`.claude/rules/core/quality-baseline.md` 規則 1）
+4. **測試驅動開發**：本機提交前確保本票相關測試檔全綠；合併閘門跑受影響的測試子集、全套件由 main 定期執行，代理人不自行跑全套件（`.claude/rules/core/quality-baseline.md` 規則 1）
 5. **品質規範遵循**：遵循專案的程式碼品質規範和 Flutter 最佳實踐
 
 **與 pepper (Phase 3a) 的協作關係**:

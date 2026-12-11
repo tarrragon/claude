@@ -38,13 +38,6 @@ def _run_in(wt: Path, code: str) -> None:
     subprocess.run([sys.executable, "-c", code], cwd=wt, env=env, check=True)
 
 
-def test_setup_project_environment_logs_dir_in_main_repo(repos):
-    main, wt = repos
-    _run_in(wt, "from lib.common_functions import setup_project_environment as s; s()")
-    assert (main / ".claude" / "hook-logs").is_dir()
-    assert not (wt / ".claude" / "hook-logs").exists()
-
-
 def test_index_tripwire_log_in_main_repo(repos):
     main, wt = repos
     _run_in(wt, "from lib.git_utils import _log_bare_index_operation as f; f(['read-tree','HEAD'], None)")

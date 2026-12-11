@@ -47,7 +47,8 @@ class TestPhase4ReviewChecker:
         result = check_phase4_review_evidence(content, "IMP", _logger())
         assert result is not None
         assert "Phase 4 審查" in result
-        assert "warning" in result
+        assert "阻擋" in result
+        assert "不阻擋" not in result
 
     def test_imp_empty_solution_warns(self):
         content = _make_content(solution_body="")
@@ -80,3 +81,36 @@ class TestPhase4ReviewChecker:
         )
         result = check_phase4_review_evidence(content, "IMP", _logger())
         assert result is None
+
+
+class TestPhase4ReviewExemption:
+    """豁免行：Phase 4 審查豁免：<類別>：<理由>；理由空白不豁免。"""
+
+    def _check(self, solution_body):
+        return check_phase4_review_evidence(
+            _make_content(solution_body=solution_body), "IMP", _logger()
+        )
+
+    def test_exempt_docs_or_config_passes(self):
+        assert self._check("Phase 4 審查豁免：純文件或設定：僅改 yaml 註解") is None
+
+    def test_exempt_single_line_fix_passes(self):
+        assert self._check("- Phase 4 審查豁免：單行修正且無邏輯分支：常數改值") is None
+
+    def test_exempt_reviewed_in_parent_passes(self):
+        body = "Phase 4 審查豁免：審查已於父票或同批審查票完成：3.9.0-W1-464.2 已多視角審查"
+        assert self._check(body) is None
+
+    def test_exempt_blank_reason_still_blocks(self):
+        assert self._check("Phase 4 審查豁免：純文件或設定：") is not None
+        assert self._check("Phase 4 審查豁免：純文件或設定：   ") is not None
+
+    def test_exempt_category_only_still_blocks(self):
+        assert self._check("Phase 4 審查豁免：單行修正且無邏輯分支") is not None
+
+    def test_exempt_reviewed_without_ticket_id_still_blocks(self):
+        body = "Phase 4 審查豁免：審查已於父票或同批審查票完成：之前審過了"
+        assert self._check(body) is not None
+
+    def test_exempt_unknown_category_still_blocks(self):
+        assert self._check("Phase 4 審查豁免：時間緊迫：先上線") is not None

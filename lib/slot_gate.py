@@ -249,7 +249,27 @@ def describe_holder(directory: str) -> str:
     return "持有者資訊暫不可讀"
 
 
-def _write_holder(directory: str, index: int, command: List[str], estimate: float) -> Optional[str]:
+def read_holders(directory: str) -> List[Tuple[str, Optional[dict]]]:
+    """列出每個存在的 holder 檔：(路徑, 內容)；檔案存在但讀不出 dict 時內容為 None。
+
+    供 reference-transaction 守衛判斷閘門是否持有名額；檔不存在的名額不列入。
+    """
+    out = []  # type: List[Tuple[str, Optional[dict]]]
+    for index in range(SLOT_COUNT):
+        path = _holder_path(directory, index)
+        if not os.path.lexists(path):
+            continue
+        try:
+            with open(path) as fh:
+                info = json.load(fh)
+            out.append((path, info if isinstance(info, dict) else None))
+        except (OSError, ValueError):
+            out.append((path, None))
+    return out
+
+
+def _write_holder(directory: str, index: int, command: List[str], estimate: float,
+                  extra: Optional[dict] = None) -> Optional[str]:
     path = _holder_path(directory, index)
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
@@ -257,6 +277,7 @@ def _write_holder(directory: str, index: int, command: List[str], estimate: floa
                  "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                  "started_epoch": time.time(), "estimate": estimate,
                  "load": "/".join(f"{x:.2f}" for x in os.getloadavg())}
+        entry.update(extra or {})
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as fh:
             json.dump(entry, fh)
@@ -582,7 +603,8 @@ def acquire_slot(command: List[str],
                  interrupted: Callable[[], Optional[int]],
                  label: str = "run-with-timeout",
                  estimate_seconds: Optional[float] = None,
-                 queue_extra: Optional[dict] = None) -> Tuple[Optional[SlotHold], Optional[int]]:
+                 queue_extra: Optional[dict] = None,
+                 holder_extra: Optional[dict] = None) -> Tuple[Optional[SlotHold], Optional[int]]:
     """排隊取得名額；回 (SlotHold 或 None, 提前結束碼或 None)。
 
     interrupted 回傳等待期間收到的訊號編號（無則 None）。label 為提示行前綴，讓不同呼叫端的等待提示可區分來源。estimate_seconds 為本次預計持有秒數（未傳用命令預設值），供後方排隊者估算等待。持有者為 None 且無結束碼表示閘門失效而略過。
@@ -622,7 +644,7 @@ def acquire_slot(command: List[str],
                 if waited >= WAITED_REPORT_THRESHOLD:
                     _warn(f"取得名額，已等待 {waited:.1f} 秒", label)
                 _remove_stale_tmp(directory)
-                return SlotHold(fd, _write_holder(directory, index, command, estimate)), None
+                return SlotHold(fd, _write_holder(directory, index, command, estimate, holder_extra)), None
             signum = interrupted()
             if signum is not None:
                 return None, 128 + signum

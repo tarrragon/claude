@@ -320,7 +320,7 @@ def test_sync_and_write_skips_reserved_and_no_regression_with_lock(tmp_path):
         "# IMP-BAL-021: (reserved - 內容待補)\n",
     )
     sync_and_write(claude_dir)
-    final = (claude_dir / "error-patterns" / "README.md").read_text(encoding="utf-8")
+    final = (claude_dir / "error-patterns" / "INDEX.md").read_text(encoding="utf-8")
     assert "IMP-BAL-020" in final
     assert "IMP-BAL-021" not in final
 
@@ -637,7 +637,7 @@ def _setup_claude_dir(tmp_path: Path) -> Path:
     claude_dir = tmp_path / ".claude"
     ep_dir = claude_dir / "error-patterns" / "implementation"
     ep_dir.mkdir(parents=True, exist_ok=True)
-    (claude_dir / "error-patterns" / "README.md").write_text(
+    (claude_dir / "error-patterns" / "INDEX.md").write_text(
         _MINIMAL_README, encoding="utf-8"
     )
     return claude_dir
@@ -666,7 +666,7 @@ def _naive_unlocked_sync_write(
     if proceed is not None:
         assert proceed.wait(timeout=10), "校準時序未在時限內放行"
     if diff:
-        (claude_dir / "error-patterns" / "README.md").write_text(updated, encoding="utf-8")
+        (claude_dir / "error-patterns" / "INDEX.md").write_text(updated, encoding="utf-8")
 
 
 def test_readme_lock_provides_mutual_exclusion(tmp_path):
@@ -732,7 +732,7 @@ def test_calibration_naive_unlocked_flow_loses_concurrent_row(tmp_path):
     b_write_done.set()  # B 寫完才放行 A 以舊快照覆寫
     thread_a.join(timeout=10)
 
-    final = (claude_dir / "error-patterns" / "README.md").read_text(encoding="utf-8")
+    final = (claude_dir / "error-patterns" / "INDEX.md").read_text(encoding="utf-8")
     assert "IMP-010" in final
     assert "IMP-011" not in final, "校準失敗：naive 流程理應遺失 B 的列"
 
@@ -769,7 +769,7 @@ def test_sync_and_write_concurrent_upserts_both_rows_survive(tmp_path, monkeypat
     sync_and_write(claude_dir)  # B：會阻塞在鎖上，直到 A 釋放
     thread_a.join(timeout=5)
 
-    final = (claude_dir / "error-patterns" / "README.md").read_text(encoding="utf-8")
+    final = (claude_dir / "error-patterns" / "INDEX.md").read_text(encoding="utf-8")
     assert "IMP-010" in final
     assert "IMP-011" in final
 
@@ -777,7 +777,7 @@ def test_sync_and_write_concurrent_upserts_both_rows_survive(tmp_path, monkeypat
 def test_sync_and_write_no_diff_skips_write(tmp_path):
     """無變更（diff 為空）時不寫檔，與舊版 main() 行為一致。"""
     claude_dir = _setup_claude_dir(tmp_path)
-    readme_path = claude_dir / "error-patterns" / "README.md"
+    readme_path = claude_dir / "error-patterns" / "INDEX.md"
     before_mtime = readme_path.stat().st_mtime_ns
 
     original, updated, diff = sync_and_write(claude_dir)
@@ -819,7 +819,7 @@ def test_find_incomplete_new_rows_ignores_complete_new_file(tmp_path):
 def test_find_incomplete_new_rows_skips_existing_placeholder_row(tmp_path):
     """已存在於 README 的列，即使欄位仍是佔位符，不重複警告（歷史缺漏非本函式職責）。"""
     claude_dir = _setup_claude_dir(tmp_path)
-    readme_path = claude_dir / "error-patterns" / "README.md"
+    readme_path = claude_dir / "error-patterns" / "INDEX.md"
     readme_path.write_text(
         "# Error Patterns 錯誤模式歸檔系統\n\n"
         "## 現有模式\n\n### 實作 (IMP)\n\n"
@@ -861,7 +861,7 @@ def test_cli_write_blocks_when_new_row_incomplete(tmp_path, capsys):
     claude_dir = _setup_claude_dir(tmp_path)
     path = claude_dir / "error-patterns" / "implementation" / "IMP-053-x.md"
     path.write_text("# IMP-053: 缺欄位的新記錄\n\n純文字。\n", encoding="utf-8")
-    readme_path = claude_dir / "error-patterns" / "README.md"
+    readme_path = claude_dir / "error-patterns" / "INDEX.md"
     before = readme_path.read_text(encoding="utf-8")
 
     exit_code = main(["sync", "--write", "--claude-dir", str(claude_dir)])
@@ -884,7 +884,7 @@ def test_cli_write_allow_placeholder_bypasses_block(tmp_path, capsys):
     )
 
     assert exit_code == 0
-    readme_path = claude_dir / "error-patterns" / "README.md"
+    readme_path = claude_dir / "error-patterns" / "INDEX.md"
     assert "IMP-054" in readme_path.read_text(encoding="utf-8")
     captured = capsys.readouterr()
     assert "IMP-054" in captured.err
@@ -899,7 +899,7 @@ def test_cli_dry_run_warns_but_does_not_block(tmp_path, capsys):
     exit_code = main(["sync", "--claude-dir", str(claude_dir)])
 
     assert exit_code == 0
-    readme_path = claude_dir / "error-patterns" / "README.md"
+    readme_path = claude_dir / "error-patterns" / "INDEX.md"
     assert "IMP-055" not in readme_path.read_text(encoding="utf-8")
     captured = capsys.readouterr()
     assert "IMP-055" in captured.err

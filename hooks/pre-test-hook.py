@@ -48,7 +48,7 @@
   - yarn／pnpm／npx 的測試，以及 test_command_parse 未列入帶值集合的自訂選項
   - mcp__dart__run_tests 帶 paths 但 paths 指向整個目錄：視為明示範圍而放行
   - 測試目標含未展開 shell 變數（`t=tests/x.py` 後 `pytest $t`）：無法由字面判定，
-    視為無法判定而 fail-open 放行（變數若實際指向目錄也不擋），stderr 與日誌各記一行
+    未包 wrapper 者 deny（清單為空時 runner 跑全套件且不經名額閘門）；已包 run-with-timeout 者放行
 
 觸發時機: PreToolUse (Bash: flutter test, mcp__dart__run_tests)
 
@@ -91,6 +91,14 @@ WRAPPER_TIMEOUT_SECONDS = 600
 _ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
+def _quote_keeping_variables(token: str) -> str:
+    """含 `$` 的 token 改用雙引號（單引號會讓變數不展開，照抄執行失敗）；其餘照 shlex.quote。"""
+    if "$" not in token:
+        return shlex.quote(token)
+    escaped = token.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`")
+    return '"{}"'.format(escaped)
+
+
 def _wrapped_form(statement: tuple, redirects: str = "") -> str:
     """產生可直接複製的包裝寫法；前導 KEY=VAL 需經 env，否則包裝腳本無法 exec。
 
@@ -99,7 +107,8 @@ def _wrapped_form(statement: tuple, redirects: str = "") -> str:
     tokens = list(statement)
     if tokens and _ENV_ASSIGNMENT_RE.match(tokens[0]):
         tokens = ["env"] + tokens
-    wrapped = "python3 {} {} -- {}".format(WRAPPER_PATH, WRAPPER_TIMEOUT_SECONDS, shlex.join(tokens))
+    wrapped = "python3 {} {} -- {}".format(
+        WRAPPER_PATH, WRAPPER_TIMEOUT_SECONDS, " ".join(_quote_keeping_variables(t) for t in tokens))
     return "{} {}".format(wrapped, redirects) if redirects else wrapped
 
 
@@ -200,21 +209,6 @@ def build_indirect_runner_hint(tool_input: dict, logger):
         "python3 {w} <秒> -- <原命令>，否則會繞過名額閘門；指定具體測試檔、"
         "或只是唯讀命令（如 grep {m} 檔案）則可忽略本提醒。".format(m=mention, w=WRAPPER_PATH)
     )
-
-
-def _note_variable_target_passthrough(tool_input: dict, logger) -> None:
-    """測試目標含未展開 shell 變數而被 fail-open 放行時，stderr 與日誌各記一行。"""
-    try:
-        from lib.test_command_parse import find_variable_target_statements
-        found = find_variable_target_statements(tool_input.get("command", ""))
-    except Exception as exc:  # 記錄用途失敗不影響放行
-        logger.error("變數目標偵測失敗: %s", exc)
-        return
-    if found:
-        msg = "測試目標含未展開 shell 變數，無法判定是否為單一測試檔，fail-open 放行: {}".format(
-            " ".join(found[0]))
-        sys.stderr.write("pre-test-hook {}\n".format(msg))
-        logger.info(msg)
 
 
 def check_flutter_sdk() -> tuple[bool, str]:
@@ -337,7 +331,6 @@ def main():
         logger.error("封堵判定失敗，fail-open: %s", exc)
         block_reason = None
     if block_reason is None and tool_name == "Bash":
-        _note_variable_target_passthrough(tool_input, logger)
         hint = build_indirect_runner_hint(tool_input, logger)
         if hint:
             emit_hook_output("PreToolUse", additional_context=hint, input_data=input_data)

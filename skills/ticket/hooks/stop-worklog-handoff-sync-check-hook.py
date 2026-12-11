@@ -53,6 +53,10 @@ from lib import (  # noqa: E402
 )
 from lib.hook_base import get_shared_state_root  # noqa: E402
 from lib.checkout_identity import owning_checkout_root  # noqa: E402
+from lib.ticket_id_pattern import (  # noqa: E402
+    LOOSE_SEQ_BARE_RE,
+    LOOSE_SEQ_VERSIONED_RE,
+)
 from datetime import datetime  # noqa: E402
 
 EXIT_SUCCESS = 0
@@ -102,12 +106,8 @@ HANDOFF_KEYWORDS = (
 # 補「下一站」（本專案書寫慣例）。SOT-mirror，同步理由見
 # worklog_parser.py:HANDOFF_KEYWORDS docstring。
 
-TICKET_ID_FULL_PATTERN = re.compile(
-    r"\b(\d+\.\d+\.\d+)-(W\d+-[\d\w]+(?:\.\d+)?)\b"
-)
-TICKET_ID_SHORT_PATTERN = re.compile(
-    r"\b(W\d+-[\d\w]+(?:\.\d+)?)\b"
-)
+TICKET_ID_FULL_PATTERN = LOOSE_SEQ_VERSIONED_RE
+TICKET_ID_SHORT_PATTERN = LOOSE_SEQ_BARE_RE
 
 
 # ---------------------------------------------------------------------------

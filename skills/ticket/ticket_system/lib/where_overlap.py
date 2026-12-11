@@ -7,35 +7,43 @@
 from __future__ import annotations
 
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
+from ticket_system.lib.blocker_resolution import read_todolist_versions
 from ticket_system.lib.constants import STATUS_IN_PROGRESS, STATUS_PENDING
+from ticket_system.lib.file_conflict import parse_file_intent
 
 SCAN_VERSION_STATUSES = ("active", "planned")
 
 
 def _scan_versions() -> List[str]:
     """todolist 中 active／planned 的版本（不含 v 前綴）。"""
-    import yaml
-
-    from ticket_system.lib.paths import get_project_root
-
-    path = get_project_root() / "docs" / "todolist.yaml"
-    if not path.exists():
-        return []
-    with open(path, encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
-    return [
-        str(v["version"])
-        for v in data.get("versions", [])
-        if v.get("status") in SCAN_VERSION_STATUSES
-    ]
+    return read_todolist_versions(lambda status: status in SCAN_VERSION_STATUSES)
 
 
-def _ticket_files(ticket: Dict[str, Any]) -> List[str]:
+def normalized_where_files(ticket: Dict[str, Any]) -> Set[str]:
+    """票的 where.files 剝除 ::read／::write 後綴後的路徑集合（建票端與 complete 端共用）。"""
     where = ticket.get("where")
     files = where.get("files") if isinstance(where, dict) else None
-    return [str(f) for f in (files or [])]
+    return {parse_file_intent(str(f))[0] for f in (files or [])}
+
+
+def where_file_entries(ticket: Dict[str, Any]) -> Dict[str, bool]:
+    """剝後綴路徑 -> 是否寫入。僅明示 ::read 為唯讀；同路徑多筆取 OR（同 file-ownership-guard）。"""
+    where = ticket.get("where")
+    files = where.get("files") if isinstance(where, dict) else None
+    entries: Dict[str, bool] = {}
+    for raw in files or []:
+        path, intent = parse_file_intent(str(raw))
+        entries[path] = entries.get(path, False) or intent != "read"
+    return entries
+
+
+def overlapping_paths(
+    own: Dict[str, bool], other: Dict[str, bool]
+) -> List[str]:
+    """路徑相同且至少一方寫入者（已排序）。雙方皆唯讀不算重疊。"""
+    return sorted(p for p in own.keys() & other.keys() if own[p] or other[p])
 
 
 def find_overlapping_tickets(
@@ -45,7 +53,7 @@ def find_overlapping_tickets(
     list_tickets_fn,
 ) -> List[Dict[str, Any]]:
     """回傳 [{id, title, files}]：未完成且 where.files 與 new_files 有交集的票。"""
-    wanted = set(new_files)
+    wanted = where_file_entries({"where": {"files": new_files}})
     found: List[Dict[str, Any]] = []
     if not wanted:
         return found
@@ -55,7 +63,7 @@ def find_overlapping_tickets(
                 continue
             if ticket.get("status") not in (STATUS_PENDING, STATUS_IN_PROGRESS):
                 continue
-            shared = sorted(wanted.intersection(_ticket_files(ticket)))
+            shared = overlapping_paths(wanted, where_file_entries(ticket))
             if shared:
                 found.append({
                     "id": ticket.get("id"),

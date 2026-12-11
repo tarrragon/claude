@@ -301,7 +301,11 @@ commit 之後再拉取。
 
 ### 票的位置與類型
 
-每件工作是一張 Markdown 票，路徑為 `docs/work-logs/v<major>/v<major.minor>/v<版號>/tickets/<版號>-W<波次>-<序號>.md`。波次（wave）是版本內相互隔離的執行批次，不同波次的票不互相依賴；版本只有一批時，建票一律用 `--wave 1`。frontmatter 記錄狀態、執行者、驗收條件等欄位，票的內文依序記錄任務摘要、問題分析、解法與測試結果。
+每件工作是一張 Markdown 票，路徑為 `docs/work-logs/v<major>/v<major.minor>/v<版號>/tickets/<票號>.md`，票號格式為 `<出生版號>-W<波次>-<序號>`。波次（wave）是版本內相互隔離的執行批次，不同波次的票不互相依賴；版本只有一批時，建票一律用 `--wave 1`。frontmatter 記錄狀態、執行者、驗收條件等欄位，票的內文依序記錄任務摘要、問題分析、解法與測試結果。
+
+**票號前綴是出生版本，不是現行版本**：票號在建立時決定，之後不再改變。`ticket migrate <票號> <目標版本>` 只改 frontmatter `version` 欄位並把票檔搬到目標版本目錄，所以前綴為 `<版號 A>` 的票可能位於版本 B 的目錄。要知道票目前屬於哪個版本，讀 `version` 欄位；要找票檔，以 `ticket track full <票號>` 查，或掃描 `docs/work-logs/` 下所有 `tickets/` 目錄，不要由前綴拼出路徑。
+
+未排定版本的票放在 backlog：`version` 欄位為 `backlog`，票檔在 `docs/work-logs/backlog/tickets/`。以 `ticket create --version backlog` 建立（票號前綴取目前 active 版本），或以 `ticket migrate <票號> backlog` 移入；排定後以 `ticket migrate <票號> <版本>` 移出。
 
 | 類型 | 用途 |
 |------|------|
@@ -340,15 +344,14 @@ ticket track complete <票號> --as <執行者>                 # --as 申報執
 
 ### 多個 clone 同時建票
 
-`ticket create` 取同一波次目前最大的序號再加 1。最大號從四個地方收集：本地工作樹、本地 main、同一 repo 的其他 worktree，以及已 fetch 的 remote-tracking 主分支（`origin/main` 或 `origin/master`）。另一台機器或另一個 clone 建的票，在你 fetch 之前不會出現在這四處，所以兩邊仍可能配到同一個票號。
+`ticket create` 取同一前綴、同一波次目前最大的序號再加 1。最大號從五個地方收集：本地工作樹、本地 main、同一 repo 的其他 worktree、已 fetch 的 remote-tracking 主分支（`origin/main` 或 `origin/master`），以及本地所有版本目錄（含 backlog）的票檔與各票 `previous_ids` 記錄的舊號。寫入時發現票號已被占用（例如同機並行 create），會改配下一號重試一次。另一台機器或另一個 clone 建的票，在你 fetch 之前不會出現在這五處，所以兩邊仍可能配到同一個票號。
 
 - **降低機率**：建票前先 `git fetch`。fetch 後，對方已推上 origin 的票號會被計入，不會再配到同號。
 - **撞號怎麼出現**：兩邊各自 commit 了同名的票檔，合併或 pull 時，該票檔出現 add/add 衝突（`both added`）。衝突只發生在票檔路徑上，內容是兩張不同的票。
 - **處置**：
-  1. 以 `git merge --abort` 中止這次合併，兩邊的票都保留原樣。
-  2. 在自己這邊把較晚建立、或尚未被別處引用的那張改號：先以 `ticket migrate <舊票號> <新票號> --dry-run` 預覽，再去掉 `--dry-run` 執行。新票號取 fetch 後最大號的下一號。
-  3. 改號完成後，migrate 會列出票檔以外仍引用舊票號的位置（commit 訊息、文件、其他票），逐一確認是否要改。
-  4. commit 後重新合併。
+  1. 目前沒有改號的 CLI 路徑：`ticket migrate` 已不發新票號，版本無關的新票號格式會在後續的 major 處理。
+  2. 不要手動改號。改號會牽動 `children`、`parent_id`、`blockedBy`、`spawned_tickets` 與其他票內文的引用，手動處理不完整。兩張票都保留，回報到框架 issue tarrragon/claude#110，附上兩張票的內容。
+  3. 合併時同一票檔路徑出現 add/add 衝突，先把其中一方的票檔內容另存成暫存檔，不覆寫任何一方，再處理合併。
 - **之後查舊號**：舊票號被留在 commit 訊息或對話紀錄裡時，以 `ticket track resolve <舊票號>` 查出現行票號。
 
 完整命令見 [skills/ticket/SKILL.md](./skills/ticket/SKILL.md)〈子命令路由表〉，生命週期規則見 [pm-rules/ticket-lifecycle.md](./pm-rules/ticket-lifecycle.md)。
@@ -410,7 +413,7 @@ worktree cleanup <票號>                           # 清理已合併的 worktre
 
 以 Agent 工具派發代理人時，可加上參數 `isolation: "worktree"`，由 Claude Code 自動建立隔離 worktree。隔離 worktree 從 `origin/main` 建立（`worktree create` 則從本機 `main`），派發前先 push main，否則會建在舊的基底上。這種派發下代理人只做到在 worktree 內 commit；主線程以 `worktree merge --branch <分支名>` 合併（經合併閘門），驗證之後才在主 checkout 執行 `complete`（見 [references/agent-definition-standard-details.md](./references/agent-definition-standard-details.md)〈隔離派發的收尾界線〉）。
 
-**合併前全套件**（合併閘門）：`worktree merge` 先在合併結果的快照裡跑測試，紅燈就不合併並列出失敗項。`.claude/` 內的套件由框架對應。專案自己的測試要在 `.claude/project-integration/merge-gate.yaml` 宣告。沒有宣告時，內建對應只在合併快照根目錄有 `pubspec.yaml` 時生效（沒有則下列路徑都算範圍外，只印 WARNING）；有的話，改到 `lib/`、`test/`、`integration_test/`、`macos/`、`docs/`、`assets/` 或 `pubspec.yaml` 等 Flutter 設定檔會跑內建的 `fvm flutter test`，改到不屬於任何套件的其他路徑則只印 WARNING、不跑測試就合併，所以非 Flutter 專案一定要宣告：
+**合併前全套件**（合併閘門）：`worktree merge` 先在合併結果的快照裡跑受影響的測試子集（Flutter 與專案宣告套件、選擇失敗或定期全套件停用時退回全套件），紅燈就不合併並列出失敗項；全套件改在 main 上定期執行。子集選法、退回條件與定期全套件見 SKILL〈合併前全套件〉。`.claude/` 內的套件由框架對應。專案自己的測試要在 `.claude/project-integration/merge-gate.yaml` 宣告。沒有宣告時，內建對應只在合併快照根目錄有 `pubspec.yaml` 時生效（沒有則下列路徑都算範圍外，只印 WARNING）；有的話，改到 `lib/`、`test/`、`integration_test/`、`macos/`、`docs/`、`assets/` 或 `pubspec.yaml` 等 Flutter 設定檔會跑內建的 `fvm flutter test`，改到不屬於任何套件的其他路徑則只印 WARNING、不跑測試就合併，所以非 Flutter 專案一定要宣告：
 
 ```yaml
 suites:

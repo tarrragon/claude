@@ -46,6 +46,7 @@
 import contextlib
 import datetime
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -102,6 +103,47 @@ def identify_project_code(registry_path, repo_toplevel) -> str:
     raise ValueError(
         f"專案目錄 '{basename}' 未登錄於 {registry_path}。"
         "新專案首次新增 error-pattern 前須先登錄 code + dir（見 numbering methodology）。"
+    )
+
+
+def _git_output(claude_dir, *args: str):
+    """在 `claude_dir` 上層跑 git，回傳 stdout；git 不可用或非 repo 回 None。"""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(Path(claude_dir).resolve().parent), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None  # 非 git 環境：呼叫端降級為只看自身 checkout，不阻斷配號
+    return result.stdout
+
+
+def _git_common_dir(claude_dir):
+    """各 worktree 共用的 git common dir；非 git 環境回 None。"""
+    out = _git_output(claude_dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(out.strip()) if out and out.strip() else None
+
+
+def _all_claude_dirs(claude_dir) -> list:
+    """自身與所有 worktree 的 `.claude` 目錄（去重，自身排首位）。"""
+    own = Path(claude_dir).resolve()
+    dirs = [own]
+    out = _git_output(claude_dir, "worktree", "list", "--porcelain")
+    for line in (out or "").splitlines():
+        if line.startswith("worktree "):
+            candidate = Path(line[len("worktree "):]).resolve() / own.name
+            if candidate not in dirs:
+                dirs.append(candidate)
+    return dirs
+
+
+def _max_num_across_worktrees(claude_dir, cat: str, prefix: str) -> int:
+    """所有 worktree 的 category 目錄取最大號（其他 worktree 的佔位檔也可見）。"""
+    return max(
+        _max_num_in_dir(d / "error-patterns" / _CATEGORY_DIRS[cat], prefix)
+        for d in _all_claude_dirs(claude_dir)
     )
 
 
@@ -218,10 +260,9 @@ def allocate_pattern_id(category_prefix, claude_dir, project_code, *, tickets_ro
             f"未知 category 前綴 '{category_prefix}'，合法值：{sorted(_CATEGORY_DIRS)}"
         )
 
-    cat_dir = Path(claude_dir) / "error-patterns" / _CATEGORY_DIRS[cat]
     prefix = f"{cat}-{project_code.upper()}-"
 
-    max_num = _max_num_in_dir(cat_dir, prefix)
+    max_num = _max_num_across_worktrees(claude_dir, cat, prefix)
 
     root = _resolve_tickets_root(claude_dir, tickets_root)
     if root is not None:
@@ -256,7 +297,12 @@ def _allocation_lock(claude_dir):
     續行，不阻斷單 process 呼叫——與 `ticket_system.lib.file_lock.
     create_id_allocation_lock` 同一降級哲學（見模組 docstring 依賴選型說明）。
     """
-    lock_path = Path(claude_dir) / "error-patterns" / ".allocator.lock"
+    # 鎖放 git common dir（各 worktree 共用）；非 git 環境退回 error-patterns 目錄。
+    common_dir = _git_common_dir(claude_dir)
+    if common_dir is not None:
+        lock_path = common_dir / "error-pattern-allocator.lock"
+    else:
+        lock_path = Path(claude_dir) / "error-patterns" / ".allocator.lock"
     if fcntl is None:
         _warn_allocation_lock_degraded("fcntl 不可用（非 POSIX 平台）")
         yield
@@ -312,7 +358,7 @@ def allocate_and_reserve_pattern_id(
     root = _resolve_tickets_root(claude_dir, tickets_root)
 
     with _allocation_lock(claude_dir):
-        max_num = _max_num_in_dir(cat_dir, prefix)
+        max_num = _max_num_across_worktrees(claude_dir, cat, prefix)
         if root is not None:
             max_num = max(
                 max_num,

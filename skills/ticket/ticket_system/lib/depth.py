@@ -80,12 +80,12 @@ def compute_depth(ticket_id: str, version: Optional[str] = None) -> int:
         >>> # <ticket-id>.5（parent_id: <ticket-id>）→ 2
         >>> # <ticket-id>.5.1（parent_id: <ticket-id>.5）→ 3
     """
-    resolved_version = version or extract_version_from_ticket_id(ticket_id)
-
     def parent_of(tid: str) -> Optional[str]:
-        if not resolved_version:
+        # 每張票以自身版本載入（祖先可能跨版本）；version 僅作無法解析時的後備
+        tid_version = extract_version_from_ticket_id(tid) or version
+        if not tid_version:
             return None
-        ticket = load_ticket(resolved_version, tid)
+        ticket = load_ticket(tid_version, tid)
         if not ticket:
             return None
         return ticket.get("parent_id")

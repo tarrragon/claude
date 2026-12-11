@@ -52,12 +52,15 @@ try:
     # Layer 1 路徑改由 framework_paths SSOT 提供
     # （linux 視角 SSOT 警示：避免與 agent-dispatch-validation 雙寫漂移）
     from lib.framework_paths import get_layer1_paths, is_layer1_path as _is_layer1_path_lib
+    from lib.ticket_id_pattern import WAVE_ONLY_BOUNDED_RE
+    _WAVE_ONLY_PATTERN = WAVE_ONLY_BOUNDED_RE.pattern
     _LIB_AVAILABLE = True
 except ImportError:
     # 消費端未提供 .claude/lib/ 時優雅降級（portability-allow: 選用性依賴，
     # 缺件優雅降級，非可攜性違規）：main() 直接印出 [WARNING] 並回報無違規，
     # 不讓整個 Hook 在載入階段崩潰（見 main() 開頭的降級分支）。
     _LIB_AVAILABLE = False
+    _WAVE_ONLY_PATTERN = ""  # 降級路徑 main() 提前返回，不使用規則表
 
 # ============================================================================
 # 常數定義
@@ -126,7 +129,7 @@ PROHIBITED_ITEMS = [
     {
         "id": "version_concepts",
         "pattern": [
-            r"\bW\d+\b",
+            _WAVE_ONLY_PATTERN,
             r"\b(?:Patch|Minor|Major)\b",
         ],
         "description": "Wave/Patch 版本概念",

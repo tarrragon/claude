@@ -7,31 +7,32 @@ Ticket 驗證模組
 import re
 from typing import List, Optional, Tuple, Dict, Any
 
+from .claude_lib_loader import load_claude_lib
 from .constants import TICKET_ID_RE
 from .cycle_detector import CycleDetector
 
 
-def extract_version_from_ticket_id(ticket_id: str) -> Optional[str]:
-    """
-    從 Ticket ID 提取版本號。
+def _load_shared_extract_version():
+    """取得 `.claude/lib/hook_ticket.extract_version_from_ticket_id`（全專案唯一定義）。"""
+    hook_ticket = load_claude_lib("hook_ticket")
+    if hook_ticket is None:
+        raise ImportError("找不到 .claude/lib/hook_ticket.py：無法取得版本取值函式")
+    return hook_ticket.extract_version_from_ticket_id
 
-    格式：<ticket-id> → "0.1.0"（以 "-W" 為分割點，語意清晰）
 
-    Args:
-        ticket_id: Ticket ID，格式如 "<ticket-id>"
+# 相容入口：舊呼叫端仍由本模組匯入，定義已收斂至 hook_ticket（讀票檔 version 欄位）
+extract_version_from_ticket_id = _load_shared_extract_version()
 
-    Returns:
-        Optional[str]: 版本號；ID 不含 "-W" 時返回 None
 
-    Examples:
-        >>> extract_version_from_ticket_id("<ticket-id>")
-        '0.1.0'
-        >>> extract_version_from_ticket_id("invalid")
-        None
-    """
-    if not ticket_id or "-W" not in ticket_id:
-        return None
-    return ticket_id.split("-W")[0]
+def _load_wave_infix_re():
+    """取得 `.claude/lib/ticket_id_pattern.WAVE_INFIX_RE`（ticket ID 解析 SSOT）。"""
+    pattern_module = load_claude_lib("ticket_id_pattern")
+    if pattern_module is None:
+        raise ImportError("找不到 .claude/lib/ticket_id_pattern.py：無法取得 wave 解析常數")
+    return pattern_module.WAVE_INFIX_RE
+
+
+_WAVE_INFIX_RE = _load_wave_infix_re()
 
 
 def extract_wave_from_ticket_id(ticket_id: str) -> Optional[int]:
@@ -52,7 +53,7 @@ def extract_wave_from_ticket_id(ticket_id: str) -> Optional[int]:
         >>> extract_wave_from_ticket_id("invalid")
         None
     """
-    match = re.search(r'-W(\d+)-', ticket_id or "")
+    match = _WAVE_INFIX_RE.search(ticket_id or "")
     return int(match.group(1)) if match else None
 
 

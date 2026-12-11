@@ -159,7 +159,7 @@ $ /worktree status
 | 衝突 | 有文字衝突即中止，列出衝突檔，HEAD 不變，不留 MERGE_HEAD |
 | 提交 | `commit-tree`（親代：舊 main、分支）後，`update-ref refs/heads/main <新> <舊>` CAS |
 | HEAD 被並行推進 | CAS 失敗即以新 HEAD 整段重做（重試預算與 ticket skill 的 `retry_commit_attempt` 相同：前 3 次必做，其後累計等待 5 秒內） |
-| 同步共用 checkout | 僅對「index 與工作區皆等於舊 HEAD」的檔寫入 index 與工作區；其餘列為「未同步」不動；撞 index.lock 同預算重試；最後輸出三平面核對 |
+| 同步共用 checkout | 僅對「index 與工作區皆等於舊 HEAD」的檔寫入 index 與工作區；其餘列為「未同步」不動；撞 index.lock 同預算重試；最後輸出三平面核對：只有本批分支自己的檔計入「不一致」，批次中他方的檔不一致時標「他線暫態」另列、不計數（判讀見 multi-session-orchestration shared-resources §1） |
 
 檔案清單全程使用 git 的 NUL 分隔輸出，不經 shell 字詞切分。
 

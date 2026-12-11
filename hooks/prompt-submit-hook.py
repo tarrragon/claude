@@ -43,6 +43,7 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from lib import setup_hook_logging, run_hook_safely, run_git, is_subagent_environment, read_json_from_stdin, find_ticket_file
+from lib.ticket_id_pattern import BARE_SUFFIX_RE, SEARCH_WITH_SUFFIX_RE
 from lib.hook_messages import WorkflowMessages, CoreMessages, AskUserQuestionMessages, format_message
 
 
@@ -175,8 +176,8 @@ DECISION_KEYWORDS = {
 
 # Ticket ID 正則表達式 (支援版本號格式和 W 波次格式)
 TICKET_ID_PATTERNS = [
-    r"\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*",  # 版本化格式（含子序號）
-    r"W\d+-\d+(?:\.\d+)*",                  # 裸格式（含子序號）
+    SEARCH_WITH_SUFFIX_RE.pattern,          # 版本化格式（含子序號）
+    BARE_SUFFIX_RE.pattern,                 # 裸格式（含子序號）
 ]
 
 

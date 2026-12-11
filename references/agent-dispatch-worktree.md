@@ -10,22 +10,11 @@
 
 > **用途**：派發實作代理人執行**唯讀規劃/分析階段**（如 TDD Phase 3a 只讀不寫）時，prompt 首行宣告 `Dispatch-Mode: readonly` 可豁免 worktree 強制，不需先建立/切換 worktree 即可派發。
 >
-> **權威來源**：完整判準（聲明方式三條件 AND、反例、關鍵字豁免已移除、與 Agent 工具 `dispatch_mode` 參數失效的實測結論）見 `.claude/pm-rules/worktree-operations.md`「唯讀派發豁免 worktree 強制」節；本節僅提供派發 prompt 骨架速查。
+> **權威來源**：完整判準（聲明方式三條件 AND、反例、關鍵字豁免已移除、與 Agent 工具 `dispatch_mode` 參數失效的實測結論）見 `.claude/pm-rules/worktree-operations.md`「唯讀派發豁免 worktree 強制」節；本節不自帶骨架。
+>
+> **骨架正本**：`.claude/references/agent-dispatch-template.md`〈骨架（權威版）〉（產生實作為 `dispatch_skeleton.py` 的 `SKELETON_TEMPLATE_REVIEW`，以 `ticket track dispatch {ticket_id} --as {agent_name} --kind review` 產出）。
 
-**聲明方式**：prompt **首行**（strip 後第一行，非文中任意位置）逐字寫 `Dispatch-Mode: readonly`：
-
-```markdown
-Dispatch-Mode: readonly
-
-Ticket: {ticket_id}
-
-## 任務
-
-{一句話動作描述，僅唯讀規劃/分析內容}
-
-讀取 ticket：`ticket track full {ticket_id}`
-認領：`ticket track claim {ticket_id} --as {agent_name}`
-```
+**聲明方式**：prompt **首行**（strip 後第一行，非文中任意位置）逐字寫 `Dispatch-Mode: readonly`，票號行 `Ticket: {ticket_id}` 為第二行；骨架其餘內容依正本。
 
 **禁止**：本次派發若涉及任何 Edit/Write（即使小改），不得使用本宣告——宣告後 hook 判定放行、不建 worktree，若代理人實際寫入檔案，寫入會直接落在派發當下的 cwd，可能污染主 repo 或既有 worktree。
 

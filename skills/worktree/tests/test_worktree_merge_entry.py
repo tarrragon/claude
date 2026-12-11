@@ -175,3 +175,85 @@ class TestMergeMessage:
 
         assert wm.main() == 0
         assert self._body(repo) == "m1\n\nbody"
+
+
+def _branch_in_main(repo):
+    proc = subprocess.run(["git", "merge-base", "--is-ancestor", AGENT_BRANCH, "main"], cwd=repo)
+    return proc.returncode == 0
+
+
+class TestWriteAbortExitCode:
+    """寫入 main 因 ref 競爭中止時 worktree merge 必須以非 0 結束（3.7.0-W1-316.8 實測回報 exit 0）。"""
+
+    def _advance_main_each_attempt(self, repo):
+        """合併前檢查掛點：每次 CAS 嘗試的 update-ref 前都把 main 推進一個 commit。"""
+        def check(_commit, _ref, _old, attempt):
+            # 空 commit 屬豁免推進（免計重試預算），須改動真實檔案才算一般競爭
+            commit_file(repo, "racer.txt", f"racer {attempt}\n", f"racer {attempt}")
+            return mc.CheckResult(passed=True)
+        return check
+
+    def test_exit_nonzero_when_main_advances_before_every_write(self, repo, capsys):
+        make_branch(repo, AGENT_BRANCH, line_edit(9, "agent9"))
+
+        code = wm.cmd_merge(None, branch=AGENT_BRANCH, pre_merge_check=self._advance_main_each_attempt(repo))
+
+        assert code != 0
+        assert "合併失敗" in capsys.readouterr().out
+        assert not _branch_in_main(repo)
+
+    def test_control_exit_zero_when_main_not_advanced(self, repo):
+        make_branch(repo, AGENT_BRANCH, line_edit(9, "agent9"))
+
+        code = wm.cmd_merge(None, branch=AGENT_BRANCH, pre_merge_check=lambda *_a: mc.CheckResult(passed=True))
+
+        assert code == 0
+        assert _branch_in_main(repo)
+
+
+class TestGatePathExitCode:
+    """MergeGate 路徑（3.7.0 事故走的路徑）：寫入中止仍須非 0 結束。"""
+
+    @pytest.fixture(autouse=True)
+    def isolate_gate_state(self, tmp_path, monkeypatch):
+        slots = tmp_path / "slots"
+        slots.mkdir(mode=0o700)
+        monkeypatch.setenv("CLAUDE_SLOT_LOCK_DIR", str(slots))
+        monkeypatch.setenv("MERGE_GATE_PERIODIC", "0")
+        monkeypatch.setattr(wm, "emit_gate_line", lambda *_a, **_k: None)
+
+    def _runner(self, repo, advance):
+        calls = {"n": 0}
+
+        def runner(_argv, _cwd):
+            calls["n"] += 1
+            if advance:  # 閘門跑套件即在 update-ref 前：以真實檔案 commit 推進 main
+                # 推進檔須落在 hooks 套件範圍，否則閘門沿用上次綠燈結果（設計行為），不構成競爭
+                (repo / ".claude" / "hooks").mkdir(parents=True, exist_ok=True)
+                commit_file(repo, f".claude/hooks/racer{calls['n']}.py", "y = 1\n", f"racer {calls['n']}")
+            return 0, ""
+        return runner
+
+    def _hooks_branch(self, repo):
+        """分支改 .claude/hooks 下的檔，使閘門判定須跑 hooks 套件（a.txt 不對應任何套件，runner 不會被呼叫）。"""
+        git(repo, "checkout", "-b", AGENT_BRANCH)
+        (repo / ".claude" / "hooks").mkdir(parents=True)
+        commit_file(repo, ".claude/hooks/h.py", "x = 1\n", "agent edit")
+        git(repo, "checkout", "main")
+
+    def test_exit_nonzero_when_main_advances_before_every_write(self, repo, capsys):
+        self._hooks_branch(repo)
+
+        code = wm.cmd_merge(None, branch=AGENT_BRANCH, gate_runner=self._runner(repo, advance=True))
+
+        assert code != 0
+        assert "合併失敗" in capsys.readouterr().out
+        assert not _branch_in_main(repo)
+
+    def test_control_exit_zero_when_main_not_advanced(self, repo):
+        self._hooks_branch(repo)
+
+        code = wm.cmd_merge(None, branch=AGENT_BRANCH, gate_runner=self._runner(repo, advance=False))
+
+        assert code == 0
+        assert _branch_in_main(repo)

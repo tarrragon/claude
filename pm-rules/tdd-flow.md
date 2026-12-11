@@ -343,7 +343,7 @@ Phase 4a 多視角分析報告完成後，進入 Phase 4b 前，PM 必須執行 
 | Phase 2 | Phase 3a | 測試案例設計完成 | 填寫 Context Bundle（→ Phase 3a） |
 | Phase 3a | 3b 拆分評估 | 策略文件完成 | 填寫 Context Bundle（→ Phase 3b） |
 | 3b 拆分評估 | Phase 3b | PM 完成拆分評估（見下方） | 各子任務填寫 Context Bundle |
-| Phase 3b | Phase 4a 或 4b | 本票相關測試檔全部通過（全套件由合併閘門在合併 main 前執行，見 `.claude/skills/worktree/SKILL.md`〈合併前全套件〉） | 填寫 Context Bundle（→ Phase 4a） |
+| Phase 3b | Phase 4a 或 4b | 本票相關測試檔全部通過（合併 main 前由合併閘門跑受影響的測試子集、全套件由 main 定期執行，見 `.claude/skills/worktree/SKILL.md`〈合併前全套件〉） | 填寫 Context Bundle（→ Phase 4a） |
 | Phase 4a | Phase 4b | 多視角分析報告完成 | - |
 | Phase 4b | Phase 4c | 重構執行完成 | - |
 | Phase 4c | 完成 | 多視角再審核報告完成 | - |

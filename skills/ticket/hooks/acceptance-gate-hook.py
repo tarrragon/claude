@@ -71,6 +71,7 @@ from lib import (
 from lib.hook_base import get_shared_state_root
 from lib.hook_messages import GateMessages, CoreMessages, AskUserQuestionMessages, format_message
 from lib.git_command_parse import parse_command_statements
+from lib.ticket_id_pattern import SEARCH_WITH_SUFFIX_RE
 from lib.ticket_command_parse import (
     COMPLETE_VERBS,
     SCOPE_MIXED,
@@ -155,7 +156,8 @@ class AcceptanceCheckResult(NamedTuple):
     custom_h2_sections: List[str] = []
     # Layer 1 自檢可觀測性 warning（缺 `### 自檢結果` 時非 None，warning 不阻擋）
     self_check_warning: Optional[str] = None
-    # Phase 4 審查證據 warning（IMP 缺 Phase 4 證據時非 None，warning 不阻擋）
+    # Phase 4 審查證據訊息（IMP 缺 Phase 4 證據且無有效豁免行時非 None；
+    # 非 None 時最終結果 should_block=True、block_source="phase4_review"）
     phase4_review_warning: Optional[str] = None
     # 規模判準（C1 移植）違規清單，warning 不阻擋
     god_ticket_scale_violations: List[str] = []
@@ -185,6 +187,7 @@ BLOCK_REASONS = {
     "unpaired_user_todos": "協調票帶未配對用戶待辦",
     "ana_spawn": "ANA Solution spawn 規劃未落地",
     "experiment_artifact": "實驗器材殘留未處置",
+    "phase4_review": "IMP 缺 Phase 4 審查證據且無有效豁免行",
 }
 
 
@@ -201,7 +204,7 @@ EXIT_SUCCESS = 0
 EXIT_ERROR = 1
 EXIT_BLOCK = 2
 
-TICKET_ID_PATTERN = r'\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*'
+TICKET_ID_PATTERN = SEARCH_WITH_SUFFIX_RE
 
 # Error-pattern 衝突提醒訊息模板
 ERROR_PATTERN_CONFLICT_WARNING = (
@@ -262,6 +265,8 @@ CHAINED_WRITE_INFO_NOTE = (
     "本次 Hook 讀檔時機早於同鏈操作實際執行，acceptance、execution log、"
     "Layer 1 自檢、Phase 4 審查證據（ANA 另含 multi_view_status）判定"
     "已略過以避免滯後誤報（清單項目標記為 [--]）；\n"
+    "其中 Phase 4 審查證據與 ANA multi_view_status 未標註，改由 `ticket track "
+    "complete` 執行期重讀票面後輸出警告（只警告，不阻擋）；\n"
     "請以 `ticket track complete` 實際執行後的結果為準，不需額外二次查證。"
 )
 
@@ -909,8 +914,14 @@ def check_acceptance_status(
         task_type = frontmatter.get("type", "")
         priority = frontmatter.get("priority", "")
 
+        # Phase 4 缺證據且無豁免行：阻擋（--force 只旁路 children，不旁路本項）。
+        # 不走 _early_block_result：其餘檢查已執行，沿用完整結果讓 checklist 與
+        # 各警告一併呈現，使用者一次看到全部待修項。
+        phase4_block = phase4_warning is not None
+
         return AcceptanceCheckResult(
-            should_block=False,
+            should_block=phase4_block,
+            block_source="phase4_review" if phase4_block else "",
             has_acceptance=has_acceptance,
             message=warning_msg,
             has_new_error_patterns=has_new_error_patterns,
@@ -1089,7 +1100,7 @@ def generate_hook_output(
             checklist_items.append("[--] 9. Phase 4 審查證據（同命令鏈偵測，略過本次判定）")
         elif check_result.phase4_review_warning:
             checklist_items.append(
-                "[WARNING] 9. Solution 缺 Phase 4 審查證據"
+                "[WARNING] 9. Solution 缺 Phase 4 審查證據（阻擋 complete；補審查或加豁免行）"
             )
         else:
             checklist_items.append("[x] 9. Phase 4 審查證據已記錄")
@@ -1189,10 +1200,10 @@ def generate_hook_output(
         context_parts.append(check_result.self_check_warning)
         logger.info("新增 Layer 1 自檢可觀測性 warning")
 
-    # 優先級 2.8：Phase 4 審查證據 warning
+    # 優先級 2.8：Phase 4 審查證據阻擋訊息
     if check_result.phase4_review_warning:
         context_parts.append(check_result.phase4_review_warning)
-        logger.info("新增 Phase 4 審查證據 warning")
+        logger.info("新增 Phase 4 審查證據阻擋訊息")
 
     # 優先級 2.9：規模判準 warning
     if check_result.god_ticket_scale_violations:
@@ -1565,7 +1576,11 @@ def expand_parent_coordination_ids(parent_ids: List[str], project_dir: Path, log
     parent 判定同 CLI：parent_id 或 parent 等於 P。讀檔失敗略過該票並寫日誌（fail-open）。
     """
     ids: List[str] = []
-    for ticket_file in sorted((project_dir / "docs" / "work-logs").glob("v*/tickets/*.md")):
+    # backlog 目錄的票也要展開（規則同 ticket skill 的 iter_ticket_dirs；hook 內複製，
+    # 待統一為單一實作，另案追蹤）
+    work_logs = project_dir / "docs" / "work-logs"
+    for ticket_file in sorted((*work_logs.glob("v*/tickets/*.md"),
+                               *work_logs.glob("backlog/tickets/*.md"))):
         try:
             fm = parse_ticket_frontmatter(ticket_file.read_text(encoding="utf-8"))
         except OSError as exc:
@@ -1605,6 +1620,46 @@ def _check_parent_coordination(command: str, logger) -> None:
     raise SystemExit(EXIT_BLOCK)
 
 
+# 票號 token 緊接展開符號（$、${、$(、反引號）：票號在命令字面不完整
+_EXPANDED_TICKET_ID_RE = re.compile(TICKET_ID_PATTERN.pattern + r"[.\-]?(?:\$|`)")
+
+EXPANDED_TICKET_ID_BLOCK_MESSAGE = (
+    "[acceptance-gate] 阻擋：complete 命令的票號含 shell 展開（%s），"
+    "hook 只能掃描命令字面，無法得知實際 complete 哪張票。\n"
+    "若截成父票 ID 比對，會以父票專屬的 children 檢查誤判子票。\n"
+    "下一步：把命令改寫為字面票號（逐張一條，例如 "
+    "`ticket track complete <完整子票 ID>`），不在票號後接 $i、${i}、$(...) 或反引號。"
+)
+
+
+def _find_expanded_ticket_id(command: str) -> Optional[str]:
+    """complete 動詞之後，票號緊接展開符號的 token；沒有回傳 None。
+
+    單引號內不展開，先剝除；只掃動詞之後的片段，避免 create 的 --why 長文誤判。
+    """
+    raw = _RAW_COMPLETE_VERB_RE.search(re.sub(r"'[^']*'", "", command))
+    if not raw:
+        return None
+    match = _EXPANDED_TICKET_ID_RE.search(raw.group(1))
+    return match.group(0) if match else None
+
+
+def _block_on_expanded_ticket_id(command: str, logger) -> None:
+    """票號含展開符號時輸出 deny 並 SystemExit(EXIT_BLOCK)；否則不輸出。"""
+    token = _find_expanded_ticket_id(command)
+    if token is None:
+        return
+    logger.warning(f"complete 命令票號含 shell 展開 {token}，阻擋並要求改寫為字面票號")
+    print(json.dumps({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "additionalContext": EXPANDED_TICKET_ID_BLOCK_MESSAGE % token,
+        }
+    }, ensure_ascii=False, indent=2))
+    raise SystemExit(EXIT_BLOCK)
+
+
 def _extract_ticket_ids_or_skip(tool_name: str, command: str, logger) -> List[str]:
     """識別 complete 命令並提取全部 Ticket ID；非 complete 或無 ID 時輸出 allow 並回空清單。"""
     if tool_name != "Bash":
@@ -1620,6 +1675,7 @@ def _extract_ticket_ids_or_skip(tool_name: str, command: str, logger) -> List[st
     logger.info(f"識別到 ticket track complete 命令: {command}")
 
     _check_parent_coordination(command, logger)
+    _block_on_expanded_ticket_id(command, logger)
 
     ticket_ids = extract_ticket_ids_from_command(command, logger)
     if not ticket_ids:

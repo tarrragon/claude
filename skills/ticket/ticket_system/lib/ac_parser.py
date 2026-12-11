@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ticket_system.lib import checkbox_utils, id_parser, parser
+from ticket_system.lib.ticket_validator import extract_version_from_ticket_id
 
 
 @dataclass(frozen=True)
@@ -58,7 +59,8 @@ def parse_ac(ticket_id: str) -> list[AC]:
     components = id_parser.extract_id_components(ticket_id)
     if components is None:
         raise ValueError(f"無效的 ticket_id 格式: {ticket_id}")
-    version = components["version"]
+    # frontmatter version 優先（票被 migrate 後 ID 前綴只代表出生版本）
+    version = extract_version_from_ticket_id(ticket_id) or components["version"]
 
     # 步驟 2：載入 Ticket（既有 API 回 None 而非 raise）
     ticket = parser.load_ticket(version, ticket_id)

@@ -183,7 +183,7 @@ def test_non_skill_md_skips_version_resolution_helper(tmp_path, monkeypatch):
         called.append(True)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(pull, "_resolve_skill_metadata_version_conflict", _spy)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_merge"], "_resolve_skill_metadata_version_conflict", _spy)
 
     local_path = tmp_path / "local.md"
     upstream_path = tmp_path / "upstream.md"

@@ -45,6 +45,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from lib.skill_case_guard import warn_skill_md_case_mismatch
+from lib.ticket_id_pattern import RESIDUE_BOUNDED_RE
 
 EXEMPT_MARKER = "skill-residue-exempt"
 
@@ -73,7 +74,7 @@ _PATH_RE = re.compile(r"(?<![\w./-])((?:lib|test|tests)/[A-Za-z0-9_./-]+\.(?:dar
 _SCRIPT_RE = re.compile(
     r"(?:uv run|python3?|dart run|node)\s+((?:\./)?[.A-Za-z0-9_/-]+\.(?:py|dart|ts|js))"
 )
-_TICKET_ID_RE = re.compile(r"\b(\d+\.\d+\.\d+)-W\d+-\d+(?:\.\d+)*\b")
+_TICKET_ID_RE = RESIDUE_BOUNDED_RE
 
 
 BLOCKING_KINDS = frozenset({"MISSING_PATH", "MISSING_SCRIPT"})
@@ -173,6 +174,10 @@ def _version_is_known(version: str, versions: set[str]) -> bool:
 def _resolvable(ref: str, project_root: Path, skill_dir: Path | None) -> bool:
     """Whether the reference points at something that exists.
 
+    The `.claude/` root (skill_dir's grandparent) and every sibling skill's
+    subtree are also tried, so framework-relative references such as
+    `lib/hook_io.py` resolve even when the project root has its own lib/.
+
     Three roots are tried before calling a reference broken. Beyond the project
     root and the skill directory, the skill's whole subtree is searched by
     filename: skill docs routinely name their own modules in shortened form
@@ -185,8 +190,13 @@ def _resolvable(ref: str, project_root: Path, skill_dir: Path | None) -> bool:
         return False
     if (skill_dir / ref).exists():
         return True
+    claude_root = skill_dir.parent.parent
+    if (claude_root / ref).exists():
+        return True
     tail = Path(ref).name
-    return any(skill_dir.rglob(tail))
+    if any(skill_dir.rglob(tail)):
+        return True
+    return any(skill_dir.parent.glob(f"*/**/{tail}"))
 
 
 def scan_file(

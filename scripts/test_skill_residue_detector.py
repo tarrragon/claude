@@ -264,5 +264,27 @@ class TestCaseMismatchWarning:
         assert captured.err == ""
 
 
+class TestFrameworkRelativeRoots:
+    """專案根有 lib/、test/ 時，相對 .claude/ 與其他 skill 子樹的引用不得誤報。"""
+
+    def test_claude_root_relative_ref_resolves(self, project):
+        root = project("見 `lib/hook_io.py`\n")
+        (root / ".claude" / "lib").mkdir()
+        (root / ".claude" / "lib" / "hook_io.py").write_text("", encoding="utf-8")
+        assert kinds(root) == []
+
+    def test_other_skill_subtree_ref_resolves(self, project):
+        root = project("見 `lib/staleness.py`\n")
+        other = root / ".claude" / "skills" / "other" / "scripts" / "lib"
+        other.mkdir(parents=True)
+        (other / "staleness.py").write_text("", encoding="utf-8")
+        assert kinds(root) == []
+
+    def test_nonexistent_lib_ref_still_reported(self, project):
+        root = project("見 `lib/gone_everywhere.py`\n")
+        (root / ".claude" / "lib").mkdir()
+        assert kinds(root) == ["MISSING_PATH"]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

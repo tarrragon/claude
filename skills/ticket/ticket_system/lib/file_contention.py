@@ -12,9 +12,9 @@ commit 是票面中繼（claim／append-log 等）而非實作修改，排除。
 from __future__ import annotations
 
 import fnmatch
-import re
+import importlib.util
 import subprocess
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Dict, Iterable, List, Optional, Set
 
 DEFAULT_SINCE_DAYS = 14
@@ -42,7 +42,21 @@ AGGREGATE_BASENAME_PATTERNS = (
 VERSION_LOG_PATTERN = "docs/work-logs/v*/*.md"
 
 _COMMIT_MARK = "\x01"
-_TICKET_ROOT_RE = re.compile(r"\d+\.\d+\.\d+-W\d+-\d+")
+
+
+def _load_ticket_id_ssot():
+    """依檔案路徑載入 .claude/lib/ticket_id_pattern.py（SSOT）。
+
+    以路徑載入而非 `from lib...`：本檔所在套件本身就叫 `lib`，走 sys.path 會碰撞。
+    """
+    ssot_path = Path(__file__).resolve().parents[4] / "lib" / "ticket_id_pattern.py"
+    spec = importlib.util.spec_from_file_location("_ticket_id_pattern_ssot", ssot_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_TICKET_ROOT_RE = _load_ticket_id_ssot().SEARCH_NO_SUFFIX_RE
 _META_SUBJECT_PREFIX = "chore("
 
 

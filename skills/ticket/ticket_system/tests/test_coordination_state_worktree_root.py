@@ -329,37 +329,17 @@ def _write_minimal_ticket(path: Path, ticket_id: str, **extra_frontmatter: str) 
 class TestMigrateWorktreeRootUnification:
     """migrate.py：0.2.1-W4-031，交叉引用掃描與備份應讀寫主倉庫。"""
 
-    def test_update_cross_references_in_linked_worktree_updates_main_repo(
-        self, linked_worktree
-    ):
-        main_root, wt_root = linked_worktree
-        from ticket_system.commands.migrate import _update_cross_references
-
-        referencing = main_root / WORK_LOGS_DIR / "v0.1.0" / "tickets" / "0.1.0-W1-200.md"
-        _write_minimal_ticket(
-            referencing, "0.1.0-W1-200", **{"blockedBy": "\n  - 0.1.0-W1-100"}
-        )
-        wt_referencing = wt_root / WORK_LOGS_DIR / "v0.1.0" / "tickets" / "0.1.0-W1-200.md"
-
-        updated_count = _update_cross_references("0.1.0-W1-100", "0.1.0-W1-999")
-
-        # 修復前：get_project_root() 回傳 wt_root（無此檔），掃描不到任何
-        # ticket，updated_count == 0。
-        assert updated_count == 1
-        assert "0.1.0-W1-999" in referencing.read_text(encoding="utf-8")
-        assert not wt_referencing.exists()
-
     def test_backup_ticket_in_linked_worktree_writes_to_main_repo(
         self, linked_worktree
     ):
         main_root, wt_root = linked_worktree
-        from ticket_system.commands.migrate import _backup_ticket
+        from ticket_system.commands.migrate import _backup_path
         from ticket_system.lib.paths import get_ticket_path
 
         ticket_path = get_ticket_path("0.1.0", "0.1.0-W1-300")
         _write_minimal_ticket(ticket_path, "0.1.0-W1-300")
 
-        backup_path = _backup_ticket("0.1.0", "0.1.0-W1-300")
+        backup_path = _backup_path(ticket_path)
 
         main_backup_root = main_root / ".claude" / "migration-backups"
         wt_backup_root = wt_root / ".claude" / "migration-backups"

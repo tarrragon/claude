@@ -664,9 +664,20 @@ class TestProcessGroupTermination:
 class TestSigtermForwarding:
     """hook 自身收到 SIGTERM 時須轉送給 start_new_session 的子群組。"""
 
-    # 子 shell 裝好 trap 後才寫就緒檔；送訊號的執行緒等到就緒檔出現才送，
-    # 不以固定延遲猜子程序何時就緒（負載下 0.6 秒計時器曾在 trap 安裝前觸發而假紅，規則 D1）
-    _TRAP = "trap 'echo got >> \"{log}\"; exit 0' TERM; echo ready > \"{ready}\"; sleep 5 & wait"
+    # 子程序裝好 handler 後才寫就緒檔；送訊號的執行緒等到就緒檔出現才送，
+    # 不以固定延遲猜子程序何時就緒（負載下 0.6 秒計時器曾在 trap 安裝前觸發而假紅，規則 D1）。
+    # 子程序用 Python 而非 sh trap：sh 在就緒檔寫出後、進入 wait 前收到 TERM，
+    # trap 可能不執行即以 0 結束（不經 Python 單獨對 sh 送 TERM 亦約 1-3% 重現），
+    # Python handler 於 sleep 被 EINTR 打斷時必定執行。
+    _CHILD = (
+        "import signal, sys, time\n"
+        "def on_term(signum, frame):\n"
+        "    open({log!r}, 'a').write('got\\n')\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, on_term)\n"
+        "open({ready!r}, 'w').write('ready')\n"
+        "time.sleep(5)\n"
+    )
     _READY_WAIT_SECONDS = 30
 
     def _send_term_when_ready(self, ready, stop):
@@ -682,7 +693,7 @@ class TestSigtermForwarding:
         ready = log.with_name(log.name + ".ready")
         stop = threading.Event()
         timer = threading.Thread(target=self._send_term_when_ready, args=(ready, stop), daemon=True)
-        args = ["sh", "-c", self._TRAP.format(log=log, ready=ready)]
+        args = [sys.executable, "-c", self._CHILD.format(log=str(log), ready=str(ready))]
         try:
             timer.start()
             if forwarding:

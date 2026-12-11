@@ -805,6 +805,31 @@ class TestSharedIndexSyncAfterCommit:
         assert f"git restore --staged -- {self._REL}" in capsys.readouterr().err
         assert self._index_blob(repo) != self._head_blob(repo)
 
+    def test_exhausted_sync_writes_log_with_path_and_remedy(self, repo, tmp_path_factory):
+        """重試用盡：日誌檔（雙通道之二）含路徑與還原命令。"""
+        log_root = tmp_path_factory.mktemp("synclog")
+        (repo / self._REL).write_text("v2\n")
+        fake = self._lock_update_index_n_times(10_000)
+        with patch.object(git_ops, "_run_git", side_effect=fake), patch.object(
+            git_ops, "hook_log_dir", side_effect=lambda name: str(log_root / name)
+        ), patch.object(git_ops.time, "sleep", return_value=None), patch(
+            "ticket_system.lib.git_utils._sleep", return_value=None
+        ):
+            git_ops.commit_files_isolated([str(repo / self._REL)], "m", cwd=str(repo))
+        text = "".join(
+            f.read_text(encoding="utf-8") for f in log_root.rglob("*.log") if "index-sync" in str(f)
+        )
+        assert self._REL in text
+        assert f"git restore --staged -- {self._REL}" in text
+
+    def test_no_lock_commit_writes_no_sync_failure_log(self, repo, tmp_path_factory):
+        """對照：無鎖時不寫同步失敗日誌。"""
+        log_root = tmp_path_factory.mktemp("synclog")
+        (repo / self._REL).write_text("v2\n")
+        with patch.object(git_ops, "hook_log_dir", side_effect=lambda name: str(log_root / name)):
+            git_ops.commit_files_isolated([str(repo / self._REL)], "m", cwd=str(repo))
+        assert not [f for f in log_root.rglob("*.log") if "index-sync" in str(f)]
+
     def test_no_lock_commit_result_has_empty_sync_failed(self, repo):
         """對照：無鎖時 entry == HEAD 且 index_sync_failed 為空。"""
         (repo / self._REL).write_text("v2\n")

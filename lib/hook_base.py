@@ -350,6 +350,42 @@ def get_main_checkout_root(start) -> Optional[Path]:
     return Path(os.path.dirname(common))
 
 
+def get_target_root(file_path: Optional[str]) -> Path:
+    """取得 file_path 所屬 checkout 的根；不適用時回 get_project_root()。
+
+    file_path 為絕對路徑且所屬 checkout 與 get_project_root() 同 repo 時，回該
+    checkout 根（例：session 在主 checkout、file_path 在 linked worktree 內）。
+    他 repo、相對路徑、不在任何 repo、解析失敗一律回 get_project_root() 並寫 log；
+    解析拋 OSError／ValueError 另寫 stderr（quality-baseline 規則 4）。
+    絕對路徑先 normpath，使 .. 不跨 checkout 誤判。
+    判定委由 checkout_identity 的 owning_checkout_root 與 same_repo。
+    """
+    from .checkout_identity import is_absolute_path, owning_checkout_root, same_repo
+
+    logger = logging.getLogger("hook_base")
+    project_root = get_project_root()
+    path = str(file_path) if file_path is not None else ""
+    if not path or not is_absolute_path(path):
+        logger.info("get_target_root 回退 get_project_root: 非絕對路徑 %r", path)
+        return project_root
+    path = os.path.normpath(path)
+    try:
+        owner = owning_checkout_root(path)
+        if owner is None:
+            # 檔案不在任何 repo（scratchpad、/tmp）屬正常回退，不寫 stderr
+            logger.debug("get_target_root 回退 get_project_root: 不在任何 repo %r", path)
+            return project_root
+        if not same_repo(owner, str(project_root)):
+            logger.info("get_target_root 回退 get_project_root: 他 repo 或無法比對 %r", path)
+            return project_root
+    except (OSError, ValueError) as e:
+        msg = "get_target_root 回退 get_project_root: 解析所屬 checkout 失敗 {!r}: {}".format(path, e)
+        logger.warning(msg)
+        sys.stderr.write(msg + "\n")
+        return project_root
+    return Path(owner)
+
+
 def get_code_root() -> Path:
     """取得載入中的 .claude（本 lib 所在）的上層目錄，供讀取框架檔（CR）使用。
 

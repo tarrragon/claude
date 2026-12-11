@@ -20,12 +20,25 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+
+
+def _load_ticket_id_pattern():
+    """依檔案路徑載入 .claude/lib/ticket_id_pattern.py（SSOT，僅依賴 re；路徑載入避開同名 lib 套件碰撞）。"""
+    import importlib.util
+
+    ssot_path = Path(__file__).resolve().parents[3] / "lib" / "ticket_id_pattern.py"
+    spec = importlib.util.spec_from_file_location("_ticket_id_pattern_ssot", ssot_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 TODOLIST_RELATIVE_PATH = "docs/todolist.yaml"
 CONFIG_RELATIVE_PATH = ".claude/project-integration/multi-session.json"
 WORK_LOGS_DIR = "docs/work-logs"
 CLOSED_STATUSES = frozenset({"completed", "closed"})
 # 與 line-board hooks/shared.ts 的 TICKET_ID 同一規則。
-TICKET_ID = re.compile(r"^(.+?)-(W\d+-)\d+(?:\.\d+)*$")
+TICKET_ID = _load_ticket_id_pattern().PREFIX_WAVE_SPLIT_RE
 VERSION_LINE = re.compile(r'^  - version:\s*["\']?([^"\'\s#]+)')
 STATUS_LINE = re.compile(r'^    status:\s*["\']?([^"\'\s#]+)')
 WORKLOG_LINE = re.compile(r'^    worklog:\s*["\']?([^"\'#]+?)["\']?\s*$')

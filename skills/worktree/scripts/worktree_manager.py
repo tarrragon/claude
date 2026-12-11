@@ -37,7 +37,7 @@ try:
     )
     from .merge_gate import (
         GATE_MAX_RETRIES, GATE_ABORTED, GATE_PRECHECK_CLEAR, GATE_PRECHECK_CONFLICT, GATE_REFUSED, GATE_WRITTEN, MergeGate,
-        SlotWaitRefused, SuiteRunner,
+        SlotWaitRefused, SuiteRunner, is_reuse_exempt,
         emit_gate_line, gate_line, gate_result_label,
     )
 except ImportError:
@@ -59,7 +59,7 @@ except ImportError:
     )
     from merge_gate import (
         GATE_MAX_RETRIES, GATE_ABORTED, GATE_PRECHECK_CLEAR, GATE_PRECHECK_CONFLICT, GATE_REFUSED, GATE_WRITTEN, MergeGate,
-        SlotWaitRefused, SuiteRunner,
+        SlotWaitRefused, SuiteRunner, is_reuse_exempt,
         emit_gate_line, gate_line, gate_result_label,
     )
 
@@ -455,27 +455,11 @@ def _cmd_create_print_success(
     print(f"  cd {worktree_path}")
 
 
-def _extract_version_from_ticket_id(ticket_id: str) -> Optional[str]:
-    """
-    從 Ticket ID 提取版本號
-
-    Args:
-        ticket_id: Ticket ID（如 "<ticket-id>"）
-
-    Returns:
-        str | None: 版本號（如 "0.16.2"），或 None
-    """
-    match = re.match(r"^(\d+\.\d+\.\d+)-W", ticket_id)
-    if match:
-        return match.group(1)
-    return None
-
-
 def _find_ticket_file(ticket_id: str) -> Optional[str]:
     """
-    根據 Ticket ID 找到對應的 Ticket 檔案路徑
+    根據 Ticket ID 以全域索引找到對應的 Ticket 檔案路徑
 
-    Ticket 檔案位於 docs/work-logs/v{version}/tickets/{ticket-id}.md
+    不由 ID 前綴推導版本目錄：票搬出出生版本目錄後仍可定位。
 
     Args:
         ticket_id: Ticket ID
@@ -483,18 +467,10 @@ def _find_ticket_file(ticket_id: str) -> Optional[str]:
     Returns:
         str | None: 檔案絕對路徑，或 None 表示找不到
     """
-    version = _extract_version_from_ticket_id(ticket_id)
-    if version is None:
-        return None
+    from lib.hook_ticket import find_ticket_path_in_index
 
-    ticket_path = os.path.join(
-        project_root,
-        "docs", "work-logs", f"v{version}", "tickets", f"{ticket_id}.md"
-    )
-
-    if os.path.exists(ticket_path):
-        return ticket_path
-    return None
+    found = find_ticket_path_in_index(ticket_id, Path(project_root))
+    return str(found) if found is not None else None
 
 
 def _parse_ticket_blocked_by(ticket_id: str) -> list[str]:
@@ -1294,6 +1270,124 @@ def _merge_log_pre_acceptance(label: str, reason: str, tag: str = "合併前驗�
         sys.stderr.write(f"[WARNING] worktree-merge 日誌寫入失敗：{exc}\n")
 
 
+def _merge_log_line(line: str) -> None:
+    """追加一行到 .claude/logs/worktree-merge.log 並寫 stderr（不進 stdout）。"""
+    sys.stderr.write(f"{line}\n")
+    try:
+        log_dir = Path(_main_root()) / ".claude" / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        with open(log_dir / "worktree-merge.log", "a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {line}\n")
+    except OSError as exc:
+        sys.stderr.write(f"[WARNING] worktree-merge 日誌寫入失敗：{exc}\n")
+
+
+_INTENT_SUFFIX = re.compile(r"(?<!\\)::(?:read|write)$")
+_LIST_ITEM = re.compile(r"^\s+-\s+['\"]?(.*?)['\"]?\s*$")
+
+
+def _parse_frontmatter_where_files(text: str) -> Optional[list]:
+    """從原始票檔 frontmatter 取 where.files 條目（去 ::read／::write 後綴與引號）；無該欄回傳 None。"""
+    if not text.startswith("---"):
+        return None
+    end = text.find("\n---", 3)
+    if end == -1:
+        return None
+    in_where = in_files = False
+    entries: list = []
+    for line in text[3:end].splitlines():
+        if not line.strip():
+            continue
+        if not line.startswith((" ", "\t")):
+            in_where, in_files = line.startswith("where:"), False
+        elif in_where and line.strip() == "files:":
+            in_files = True
+        elif in_where and in_files:
+            match = _LIST_ITEM.match(line)
+            if not match:
+                in_files = False
+            else:
+                entries.append(match.group(1))
+        elif in_files:
+            in_files = False
+    return entries if in_files or entries else None
+
+
+def _query_ticket_raw(ticket_id: str) -> str:
+    """以 `ticket show <id> -r` 取原始票檔；失敗拋 TicketStatusUnavailable。"""
+    try:
+        result = subprocess.run(
+            ["ticket", "show", ticket_id, "-r"], capture_output=True, text=True,
+            timeout=TICKET_QUERY_TIMEOUT, cwd=str(get_project_root()),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise TicketStatusUnavailable(f"ticket CLI 查詢逾時（{TICKET_QUERY_TIMEOUT} 秒）") from exc
+    except FileNotFoundError as exc:
+        raise TicketStatusUnavailable("找不到 ticket CLI") from exc
+    if result.returncode != 0:
+        raise TicketStatusUnavailable(
+            f"ticket show 失敗（結束碼 {result.returncode}）：{_error_line(result.stderr + result.stdout)}")
+    return result.stdout
+
+
+def _branch_changed_files(branch_name: str) -> list:
+    """分支相對 base 的改動檔（`git diff --name-only base...branch`，三點，merge-base 起算）。"""
+    ok, out = _git_out(["diff", "--name-only", f"{DEFAULT_BASE_BRANCH}...{branch_name}"], _main_root())
+    if not ok:
+        raise TicketStatusUnavailable(f"git diff 失敗：{out}")
+    return [ln for ln in out.splitlines() if ln]
+
+
+def _covered_by_where(path: str, entries: list) -> bool:
+    """path 與條目相同，或條目是目錄且 path 位於其下（條目可帶或不帶結尾 /）。"""
+    bare = [_INTENT_SUFFIX.sub("", e).rstrip("/") for e in entries]
+    return any(path == e or path.startswith(e + "/") for e in bare)
+
+
+def _merge_hint_missing_where_files(ticket_id: str, branch_name: str) -> list:
+    """送閘預檢：分支改動檔不在票 where.files 內者印出並提示 set-where；只提示不阻擋。
+
+    讀不到票、讀不到 where.files 或 git diff 失敗時略過並寫日誌。票自身 md 不算漏列。
+    Returns: 漏列檔案清單（略過時為空）。
+    """
+    try:
+        entries = _parse_frontmatter_where_files(_query_ticket_raw(ticket_id))
+        changed = _branch_changed_files(branch_name)
+    except (TicketStatusUnavailable, OSError, subprocess.SubprocessError) as exc:
+        _merge_log_line(f"[where.files 比對] 略過 {ticket_id}：{exc}")
+        return []
+    if entries is None:
+        _merge_log_line(f"[where.files 比對] 略過 {ticket_id}：票檔沒有 where.files")
+        return []
+    own_md = f"/tickets/{ticket_id}.md"
+    changed = [p for p in changed if not p.endswith(own_md)]
+    write_entries = [e for e in entries if not e.endswith("::read")]
+    read_entries = [e for e in entries if e.endswith("::read")]
+    rest = [p for p in changed if not _covered_by_where(p, write_entries)]
+    readonly = [p for p in rest if _covered_by_where(p, read_entries)]
+    missing = [p for p in rest if p not in readonly]
+    if missing or readonly:
+        _print_where_hint(ticket_id, entries, missing, readonly)
+    return missing
+
+
+def _print_where_hint(ticket_id: str, entries: list, missing: list, readonly: list) -> None:
+    """印漏列與唯讀被改兩份清單，共用一行單一逗號分隔 --files 的補登命令。"""
+    files = [f"{p}::write" if f"{p}::read" in entries else None for p in readonly]
+    rewritten = [f"{e[:-6]}::write" if e[:-6] in readonly else e for e in entries]
+    appended = [f"{p}::write" for p, f in zip(readonly, files) if f is None]
+    sections = []
+    if missing:
+        sections.append(MergeMessages.WHERE_FILES_MISSING_LIST.format(
+            ticket_id=ticket_id, files="\n".join(f"  - {p}" for p in missing)))
+    if readonly:
+        sections.append(MergeMessages.WHERE_FILES_READONLY_MODIFIED.format(
+            files="\n".join(f"  - {p}" for p in readonly)))
+    print("\n".join(sections))
+    print(MergeMessages.WHERE_FILES_SET_WHERE.format(
+        ticket_id=ticket_id, args=shlex.quote(",".join([*rewritten, *appended, *missing]))))
+
+
 def _merge_resolve_target(
     ticket_id: Optional[str], branch: Optional[str], pre_acceptance_reason: Optional[str]
 ) -> Optional[tuple[dict, str, str]]:
@@ -1358,6 +1452,8 @@ def cmd_merge(
     elif ticket_id and not branch:
         _, status_msg = _merge_validate_ticket_status(ticket_id)
         warnings = _merge_build_warnings_list(ahead, behind, status_msg or "")
+    if ticket_id and not branch:
+        _merge_hint_missing_where_files(ticket_id, branch_name)
     if behind > 0:
         warnings.append(
             f"[提示] 分支落後 {DEFAULT_BASE_BRANCH} {behind} 個 commit，"
@@ -1382,7 +1478,7 @@ def cmd_merge(
     if isinstance(pre_merge_check, MergeGate):
         return _merge_through_gate(pre_merge_check, branch_name, cleanup_args, max_retries, merge_message)
     outcome = merge_branch_cas(branch_name, repo=_main_root(), pre_merge_check=pre_merge_check,
-                               max_retries=max_retries, message=merge_message)
+                               max_retries=max_retries, message=merge_message, exempt_paths=is_reuse_exempt)
     return _print_merge_outcome(outcome, cleanup_args)
 
 
@@ -1433,7 +1529,8 @@ def _merge_through_gate(
             return 1
         record("預檢", base_head, GATE_PRECHECK_CLEAR)
         outcome = merge_branch_cas(branch_name, repo=root, pre_merge_check=gate, max_retries=max_retries,
-                                   message=message, batch=gate.batch_hooks(branch_name, DEFAULT_BASE_BRANCH, message),
+                                   message=message, exempt_paths=is_reuse_exempt,
+                                   batch=gate.batch_hooks(branch_name, DEFAULT_BASE_BRANCH, message),
                                    hold=gate.hold(branch_name, DEFAULT_BASE_BRANCH))
     except SlotWaitRefused as refused:
         # 等待逾時或被取消時，領導者可能已寫入本票：以「分支是 target 祖先」為準，不回報失敗
@@ -1465,13 +1562,15 @@ def _print_merge_outcome(outcome: MergeOutcome, cleanup_args: str) -> int:
         print(_BATCH_LANDED.format(via=outcome.via, commit=outcome.commit_sha))
         print(MergeMessages.MERGE_SUCCESS.format(cleanup_args=cleanup_args))
         return 0
-    bad = _verify_three_planes(_main_root(),outcome.synced, outcome.commit_sha)
+    bad, transient = _verify_three_planes(_main_root(), outcome.synced, outcome.commit_sha, outcome.own_files)
     print(MergeMessages.CAS_RESULT.format(
         commit=outcome.commit_sha, attempts=outcome.attempts, synced=len(outcome.synced), bad=len(bad)))
     for path in outcome.skipped:
         print(MergeMessages.CAS_SKIPPED_FILE.format(path=path))
     for path in bad:
         print(MergeMessages.CAS_PLANE_MISMATCH.format(path=path))
+    for path in transient:
+        print(MergeMessages.CAS_PLANE_TRANSIENT.format(path=path))
     print(MergeMessages.MERGE_SUCCESS.format(cleanup_args=cleanup_args))
     return 0
 

@@ -59,6 +59,9 @@ def project_dir(tmp_path, monkeypatch):
     (tmp_path / ".claude" / "config").mkdir(parents=True)
     (tmp_path / ".claude" / "hook-logs" / "framework-rule-edit-skill-trigger").mkdir(parents=True)
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    # get_target_root 無法歸屬 checkout 時回退 hook_base.get_project_root，一併隔離
+    import lib.hook_base as hook_base
+    monkeypatch.setattr(hook_base, "get_project_root", lambda: tmp_path)
     return tmp_path
 
 
@@ -358,3 +361,76 @@ def test_missing_file_path_skips(project_dir, monkeypatch, capsys):
     code, stderr = _run_main_with_input(monkeypatch, capsys, input_data)
     assert code == 0
     assert stderr == ""
+
+
+# ---- strict 配置讀 file_path 所屬 checkout（3.9.0-W1-313.2） ----
+
+
+def _git(cwd: Path, *args: str) -> None:
+    import subprocess
+    subprocess.run(
+        ["git", "-C", str(cwd), "-c", "user.email=a@b", "-c", "user.name=n", *args],
+        check=True, capture_output=True,
+    )
+
+
+def _write_strict_config_at(root: Path, strict: bool) -> None:
+    cfg = root / ".claude" / "config"
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / "skill-trigger-strict.yaml").write_text(
+        f"strict: {'true' if strict else 'false'}\n", encoding="utf-8"
+    )
+
+
+def _init_repo(root: Path, strict: bool) -> None:
+    root.mkdir(parents=True)
+    _git(root, "init", "-q", "-b", "main")
+    _write_strict_config_at(root, strict)
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "init")
+
+
+@pytest.fixture
+def main_strict_false_wt_strict_true(tmp_path, monkeypatch):
+    """session 根 main（strict false）與 linked worktree（strict true）。"""
+    import lib.hook_base as hook_base
+    main = tmp_path / "main"
+    _init_repo(main, strict=False)
+    wt = tmp_path / "wt"
+    _git(main, "worktree", "add", "-q", str(wt), "-b", "wt")
+    _write_strict_config_at(wt, True)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(main))
+    monkeypatch.setattr(hook_base, "get_project_root", lambda: main)
+    (main / ".claude" / "hook-logs" / "framework-rule-edit-skill-trigger").mkdir(parents=True, exist_ok=True)
+    return main, wt
+
+
+def test_worktree_file_reads_worktree_strict_config(main_strict_false_wt_strict_true, monkeypatch, capsys):
+    """正向對照（E2）：file_path 在 worktree（strict true）→ 阻擋；改前讀 session 根（false）只警告，為紅。"""
+    main, wt = main_strict_false_wt_strict_true
+    transcript = _write_transcript(main, with_skill_call=False)
+    data = _make_input(wt, ".claude/pm-rules/decision-tree.md", transcript, session_id="wt-1")
+    code, stderr = _run_main_with_input(monkeypatch, capsys, data)
+    assert code == 2
+    assert "strict" in stderr
+
+
+def test_main_file_reads_main_strict_config(main_strict_false_wt_strict_true, monkeypatch, capsys):
+    """反向對照：file_path 在主 checkout（strict false）→ 只警告，行為不變。"""
+    main, _ = main_strict_false_wt_strict_true
+    transcript = _write_transcript(main, with_skill_call=False)
+    data = _make_input(main, ".claude/pm-rules/decision-tree.md", transcript, session_id="main-1")
+    code, stderr = _run_main_with_input(monkeypatch, capsys, data)
+    assert code == 0
+    assert "skill-trigger" in stderr
+
+
+def test_other_repo_file_falls_back_to_session_strict(main_strict_false_wt_strict_true, tmp_path, monkeypatch, capsys):
+    """跨 repo：他 repo（strict true）的 file_path 回退 session 根（strict false）→ 不阻擋。"""
+    main, _ = main_strict_false_wt_strict_true
+    other = tmp_path / "other"
+    _init_repo(other, strict=True)
+    transcript = _write_transcript(main, with_skill_call=False)
+    data = _make_input(other, ".claude/pm-rules/decision-tree.md", transcript, session_id="other-1")
+    code, _ = _run_main_with_input(monkeypatch, capsys, data)
+    assert code == 0

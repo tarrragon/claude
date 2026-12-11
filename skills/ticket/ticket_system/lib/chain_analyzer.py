@@ -14,6 +14,14 @@ from ticket_system.lib.ticket_ops import resolve_id_from_ref
 from ticket_system.lib.ticket_validator import extract_version_from_ticket_id
 
 
+def _load_by_own_version(ticket_id: str, fallback_version: Optional[str]) -> Optional[Dict[str, Any]]:
+    """以票自身 ID 的版本載入；取不到才退回呼叫端版本，兩者皆無則回傳 None。"""
+    version = extract_version_from_ticket_id(ticket_id) or fallback_version
+    if version is None:
+        return None
+    return load_ticket(version, ticket_id)
+
+
 @dataclass
 class Recommendation:
     """方向建議。"""
@@ -180,9 +188,9 @@ class ChainAnalyzer:
                     return True
 
             # 情況 2：字串型 ID（需要載入檔案）
-            elif child_id and version:
+            elif child_id:
                 # 載入子 Ticket 以檢查其狀態
-                child_ticket = load_ticket(version, child_id)
+                child_ticket = _load_by_own_version(child_id, version)
                 # 只要有一個子任務未完成，立即返回 True
                 if child_ticket and child_ticket.get("status") not in TERMINAL_STATUSES:
                     return True
@@ -232,7 +240,7 @@ class ChainAnalyzer:
         # Guard Clause 2：無版本 → 無法載入父任務，假設無待處理兄弟
         if version:
             # 載入父任務以取得兄弟清單
-            parent_ticket = load_ticket(version, parent_id)
+            parent_ticket = _load_by_own_version(parent_id, version)
             if parent_ticket:
                 # 取得父任務的所有子任務（兄弟 + 自己）
                 siblings = parent_ticket.get("children", [])
@@ -257,7 +265,7 @@ class ChainAnalyzer:
                         if sibling_id == ticket_id:
                             continue
                         # 載入兄弟 Ticket 以檢查其狀態
-                        sibling_ticket = load_ticket(version, sibling_id)
+                        sibling_ticket = _load_by_own_version(sibling_id, version)
                         # 只要有一個兄弟未完成，立即返回
                         if sibling_ticket and sibling_ticket.get("status") not in TERMINAL_STATUSES:
                             return "has_pending"
@@ -382,8 +390,8 @@ class ChainAnalyzer:
                 )
 
             # 情況 2：字串型 ID（需要載入檔案）
-            elif child_id and version:
-                child_ticket = load_ticket(version, child_id)
+            elif child_id:
+                child_ticket = _load_by_own_version(child_id, version)
                 if child_ticket and child_ticket.get("status") not in TERMINAL_STATUSES:
                     child_title = child_ticket.get("title", "")
                     return Recommendation(
@@ -423,7 +431,7 @@ class ChainAnalyzer:
             )
 
         # Guard：無法載入父任務
-        parent_ticket = load_ticket(version, parent_id)
+        parent_ticket = _load_by_own_version(parent_id, version)
         if not parent_ticket:
             return Recommendation(
                 direction="to-sibling",
@@ -454,7 +462,7 @@ class ChainAnalyzer:
             elif sibling_id:
                 if sibling_id == ticket_id:
                     continue
-                sibling_ticket = load_ticket(version, sibling_id)
+                sibling_ticket = _load_by_own_version(sibling_id, version)
                 if sibling_ticket and sibling_ticket.get("status") not in TERMINAL_STATUSES:
                     sibling_title = sibling_ticket.get("title", "")
                     return Recommendation(
@@ -503,7 +511,7 @@ class ChainAnalyzer:
             )
 
         # 載入父任務資訊
-        parent_ticket = load_ticket(version, parent_id)
+        parent_ticket = _load_by_own_version(parent_id, version)
         if not parent_ticket:
             return Recommendation(
                 direction="to-parent",

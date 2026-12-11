@@ -145,3 +145,28 @@ class TestGateWiring:
         old = commit_file(repo, "a.md", JOINED_CASES["markdown 清單項"][0])
         new = commit_file(repo, "a.md", JOINED_CASES["markdown 清單項"][1])
         assert ljs.warn_on_range(repo, old, new) == []
+
+
+class TestPySplit:
+    """反向變體：Edit 插入把一行切成兩行。"""
+
+    def test_split_changing_ast_reported(self):
+        old = 'a = b = 1\nx = a + b\n'
+        new = 'a = b = 1\nx = a\n+ b\n'
+        assert [f.kind for f in ljs.scan_py_pair("m.py", old, new)] == ["py-split"]
+
+    def test_split_breaking_syntax_reported_with_split(self):
+        old = 'def f():\n    total = compute_total()\n    return total\n'
+        new = 'def f():\n    total = compute\n_total()\n    return total\n'
+        kinds = [f.kind for f in ljs.scan_py_pair("m.py", old, new)]
+        assert kinds == ["py-syntax", "py-split"]
+
+    def test_split_inside_brackets_not_reported(self):
+        old = 'x = foo(alpha, beta)\n'
+        new = 'x = foo(alpha,\n beta)\n'
+        assert ljs.scan_py_pair("m.py", old, new) == []
+
+    def test_unrelated_reflow_not_reported(self):
+        old = 'def f():\n    return 1\n'
+        new = 'def f():\n    x = 1\n    return x\n'
+        assert ljs.scan_py_pair("m.py", old, new) == []

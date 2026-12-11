@@ -95,12 +95,21 @@ def check_failure_indicators(response_text: str) -> dict:
 
 
 def rotate_log(log_path: Path):
-    """超過 MAX_LOG_SIZE 時 rotate"""
+    """超過 MAX_LOG_SIZE 時 rotate，封存檔依序編號、永不刪除。
+
+    封存檔名 agent-dispatch.<N>.jsonl.old（N 自 1 遞增）；舊版單檔
+    agent-dispatch.jsonl.old 保留不動。零派發盤點讀 agent-dispatch*.jsonl*。
+    """
     if log_path.exists() and log_path.stat().st_size > MAX_LOG_SIZE:
-        rotated = log_path.with_suffix(".jsonl.old")
-        if rotated.exists():
-            rotated.unlink()
-        log_path.rename(rotated)
+        prefix = log_path.stem + "."
+        suffix = log_path.suffix + ".old"
+        used = []
+        for p in log_path.parent.glob(f"{prefix}*{suffix}"):
+            middle = p.name[len(prefix):-len(suffix)]
+            if middle.isdigit():
+                used.append(int(middle))
+        next_n = max(used, default=0) + 1
+        log_path.rename(log_path.with_name(f"{prefix}{next_n}{suffix}"))
 
 
 def write_log_entry(log_path: Path, entry: dict):

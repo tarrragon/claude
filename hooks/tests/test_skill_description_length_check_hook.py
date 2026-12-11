@@ -92,6 +92,9 @@ def _patch_project_root(hook_mod, monkeypatch, tmp_path):
     """所有測試預設隔離對本專案真實 get_project_root() / baseline 檔的依賴。"""
     monkeypatch.setattr(hook_mod, "get_project_root", lambda: tmp_path)
     monkeypatch.setattr(hook_mod, "get_code_root", lambda: tmp_path)
+    # get_target_root 無法歸屬 checkout 時回退 hook_base.get_project_root，一併隔離
+    import lib.hook_base as hook_base
+    monkeypatch.setattr(hook_base, "get_project_root", lambda: tmp_path)
 
 
 def _over_threshold_description(extra_chars: int) -> str:
@@ -364,4 +367,76 @@ class TestReconstructionAndScanRegression:
         payload = {"hook_event_name": "SessionStart", "session_id": "abc", "source": "startup"}
         rc = _run_main(hook_mod, monkeypatch, payload)
 
+        assert rc == 0
+
+
+# ---------------------------------------------------------------------------
+# baseline 讀 file_path 所屬 checkout（3.9.0-W1-313.2）
+# ---------------------------------------------------------------------------
+
+
+def _git(cwd: Path, *args: str) -> None:
+    import subprocess
+    subprocess.run(
+        ["git", "-C", str(cwd), "-c", "user.email=a@b", "-c", "user.name=n", *args],
+        check=True, capture_output=True,
+    )
+
+
+@pytest.fixture
+def main_and_worktree(tmp_path, monkeypatch):
+    """tmp_path/main（session 根，baseline foo=900）與 linked worktree（baseline foo=10）。"""
+    import lib.hook_base as hook_base
+    main = tmp_path / "main"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "main")
+    _make_skill_md(main, "foo", "x")
+    _write_baseline(main, {"foo": 900})
+    _git(main, "add", "-A")
+    _git(main, "commit", "-qm", "init")
+    wt = tmp_path / "wt"
+    _git(main, "worktree", "add", "-q", str(wt), "-b", "wt")
+    _write_baseline(wt, {"foo": 10})
+    monkeypatch.setattr(hook_base, "get_project_root", lambda: main)
+    return main, wt
+
+
+def _write_payload(root: Path, chars: int = 300) -> dict:
+    return {
+        "tool_name": "Write",
+        "tool_input": {
+            "file_path": str(root / ".claude" / "skills" / "foo" / "SKILL.md"),
+            "content": f"---\nname: foo\ndescription: {'測' * chars}\n---\n",
+        },
+    }
+
+
+class TestBaselineFollowsTargetCheckout:
+    def test_worktree_file_reads_worktree_baseline(self, hook_mod, monkeypatch, main_and_worktree, capsys):
+        """正向對照（E2）：file_path 在 worktree，讀 worktree baseline（10）→ 300 字阻擋。
+
+        改前版本讀 session 根 baseline（900）會放行，此測試在改前為紅。
+        """
+        _, wt = main_and_worktree
+        rc = _run_main(hook_mod, monkeypatch, _write_payload(wt))
+        err = capsys.readouterr().err
+        assert rc == 2
+        assert "baseline 記錄值 10" in err
+
+    def test_main_file_reads_main_baseline(self, hook_mod, monkeypatch, main_and_worktree, capsys):
+        """反向對照：file_path 在主 checkout，行為不變（baseline 900 → 放行）。"""
+        main, _ = main_and_worktree
+        rc = _run_main(hook_mod, monkeypatch, _write_payload(main))
+        assert rc == 0
+
+    def test_other_repo_falls_back_to_session_root(self, hook_mod, monkeypatch, main_and_worktree, tmp_path, capsys):
+        """跨 repo：他 repo 的 file_path 回退 session 根 baseline（900 → 放行），不讀他 repo 的 10。"""
+        other = tmp_path / "other"
+        other.mkdir()
+        _git(other, "init", "-q", "-b", "main")
+        _make_skill_md(other, "foo", "x")
+        _write_baseline(other, {"foo": 10})
+        _git(other, "add", "-A")
+        _git(other, "commit", "-qm", "init")
+        rc = _run_main(hook_mod, monkeypatch, _write_payload(other))
         assert rc == 0

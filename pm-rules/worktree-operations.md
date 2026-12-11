@@ -59,7 +59,7 @@ Dispatch-Mode: readonly
 
 **其餘兩道檢查無需另外處理**：`worktree-pre-dispatch-branch-drift-hook.py`（即本文件「Worktree 狀態檢查觸發點」表的 Guard B）與 `.claude/skills/worktree/hooks/worktree-commit-before-dispatch-hook.py` 皆以 `isolation == "worktree"` 為觸發前提；本豁免路徑不設定該欄位，兩者的跳過條件自然生效，不需額外設定。
 
-**派發 prompt 骨架速查**：見 `.claude/references/agent-dispatch-template.md`「唯讀派發豁免 worktree 強制」節。
+**派發 prompt 骨架**：唯一正本為 `.claude/references/agent-dispatch-template.md`〈骨架（權威版）〉，本節不自帶骨架；唯讀派發首行 `Dispatch-Mode: readonly`、第二行 `Ticket: {id}`，以 `ticket track dispatch {id} --as {agent_name} --kind review` 產出。
 
 ---
 

@@ -68,8 +68,12 @@ def tokenize_hook_command(command: str, project_root: Path) -> List[str]:
     此例外，交由呼叫端決定容錯策略。`resolve_hook_script_path` 對此有自己
     的降級處理，本函式若也吞掉會使兩者的錯誤處理各自為政、產生新的漂移。
     """
-    expanded = substitute_hook_command_vars(command, project_root)
-    return shlex.split(expanded)
+    # 先切分再逐 token 展開：展開值（如 Windows 路徑 D:\side\x）若先進
+    # shlex.split，反斜線會被當跳脫字元剝除
+    return [
+        substitute_hook_command_vars(token, project_root)
+        for token in shlex.split(command)
+    ]
 
 
 def resolve_hook_script_path(

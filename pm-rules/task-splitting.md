@@ -120,6 +120,8 @@ ticket track dispatch-readiness <ticket-id>
 
 > **策略 7 核心原則**：拆分判斷的首要標準是「功能職責是否單一」（SRP），而非 context 預算或代理人能否處理。每個子任務應聚焦單一功能面，代理人只需讀取對應的 API 簽名 + 測試案例。測試群組間有依賴時，透過序列派發解決，不以依賴為由合併。
 
+> **按功能職責拆分時的合入順序**：若其中一項是另一項的補償控制（例：放寬類變更與兜底它的定期檢查），拆分表須標出補償控制與合入順序：補償控制先合入、放寬後合入，涉及自動載入規則條文的改文與放寬同批。**Why**：放寬單獨合入時補償控制尚未到位，失效無人攔截。案例與檢查點見 `.claude/skills/multi-session-orchestration/references/behavior-change-checkpoints.md`§10。
+
 > 各策略詳細說明和範例：.claude/references/task-splitting-strategies.md
 
 ---

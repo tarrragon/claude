@@ -18,13 +18,13 @@ def test_hook_ticket_id_regex_matches_pattern() -> None:
     # 從 Hook 檔案讀取正則（Hook 位於 .claude/hooks/）
     # W10-092: ticket-id-validator-hook 已遷至 .claude/skills/ticket/hooks/
     hook_file = Path(__file__).parent.parent / "hooks" / "ticket-id-validator-hook.py"
-    with open(hook_file, "r", encoding="utf-8") as f:
-        hook_content = f.read()
+    # TICKET_ID_REGEX 改由 lib.ticket_id_pattern 組成，原始碼無字面，改載入模組取值
+    import importlib.util
 
-    # 提取 TICKET_ID_REGEX 值
-    match = re.search(r'TICKET_ID_REGEX\s*=\s*r"([^"]+)"', hook_content)
-    assert match is not None, "無法從 Hook 中提取 TICKET_ID_REGEX"
-    hook_regex = match.group(1)
+    spec = importlib.util.spec_from_file_location("ticket_id_validator_hook_under_test", hook_file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    hook_regex = mod.TICKET_ID_REGEX
 
     # 驗證一致性
     assert hook_regex == TICKET_ID_PATTERN, (

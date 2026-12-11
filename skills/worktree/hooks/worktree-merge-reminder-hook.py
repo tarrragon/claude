@@ -159,17 +159,53 @@ def has_no_own_commits(branch: str, logger) -> Optional[bool]:
     return tip_sha in history.stdout.split()
 
 
+def worktree_still_present(path: str, logger) -> bool:
+    """重查 worktree 是否仍存在：目錄在且仍列於 `git worktree list`。
+
+    另一個 session 正在 `worktree remove` 時，目錄或登記項會在掃描途中消失。
+    讀取 worktree list 失敗時 fail-open 回 True（維持原有提醒，不因查詢失敗少報）。
+    """
+    if not Path(path).is_dir():
+        logger.info("worktree 目錄已不存在（疑似移除中）: %s", path)
+        return False
+    try:
+        listed = {wt["path"] for wt in get_worktree_list()}
+    except Exception as exc:  # 重查失敗不得使 hook 失效；已記日誌後 fail-open
+        logger.warning("重查 worktree list 失敗，視為仍存在: %s", exc)
+        return True
+    if path not in listed:
+        logger.info("worktree 已不在 git worktree list（疑似移除中）: %s", path)
+        return False
+    return True
+
+
+# 全為刪除型變更且達此數量，視為 `worktree remove` 途中的瞬時狀態
+# （實例 3616 檔；正常開發中的少量刪除遠低於此值）
+REMOVAL_DELETE_THRESHOLD = 50
+
+
+def is_removal_in_progress(dirty_files: List[Tuple[str, str]]) -> bool:
+    """變更全為刪除（status 含 D）且數量達門檻 → 疑似 worktree remove 途中。"""
+    if len(dirty_files) < REMOVAL_DELETE_THRESHOLD:
+        return False
+    return all("D" in code for code, _ in dirty_files)
+
+
 def classify_worktrees(worktrees: List[Tuple[str, str]], logger):
     """分類 worktree：(unmerged, merged, in_progress)。
 
     ahead=0 的 worktree 中，locked、零提交、或判定失敗者歸 in_progress
-    （不建議清理）；其餘才歸 merged。
+    （不建議清理）；其餘才歸 merged。目錄或登記項已消失者（移除中）亦歸
+    in_progress。
     """
     locked = get_locked_paths(logger)
     unmerged = []
     merged = []  # (path, branch, dirty_files)
     in_progress = []  # (path, branch, reason)
     for wt_path, branch in worktrees:
+        if not worktree_still_present(wt_path, logger):
+            in_progress.append((wt_path, branch, "worktree 疑似移除中（目錄或登記項已消失）"))
+            continue
         commits = get_unmerged_commits(branch, logger)
         if commits:
             unmerged.append((wt_path, branch, commits))
@@ -340,7 +376,18 @@ def main() -> int:
         for wt_path, branch, dirty_files in merged:
             lines.append(f"  分支: {branch}")
             lines.append(f"  路徑: {wt_path}")
-            if dirty_files:
+            if dirty_files and is_removal_in_progress(dirty_files):
+                # 全為刪除且數量異常：另一 session 的 worktree remove 途中瞬時狀態。
+                # 不給 restore／clean 等破壞性處置，改提示重查。
+                logger.info("疑似移除中（%d 筆全為刪除）: %s", len(dirty_files), wt_path)
+                lines.append(
+                    f"  狀態: 疑似移除中（{len(dirty_files)} 筆變更全為刪除，"
+                    "可能是另一個 session 正在 worktree remove）"
+                )
+                lines.append("  建議: 先停手，稍後重查；以下命令確認 worktree 是否仍存在：")
+                lines.append("    git worktree list")
+                lines.append("  不要對此 worktree 執行任何還原或清除。")
+            elif dirty_files:
                 untracked = [f for code, f in dirty_files if code == "??"]
                 tracked_modified = [f for code, f in dirty_files if code != "??"]
                 lines.append("  狀態: 未提交變更（dirty）— 請先處理未提交/未追蹤檔案再移除")

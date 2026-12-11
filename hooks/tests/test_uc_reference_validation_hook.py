@@ -519,3 +519,67 @@ def test_production_uv_isolation_does_not_fail_open():
     assert result.returncode == 0
     assert "模組載入失敗" not in result.stderr
     assert "跳過驗證" not in result.stderr
+
+
+# ----------------------------------------------------------------------------
+# get_target_root：白名單讀 file_path 所屬 checkout（真實 git worktree）
+# ----------------------------------------------------------------------------
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        check=True, capture_output=True,
+    )
+
+
+def _make_main_and_worktree(tmp_path: Path):
+    """主 checkout（只有 UC-01）+ linked worktree（另定義 UC-99）。"""
+    main_root, wt = tmp_path / "main", tmp_path / "wt"
+    _make_fake_project(main_root)
+    (main_root / "CLAUDE.md").write_text("x\n", encoding="utf-8")
+    _git(main_root, "init", "-q")
+    _git(main_root, "add", "-A")
+    _git(main_root, "commit", "-qm", "init")
+    _git(main_root, "worktree", "add", "-q", "-b", "wtb", str(wt))
+    with (wt / "docs" / "app-use-cases.md").open("a", encoding="utf-8") as f:
+        f.write("\n## UC-99: 僅 worktree 定義\n\n說明。\n")
+    return main_root, wt
+
+
+def _run_session_in_main(monkeypatch, main_root: Path, file_path: Path) -> int:
+    monkeypatch.delenv("HOOK_TEST_ISOLATION", raising=False)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(main_root))
+    monkeypatch.chdir(main_root)
+    payload = {
+        "tool_name": "Write",
+        "cwd": str(main_root),
+        "tool_input": {"file_path": str(file_path), "content": "# UC-99\n"},
+    }
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    return main()
+
+
+def test_worktree_file_reads_worktree_whitelist(monkeypatch, capsys, tmp_path):
+    """正向對照（E2）：session 與 payload.cwd 都在主 checkout、file_path 在 worktree，
+    UC-99 以 worktree 白名單判定為合法，不警告。改前讀主 checkout 白名單，同輸入會警告。"""
+    main_root, wt = _make_main_and_worktree(tmp_path)
+    assert _run_session_in_main(monkeypatch, main_root, wt / "lib" / "a.py") == 0
+    assert _is_silent(capsys.readouterr())
+
+
+def test_main_checkout_file_still_uses_main_whitelist(monkeypatch, capsys, tmp_path):
+    """反向對照：file_path 在主 checkout 時行為不變，UC-99 不在主 checkout 白名單，照常警告。"""
+    main_root, _wt = _make_main_and_worktree(tmp_path)
+    assert _run_session_in_main(monkeypatch, main_root, main_root / "lib" / "a.py") == 0
+    assert "UC-99" in _context(capsys.readouterr())
+
+
+def test_other_repo_file_falls_back_to_session_root(monkeypatch, capsys, tmp_path):
+    """跨 repo：file_path 在他 repo（其白名單含 UC-99）時回退 session 根，不讀他 repo，照常警告。"""
+    main_root, _wt = _make_main_and_worktree(tmp_path)
+    other = _make_fake_project(tmp_path / "other")
+    with (other / "docs" / "app-use-cases.md").open("a", encoding="utf-8") as f:
+        f.write("\n## UC-99: 他 repo\n\n說明。\n")
+    _git(other, "init", "-q")
+    assert _run_session_in_main(monkeypatch, main_root, other / "lib" / "a.py") == 0
+    assert "UC-99" in _context(capsys.readouterr())

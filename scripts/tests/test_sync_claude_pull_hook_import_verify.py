@@ -117,10 +117,14 @@ def test_returns_nonzero_and_writes_failure_list_to_stderr(
 # 腳本不存在 → graceful skip（回 0）
 # ============================================================================
 
-def test_graceful_skip_when_script_missing(tmp_path):
-    """驗證腳本不存在時 graceful skip 回 0，不阻擋同步主流程。"""
+def test_graceful_skip_when_script_missing(tmp_path, capsys):
+    """驗證腳本不存在時回 0，但 stderr 含「未驗證」且列入未驗證摘要。"""
     # tmp_path 下未建立 test-hook-imports.sh
     assert pull.verify_hook_imports(tmp_path) == 0
+    captured = capsys.readouterr()
+    assert "未驗證" in captured.err
+    assert "全數通過" not in captured.out
+    assert len(pull._UNVERIFIED_CHECKS) == 1
 
 
 # ============================================================================

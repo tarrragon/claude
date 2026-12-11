@@ -17,7 +17,8 @@ from collections import defaultdict
 
 from .id_parser import extract_core_ticket_id, extract_id_components
 from .parser import parse_frontmatter
-from .paths import get_ticket_state_root
+from .constants import BACKLOG_VERSION
+from .paths import get_ticket_state_root, iter_ticket_dirs
 
 
 @dataclass(frozen=True)
@@ -59,9 +60,8 @@ class VersionMismatch:
     Attributes:
         ticket_info: 原始的 TicketVersionInfo 物件
         mismatch_type: 不一致的類型
-                      - "id_vs_directory": Ticket ID 版本與目錄版本不同
                       - "frontmatter_vs_directory": Frontmatter 版本與目錄版本不同
-                      - "id_vs_frontmatter": Ticket ID 版本與 frontmatter 版本不同
+                        （票號前綴是出生版本，不參與比對）
         expected_version: 目錄版本（作為 source of truth）
         actual_version: 不一致的版本值
     """
@@ -152,6 +152,8 @@ def _extract_version_from_directory_path(path: Path) -> str:
     try:
         parts = path.parts
         for i, part in enumerate(parts):
+            if part == BACKLOG_VERSION and i + 1 < len(parts) and parts[i + 1] == "tickets":
+                return BACKLOG_VERSION
             if part.startswith(VERSION_PREFIX) and i + 1 < len(parts):
                 # 檢查下一個目錄是否為 "tickets"
                 if parts[i + 1] == "tickets":
@@ -241,9 +243,8 @@ def scan_all_tickets() -> List[TicketVersionInfo]:
 
     results = []
 
-    # 掃描所有 ticket 檔案（新式階層 + 舊式平行）
-    all_ticket_files = set(work_logs_dir.glob(TICKET_GLOB_PATTERN))
-    all_ticket_files.update(work_logs_dir.glob(TICKET_GLOB_PATTERN_FLAT))
+    # 掃描所有 ticket 檔案（新式階層 + 舊式平行 + backlog）
+    all_ticket_files = {f for d in iter_ticket_dirs(root) for f in d.glob("*.md")}
     for ticket_file in sorted(all_ticket_files):
         # 從檔名（不含副檔名）提取原始 ID（可能帶後綴）
         ticket_id_raw = ticket_file.stem
@@ -285,23 +286,15 @@ def scan_all_tickets() -> List[TicketVersionInfo]:
 
 def detect_mismatches(tickets: List[TicketVersionInfo]) -> List[VersionMismatch]:
     """
-    比對 Ticket 的三個版本來源，偵測不一致
+    比對 Ticket 的 frontmatter version 與所在目錄版本，偵測不一致
 
-    對每個 Ticket，比對以下三個版本值：
-    1. id_version: 來自 Ticket ID
-    2. frontmatter_version: 來自 YAML frontmatter（可能為空字串）
-    3. directory_version: 來自目錄路徑（source of truth）
-
-    不一致判斷：
-    - id_version 與 directory_version 不同 → "id_vs_directory"
+    票號前綴是出生版本，票被 migrate 到其他版本後前綴與目錄不同屬正常狀態
+    （backlog 票同理），因此不比對 id_version。只檢查：
     - frontmatter_version 非空且與 directory_version 不同 → "frontmatter_vs_directory"
-    - frontmatter_version 非空且與 id_version 不同 → "id_vs_frontmatter"
+      （directory_version 為 source of truth；backlog 目錄的 directory_version 為 "backlog"）
 
-    演算法：
-    1. 遍歷所有 Ticket 資訊
-    2. 比對版本值
-    3. 記錄任何不一致（期望值為 directory_version）
-    4. 返回所有發現的不一致
+    Args:
+        tickets: TicketVersionInfo 列表
 
     Args:
         tickets: TicketVersionInfo 列表
@@ -326,36 +319,13 @@ def detect_mismatches(tickets: List[TicketVersionInfo]) -> List[VersionMismatch]
     mismatches = []
 
     for ticket in tickets:
-        # 比對 id_version 與 directory_version
-        if ticket.id_version != ticket.directory_version:
-            mismatch = VersionMismatch(
+        if ticket.frontmatter_version and ticket.frontmatter_version != ticket.directory_version:
+            mismatches.append(VersionMismatch(
                 ticket_info=ticket,
-                mismatch_type="id_vs_directory",
+                mismatch_type="frontmatter_vs_directory",
                 expected_version=ticket.directory_version,
-                actual_version=ticket.id_version,
-            )
-            mismatches.append(mismatch)
-
-        # 比對 frontmatter_version 與 directory_version（如果 frontmatter 中有版本）
-        if ticket.frontmatter_version:
-            if ticket.frontmatter_version != ticket.directory_version:
-                mismatch = VersionMismatch(
-                    ticket_info=ticket,
-                    mismatch_type="frontmatter_vs_directory",
-                    expected_version=ticket.directory_version,
-                    actual_version=ticket.frontmatter_version,
-                )
-                mismatches.append(mismatch)
-
-            # 比對 id_version 與 frontmatter_version
-            if ticket.id_version != ticket.frontmatter_version:
-                mismatch = VersionMismatch(
-                    ticket_info=ticket,
-                    mismatch_type="id_vs_frontmatter",
-                    expected_version=ticket.directory_version,
-                    actual_version=ticket.frontmatter_version,
-                )
-                mismatches.append(mismatch)
+                actual_version=ticket.frontmatter_version,
+            ))
 
     return mismatches
 

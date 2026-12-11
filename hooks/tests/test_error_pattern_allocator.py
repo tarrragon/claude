@@ -301,3 +301,56 @@ def test_reserve_concurrent_threads_no_duplicate_ids(tmp_path):
     stub_files = sorted(p.name for p in cat_dir.glob("IMP-V1-*.md"))
     assert len(stub_files) == n_workers
     assert set(stub_files) == set(results)
+
+
+# --- 3.9.0-W1-067：跨 worktree 配號不撞號 ---
+
+
+def _git(repo: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        check=True,
+        capture_output=True,
+    )
+
+
+def _make_repo_with_worktree(tmp_path: Path):
+    main = tmp_path / "main"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "main")
+    (main / "README").write_text("x", encoding="utf-8")
+    _git(main, "add", "README")
+    _git(main, "commit", "-q", "-m", "init")
+    wt = tmp_path / "wt"
+    _git(main, "worktree", "add", "-q", str(wt), "-b", "feat")
+    return main / ".claude", wt / ".claude"
+
+
+def test_two_worktrees_reserve_distinct_ids(tmp_path):
+    main_claude, wt_claude = _make_repo_with_worktree(tmp_path)
+    first = allocate_and_reserve_pattern_id("PC", wt_claude, "LLM", tickets_root=False)
+    second = allocate_and_reserve_pattern_id("PC", main_claude, "LLM", tickets_root=False)
+    assert first.stem == "PC-LLM-001"
+    assert second.stem == "PC-LLM-002"
+
+
+def test_worktree_sees_main_checkout_stub(tmp_path):
+    main_claude, wt_claude = _make_repo_with_worktree(tmp_path)
+    allocate_and_reserve_pattern_id("PC", main_claude, "LLM", tickets_root=False)
+    assert allocate_pattern_id("PC", wt_claude, "LLM", tickets_root=False) == "PC-LLM-002"
+
+
+def test_lock_file_lives_in_git_common_dir(tmp_path):
+    main_claude, wt_claude = _make_repo_with_worktree(tmp_path)
+    allocate_and_reserve_pattern_id("PC", wt_claude, "LLM", tickets_root=False)
+    assert (tmp_path / "main" / ".git" / "error-pattern-allocator.lock").exists()
+    assert not (wt_claude / "error-patterns" / ".allocator.lock").exists()
+
+
+def test_single_checkout_behavior_unchanged(tmp_path):
+    main_claude, _ = _make_repo_with_worktree(tmp_path)
+    a = allocate_and_reserve_pattern_id("PC", main_claude, "LLM", tickets_root=False)
+    b = allocate_and_reserve_pattern_id("PC", main_claude, "LLM", tickets_root=False)
+    assert (a.stem, b.stem) == ("PC-LLM-001", "PC-LLM-002")

@@ -101,3 +101,18 @@ def test_liveness_entry_written_via_run_hook_safely(hook_mod, monkeypatch, tmp_p
     assert len(lines) == 1
     entry = json.loads(lines[0])
     assert entry["hook"] == hook_mod.HOOK_NAME
+
+
+def test_rotate_twice_keeps_first_generation_readable(hook_mod, monkeypatch, tmp_path):
+    """連續輪替兩次，第一次輪替前的紀錄仍可讀（舊實作第二次會刪除）。"""
+    monkeypatch.setattr(hook_mod, "MAX_LOG_SIZE", 50)
+    log_path = tmp_path / "agent-dispatch.jsonl"
+    markers = ["gen1-marker", "gen2-marker", "gen3-marker"]
+    for marker in markers:
+        hook_mod.write_log_entry(log_path, {"marker": marker, "pad": "x" * 100})
+    archived = "".join(
+        p.read_text(encoding="utf-8")
+        for p in tmp_path.glob("agent-dispatch*.jsonl*")
+    )
+    for marker in markers:
+        assert marker in archived

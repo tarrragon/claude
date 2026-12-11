@@ -47,6 +47,7 @@ __all__ = [
     "MAX_CHILDREN_WARNING_THRESHOLD",
     # 路徑
     "WORK_LOGS_DIR",
+    "BACKLOG_VERSION",
     "TICKETS_DIR",
     "TICKET_PATHS",
     "HANDOFF_DIR",
@@ -209,13 +210,31 @@ CLOSE_REASON_RETROSPECTIVE_UNKNOWN: str = "unknown"
 # Ticket ID 正則表達式
 # ============================================================
 
-TICKET_ID_PATTERN: str = r"^(\d+\.\d+\.\d+)-W(\d+)-(\d+(?:\.\d+)*)(-[a-z0-9][a-z0-9-]{0,59})?$"
+def _load_ticket_id_ssot():
+    """依檔案路徑載入 .claude/lib/ticket_id_pattern.py（SSOT）。
+
+    以路徑載入而非 `from lib...`：避免依賴 sys.path 與同名 `lib` 套件碰撞。
+    """
+    import importlib.util
+    from pathlib import Path
+
+    ssot_path = Path(__file__).resolve().parents[3] / "lib" / "ticket_id_pattern.py"
+    spec = importlib.util.spec_from_file_location("_ticket_id_pattern_ssot", ssot_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_TICKET_ID_SSOT = _load_ticket_id_ssot()
+
+# re-export SSOT：.claude/lib/ticket_id_pattern.py FULL_ANCHORED_RE
+TICKET_ID_PATTERN: str = _TICKET_ID_SSOT.FULL_ANCHORED_RE.pattern
 TICKET_ID_RE = re.compile(TICKET_ID_PATTERN)
 
 # 短格式 Wave-序號 ID（如短格式 "W<wave>-<seq>"），用於自由文字（when 欄位等）中
 # 偵測 ticket 引用。TICKET_ID_PATTERN 錨定完整 ID（含版本號前綴），不匹配 when
 # 欄位常見的短格式引用，故另立此 pattern，不重用 TICKET_ID_RE。
-WHEN_TICKET_REF_PATTERN: str = r"W\d+-\d+(?:\.\d+)?"
+WHEN_TICKET_REF_PATTERN: str = _TICKET_ID_SSOT.WHEN_TICKET_REF_RE.pattern
 WHEN_TICKET_REF_RE = re.compile(WHEN_TICKET_REF_PATTERN)
 
 # ============================================================
@@ -274,6 +293,8 @@ KNOWN_TICKET_SUFFIXES: List[str] = [
 
 WORK_LOGS_DIR: str = "docs/work-logs"
 TICKETS_DIR: str = "tickets"
+# 未排定版本的票：frontmatter version 為此值，檔案放 {WORK_LOGS_DIR}/backlog/tickets/
+BACKLOG_VERSION: str = "backlog"
 TICKET_PATHS: List[str] = [
     f"{WORK_LOGS_DIR}/v{{version}}/{TICKETS_DIR}/",
 ]

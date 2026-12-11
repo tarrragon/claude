@@ -20,7 +20,7 @@ if __name__ == "__main__":
 
 import argparse
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from ticket_system.lib.list_args import expand_list_arg
 from ticket_system.lib import git_utils, ticket_loader
@@ -279,7 +279,17 @@ def _execute_set_dict_subfields(
         for missing in missing_where_paths(get_project_root(), applied["files"]):
             print(format_warning(CreateMessages.WHERE_PATH_NOT_FOUND_WARNING, path=missing))
         print_scope_sync_hint(ticket, "where.files", args.ticket_id, prior_files)
+        _print_no_write_entry_hint(ticket_type, applied["files"])
     return git_utils.EXIT_AUTO_COMMIT_FAILED if commit_failed else 0
+
+
+def _print_no_write_entry_hint(ticket_type: Optional[str], files: List[str]) -> None:
+    """以寫入後的 where.files 判定是否無寫入條目，有則輸出提示。"""
+    from ticket_system.lib.file_conflict import no_write_entry_hint
+
+    hint = no_write_entry_hint({"type": ticket_type, "where": {"files": files}})
+    if hint:
+        print(hint)
 
 
 def execute_get_field(
@@ -474,6 +484,7 @@ def execute_set_field(
         # where.files 路徑存在性 WARNING：set-where 路徑型輸入同上，僅警告不阻擋。
         for missing in missing_where_paths(get_project_root(), synced_files):
             print(format_warning(CreateMessages.WHERE_PATH_NOT_FOUND_WARNING, path=missing))
+        _print_no_write_entry_hint(ticket.get("type"), synced_files)
     if actual_field_name in ("title", "what") or synced_files is not None:
         print_scope_sync_hint(ticket, scope_key, args.ticket_id, prior_scope)
     return git_utils.EXIT_AUTO_COMMIT_FAILED if commit_failed else 0

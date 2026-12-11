@@ -35,14 +35,14 @@ from lib import setup_hook_logging, run_hook_safely, get_project_root, save_chec
 from lib.git_utils import get_current_branch, is_allowed_branch, find_target_repo, get_target_root, get_project_root as get_dispatch_project_root
 from lib.hook_messages import GateMessages
 from lib.dispatch_tracker import is_file_under_dispatch
-from lib.path_permission import check_file_permission
-from lib.checkout_identity import common_dir, is_absolute_path, owning_checkout_root, strip_root_prefix
+from lib.path_permission import check_file_permission, is_core_py_path, CORE_PY_MAIN_CHECKOUT_DENY_MESSAGE
+from lib.checkout_identity import common_dir, is_absolute_path, owning_checkout_root, same_repo, strip_root_prefix
 
 # Exit Code
 EXIT_ALLOW = 0
 EXIT_BLOCK = 2
 
-# 受檢的檔案寫入工具（settings.json 對三者各有 matcher 註冊）
+# 受檢的檔案寫入工具（各工具在 settings.json 各有 matcher 註冊）
 WRITE_TOOLS = ("Edit", "Write", "NotebookEdit")
 
 
@@ -63,6 +63,27 @@ def _linked_worktree_root(file_path: str) -> Optional[str]:
     if common is None or Path(common) == Path(root, ".git").resolve():
         return None
     return root
+
+
+def _core_py_denial_on_main_checkout(file_path: str) -> Optional[str]:
+    """目標為「本 repo 主 checkout」的 .claude/lib、.claude/hooks .py 時回 deny 訊息，否則 None。
+
+    判定依據是目標檔所屬 checkout（.git 為目錄＝主 checkout），不單看路徑：
+    linked worktree 內同一相對路徑放行。他 repo 的主 checkout 不適用（common dir 不同）。
+    主線程與 subagent 皆適用，故呼叫點在 subagent 跳過之前。
+    """
+    if not file_path:
+        return None
+    session_root = str(get_project_root())
+    root = owning_checkout_root(file_path) if is_absolute_path(file_path) else session_root
+    if root is None or not Path(root, ".git").is_dir():
+        return None
+    root_common = common_dir(root)
+    if root_common is None or root_common != common_dir(session_root):
+        return None
+    if not is_core_py_path(file_path, root):
+        return None
+    return CORE_PY_MAIN_CHECKOUT_DENY_MESSAGE.format(file_path=file_path)
 
 
 def _allow_and_exit(logger, reason: str) -> int:
@@ -141,12 +162,24 @@ def main() -> int:
             logger.debug(f"跳過: 工具類型 {tool_name} 不在檢查範圍內")
             return _allow_and_exit(logger, f"工具 {tool_name} 不在檢查範圍")
 
+        file_path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+
+        # 主 checkout 的 lib/hooks .py：主線程與 subagent 皆 deny（先於 subagent 跳過）
+        core_py_denial = _core_py_denial_on_main_checkout(file_path)
+        if core_py_denial:
+            logger.info(f"主 checkout 的 lib/hooks .py 編輯被拒: {file_path}")
+            emit_hook_output(
+                "PreToolUse",
+                permission_decision="deny",
+                permission_decision_reason=core_py_denial,
+            )
+            return EXIT_BLOCK
+
         # Subagent 跳過：此 Hook 僅限制主線程
         if is_subagent_environment(input_data):
             logger.info(f"subagent 環境（agent_id={input_data.get('agent_id')}），跳過編輯限制")
             return _allow_and_exit(logger, "subagent 不受主線程編輯限制")
 
-        file_path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
         logger.info(f"檢查工具: {tool_name}, 檔案: {file_path}")
 
         # 開發分支跳過（feat/*, fix/* 等）：僅限目標檔案位於 linked worktree。
@@ -167,7 +200,18 @@ def main() -> int:
                 current_root = str(Path(get_project_root()).resolve())
             except Exception:
                 current_root = get_project_root()
-            if target_repo and target_repo != current_root:
+            if target_repo and target_repo != current_root and same_repo(target_repo, current_root):
+                # 同 repo 的另一個 checkout（如 cwd 在 linked worktree、目標在主 checkout）
+                # 不是跨專案：落入下方 path_permission，以目標所屬 checkout 根判定
+                logger.info(
+                    f"同 repo 的另一個 checkout（target_repo={target_repo}, current={current_root}），"
+                    f"不視為跨專案，套用 path_permission"
+                )
+            elif target_repo and target_repo != current_root:
+                # same_repo 為 False 含 common dir 無法解析：沿用跨專案放行並留日誌
+                logger.info(
+                    f"same_repo=False（不同 repo 或 common dir 無法解析），沿用跨專案放行判定"
+                )
                 logger.info(
                     f"跨專案編輯（target_repo={target_repo} != current={current_root}），"
                     f"skip path_permission 檢查"

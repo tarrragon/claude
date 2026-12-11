@@ -20,7 +20,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, TypedDict
+from typing import Any, Dict, List, Optional, Set, Tuple, TypedDict
 
 from ticket_system.lib.constants import (
     CANONICAL_BODY_SECTIONS,
@@ -477,6 +477,67 @@ def format_child_ticket_id(parent_id: str, child_seq: int) -> str:
     return f"{parent_id}.{child_seq}"
 
 
+_PREVIOUS_IDS_HEAD_BYTES = 16384
+
+
+def _read_previous_ids(ticket_file: Path) -> List[str]:
+    """從票檔 frontmatter 讀 previous_ids（區塊清單格式）；無或讀取失敗回傳空清單。
+
+    只讀檔頭並逐行解析，不做 YAML 解析：全域掃描對每張票都跑一次，YAML 解析成本過高。
+    """
+    try:
+        with open(ticket_file, "r", encoding="utf-8") as f:
+            head = f.read(_PREVIOUS_IDS_HEAD_BYTES)
+    except (OSError, UnicodeDecodeError) as e:
+        sys.stderr.write(f"[ticket_builder] 讀取 previous_ids 失敗 {ticket_file}: {e}\n")
+        return []
+    if "previous_ids:" not in head:
+        return []
+    ids: List[str] = []
+    in_block = False
+    for line in head.splitlines():
+        if line.startswith("previous_ids:"):
+            in_block = True
+            continue
+        if not in_block:
+            continue
+        stripped = line.strip()
+        if stripped.startswith("- "):
+            ids.append(stripped[2:].strip().strip("'\""))
+        elif stripped and not line.startswith((" ", "-")):
+            break
+    return ids
+
+
+def collect_global_ticket_ids() -> Tuple[Set[str], Set[str]]:
+    """一次掃描所有版本目錄，回傳 (現存票 ID 集合, previous_ids 已用號集合)。
+
+    票 migrate 到其他版本目錄後 ID 不變，取號與存在性檢查不能只看出生版本目錄。
+    只做檔案系統 glob，不呼叫 git。
+    """
+    stems: Set[str] = set()
+    previous: Set[str] = set()
+    work_logs = get_ticket_state_root() / "docs" / "work-logs"
+    if not work_logs.exists():
+        return stems, previous
+    try:
+        for tickets_dir in work_logs.rglob("tickets"):
+            if not tickets_dir.is_dir():
+                continue
+            for ticket_file in tickets_dir.glob("*.md"):
+                stems.add(ticket_file.stem)
+                previous.update(_read_previous_ids(ticket_file))
+    except OSError as e:
+        sys.stderr.write(f"[ticket_builder] 全域票號掃描失敗，降級為部分結果: {e}\n")
+    return stems, previous
+
+
+def ticket_id_in_use(ticket_id: str) -> bool:
+    """票號是否已被任何版本目錄的票占用，或曾是某票的 previous_ids。"""
+    stems, previous = collect_global_ticket_ids()
+    return ticket_id in stems or ticket_id in previous
+
+
 def get_next_seq(version: str, wave: int) -> int:
     """取得下一個根任務序號。
 
@@ -555,9 +616,20 @@ def get_next_seq(version: str, wave: int) -> int:
         if Path(p).name.endswith(".md")
     ]
 
+    # 來源 5：全域掃描（含已搬出出生版本目錄的票與 previous_ids 已用號）；
+    # 以 ID 前綴 {version}-W 過濾，避免其他版本的 W/seq 被誤算
+    global_stems, global_previous = collect_global_ticket_ids()
+    id_prefix = f"{version}-W"
+    global_used = {
+        s for s in (global_stems | global_previous) if s.startswith(id_prefix)
+    }
+
     # 聯集解析最大根任務序號
     max_seq = 0
-    for stem in set(local_stems) | set(main_stems) | set(sibling_stems) | set(remote_stems):
+    for stem in (
+        set(local_stems) | set(main_stems) | set(sibling_stems) | set(remote_stems)
+        | global_used
+    ):
         seq = _parse_root_seq(stem, wave)
         if seq is not None:
             max_seq = max(max_seq, seq)
@@ -798,6 +870,15 @@ def get_next_child_seq(parent_id: str) -> int:
     # 來源 2：檔案系統掃描（fallback 安全機制，防止覆蓋已存在的子 Ticket）
     tickets_dir = get_tickets_dir(version)
     max_seq_from_files = _scan_child_files_max_seq(tickets_dir, parent_id)
+
+    # 來源 3：全域掃描（子票搬走後 children 與出生目錄都看不到；含 previous_ids）
+    global_stems, global_previous = collect_global_ticket_ids()
+    child_prefix = f"{parent_id}."
+    for used_id in global_stems | global_previous:
+        if used_id.startswith(child_prefix):
+            seq = _extract_direct_child_seq(used_id, parent_id)
+            if seq is not None:
+                max_seq_from_files = max(max_seq_from_files, seq)
 
     # 不一致時輸出 warning，便於追蹤 update_parent_children 失敗
     if max_seq_from_children != max_seq_from_files and max_seq_from_children > 0 and max_seq_from_files > 0:

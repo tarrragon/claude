@@ -179,8 +179,8 @@ def test_run_audit_base_reachable_splits_will_delete_and_will_keep(
         import shutil as _shutil
         _shutil.copytree(upstream / ".git", temp_dir / ".git")
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 
@@ -212,8 +212,8 @@ def test_run_audit_base_sha_missing_downgrades_with_message(
         temp_dir.mkdir(parents=True, exist_ok=True)
         # 上游無 orphan.md
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 
@@ -246,8 +246,8 @@ def test_run_audit_base_sha_unreachable_downgrades_with_message(
         _write_tree(temp_dir, {"unrelated.txt": "x"})
         _commit_all(temp_dir, "unrelated head")
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 
@@ -272,8 +272,8 @@ def test_run_audit_no_orphans_skips_base_classification(monkeypatch, tmp_path, c
         temp_dir.mkdir(parents=True, exist_ok=True)
         (temp_dir / "a.md").write_text("a", encoding="utf-8")
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 
@@ -355,8 +355,8 @@ def test_run_audit_monitor_canary_regression_3_deleted_10_kept(
                 dst.write_text(item.read_text(encoding="utf-8"), encoding="utf-8")
         _shutil.copytree(upstream / ".git", temp_dir / ".git")
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     orphans = pull.compute_orphan_candidates(
         claude_dir, upstream, pull.load_preserve_list(claude_dir)

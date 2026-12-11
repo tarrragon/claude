@@ -15,6 +15,11 @@ from ticket_system.commands.migrate import _batch_migrate, _migrate_single_ticke
 SRC = "0.20.0-W3-001"
 FREE = "0.20.0-W3-002"
 REASON = "凍結範圍必要票"
+TARGET = "0.21.0"
+
+
+def _target_dir(tickets_dir: Path) -> Path:
+    return tickets_dir.parents[2] / "v0.21" / "v0.21.0" / "tickets"
 
 
 def _write(tickets_dir: Path, ticket_id: str, blocker: str = "") -> Path:
@@ -41,14 +46,15 @@ def project(tmp_path, monkeypatch):
     monkeypatch.setattr(paths_mod, "get_project_root", lambda: tmp_path)
     monkeypatch.setattr(version_mod, "get_ticket_state_root", lambda: tmp_path)
     (tmp_path / "docs" / "todolist.yaml").write_text(
-        yaml.dump({"versions": [{"version": "0.20.0", "status": "active"}]}),
+        yaml.dump({"versions": [{"version": "0.20.0", "status": "active"},
+                                {"version": TARGET, "status": "planned"}]}),
         encoding="utf-8")
     return tickets_dir
 
 
 def test_single_blocked_ticket_refused(project, capsys):
     path = _write(project, SRC, REASON)
-    rc = _migrate_single_ticket("0.20.0", SRC, "0.20.0-W9-001", backup=False)
+    rc = _migrate_single_ticket("0.20.0", SRC, TARGET, backup=False)
     out = capsys.readouterr().out
     assert rc != 0
     assert path.exists()
@@ -57,14 +63,14 @@ def test_single_blocked_ticket_refused(project, capsys):
 
 def test_single_unblocked_control_moves(project):
     _write(project, FREE)
-    rc = _migrate_single_ticket("0.20.0", FREE, "0.20.0-W9-002", backup=False)
+    rc = _migrate_single_ticket("0.20.0", FREE, TARGET, backup=False)
     assert rc == 0
-    assert (project / "0.20.0-W9-002.md").exists()
+    assert (_target_dir(project) / f"{FREE}.md").exists()
 
 
 def test_dry_run_lists_blocked(project, capsys):
     _write(project, SRC, REASON)
-    rc = _migrate_single_ticket("0.20.0", SRC, "0.20.0-W9-001", dry_run=True, backup=False)
+    rc = _migrate_single_ticket("0.20.0", SRC, TARGET, dry_run=True, backup=False)
     out = capsys.readouterr().out
     assert rc != 0
     assert SRC in out and REASON in out
@@ -72,10 +78,10 @@ def test_dry_run_lists_blocked(project, capsys):
 
 def test_flag_allows_move(project):
     _write(project, SRC, REASON)
-    rc = _migrate_single_ticket("0.20.0", SRC, "0.20.0-W9-001", backup=False,
+    rc = _migrate_single_ticket("0.20.0", SRC, TARGET, backup=False,
                                 allow_scope_blocker=True)
     assert rc == 0
-    assert (project / "0.20.0-W9-001.md").exists()
+    assert (_target_dir(project) / f"{SRC}.md").exists()
 
 
 def test_batch_refuses_blocked_moves_others(project, tmp_path, capsys):
@@ -83,12 +89,12 @@ def test_batch_refuses_blocked_moves_others(project, tmp_path, capsys):
     _write(project, FREE)
     config = tmp_path / "m.yaml"
     config.write_text(yaml.dump({"migrations": [
-        {"from": SRC, "to": "0.20.0-W9-001"},
-        {"from": FREE, "to": "0.20.0-W9-002"},
+        {"source": SRC, "target_version": TARGET},
+        {"source": FREE, "target_version": TARGET},
     ]}), encoding="utf-8")
     rc = _batch_migrate("0.20.0", str(config), backup=False)
     out = capsys.readouterr().out
     assert rc != 0
     assert blocked.exists()
     assert REASON in out
-    assert (project / "0.20.0-W9-002.md").exists()
+    assert (_target_dir(project) / f"{FREE}.md").exists()

@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from project_init.commands.adopt import run_adopt
 from project_init.commands.check import run_check
 from project_init.commands.gitignore_entries import run_gitignore_entries
 from project_init.commands.onboard import run_onboard
@@ -72,6 +73,8 @@ def main() -> int:
             return 0 if result.all_ok else 1
         elif args.command == "gitignore-entries":
             return run_gitignore_entries(project_root)
+        elif args.command == "adopt":
+            return run_adopt(project_root, args.source)
         elif args.command == "setup":
             result = run_setup(project_root)
             return 0 if result.all_ok else 1
@@ -134,6 +137,13 @@ def _create_parser() -> argparse.ArgumentParser:
         "gitignore-entries",
         help="印出專案 .gitignore 必要條目（與 SessionStart 檢查同源）",
     )
+
+    # adopt 子指令
+    adopt_parser = subparsers.add_parser(
+        "adopt",
+        help="導入框架：clone 到暫存區，導入前偵測既有 .claude/ 與 CLAUDE.md",
+    )
+    adopt_parser.add_argument("source", help="框架 git 來源（URL 或本地路徑）")
 
     # setup 子指令
     subparsers.add_parser(

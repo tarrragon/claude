@@ -15,7 +15,7 @@ unblock / 建議列表）與 track_runqueue（list 視圖可執行判定）共�
 from __future__ import annotations
 
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from ticket_system.lib.constants import STATUS_COMPLETED, STATUS_CLOSED
 from ticket_system.lib.paths import get_ticket_state_root
@@ -49,10 +49,11 @@ def resolve_blocker(
         return None
 
 
-def list_open_versions() -> List[str]:
-    """回傳 todolist 中尚未 completed 的版本（供跨版本反向解鎖掃描）。
+def read_todolist_versions(keep_status: Callable[[Any], bool]) -> List[str]:
+    """讀 todolist（get_ticket_state_root 根目錄），回傳 keep_status(status) 為真的版本。
 
-    todolist 不存在或解析失敗回傳空清單（僅退化為同版本掃描）。
+    todolist 不存在或解析失敗回傳空清單。建票端與 complete 端共用，
+    各自傳入自己的 status 篩選。
     """
     path = get_ticket_state_root() / "docs" / "todolist.yaml"
     if not path.exists():
@@ -65,14 +66,19 @@ def list_open_versions() -> List[str]:
         return [
             str(v["version"])
             for v in data.get("versions", [])
-            if v.get("status") != VERSION_STATUS_COMPLETED
+            if keep_status(v.get("status"))
         ]
     except Exception as err:
         sys.stderr.write(
             f"[blocker_resolution] WARNING: 解析 todolist.yaml 失敗（{err}），"
-            "跨版本反向解鎖退化為僅掃同版本（略過）\n"
+            "版本掃描退化為空清單（略過）\n"
         )
         return []
+
+
+def list_open_versions() -> List[str]:
+    """回傳 todolist 中尚未 completed 的版本（供跨版本反向解鎖掃描）。"""
+    return read_todolist_versions(lambda status: status != VERSION_STATUS_COMPLETED)
 
 
 def is_fully_unblocked(

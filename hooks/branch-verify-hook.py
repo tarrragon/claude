@@ -62,6 +62,7 @@ from lib.hook_io import (
 )
 from lib import setup_hook_logging, run_hook_safely
 from lib.checkout_identity import common_dir, is_absolute_path, owning_checkout_root, strip_root_prefix
+from lib.path_permission import is_core_py_path
 
 # 受檢的檔案寫入工具（settings.json 對三者各有 matcher 註冊）
 WRITE_TOOLS = ("Edit", "Write", "NotebookEdit")
@@ -199,6 +200,11 @@ def is_exempt_path_on_protected_branch(
         return True
 
     normalized = relative if relative is not None else file_path.lstrip("/")
+
+    # .claude/ 豁免收窄：lib/hooks 的 .py 在保護分支（主 checkout）不豁免，
+    # 與 main-thread-edit-restriction 的主 checkout deny 一致
+    if is_core_py_path(normalized, ""):
+        return False
 
     for prefix in exempt_prefixes:
         if normalized.startswith(prefix):

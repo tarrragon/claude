@@ -390,7 +390,7 @@ def claim_lease(version: str, ticket_id: str) -> None:
     主流程——lease 寫入是 claim 的附加動作而非前提，契約降級語意與
     Phase 1/2 registry 讀寫一致。
     """
-    ticket = load_ticket(version, ticket_id)
+    ticket = load_ticket(extract_version_from_ticket_id(ticket_id) or version, ticket_id)
     if ticket is None:
         return
     ticket_files = write_files(ticket)
@@ -906,6 +906,7 @@ def _apply_reclaim(version: str, ticket_id: str) -> Optional[str]:
             的原始錯誤訊息（供呼叫端 stderr 輸出，Phase 4 審查修正 10：
             舊版僅回傳 bool，錯誤原因被吞掉）。
     """
+    version = extract_version_from_ticket_id(ticket_id) or version
     lock_target = Path(get_ticket_path(version, ticket_id))
     with file_lock(lock_target):
         ticket, error = load_and_validate_ticket(version, ticket_id)
@@ -961,7 +962,7 @@ def reclaim_ticket(
     Returns:
         int: exit code（0 成功或 dry-run 完成，1 拒絕）
     """
-    ticket = load_ticket(version, ticket_id)
+    ticket = load_ticket(extract_version_from_ticket_id(ticket_id) or version, ticket_id)
     if ticket is None:
         sys.stderr.write(f"[reclaim] 找不到 Ticket: {ticket_id}\n")
         return 1

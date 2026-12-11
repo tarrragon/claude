@@ -45,7 +45,7 @@ def _make_claude(tmp_path, body="內文\n", carrier="rule", registered=False, ro
     readme = "| ID | 標題 | 風險 | 來源版本 |\n|----|----|----|----|\n"
     if row:
         readme += ROW + "\n"
-    (claude / "error-patterns" / "README.md").write_text(readme, encoding="utf-8")
+    (claude / "error-patterns" / "INDEX.md").write_text(readme, encoding="utf-8")
     reg = "projects:\n"
     if registered:
         reg += "  - code: ZZZ\n    dir: zzz_proj\n    note: ''\n"

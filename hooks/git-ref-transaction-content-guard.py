@@ -490,6 +490,141 @@ def _build_scan_files_batched(
     return result
 
 
+# ----------------------------------------------------------------------------
+# 合併閘門持有名額期間，擋非豁免檔推進閘門 target
+# ----------------------------------------------------------------------------
+
+ENV_HOLDER_BYPASS_REASON = "MERGE_GATE_HOLDER_BYPASS_REASON"
+_GATE_COMMAND = "merge-gate"
+
+
+def _is_reuse_exempt_fn():
+    """載入 merge_gate.is_reuse_exempt（豁免清單唯一來源）。"""
+    import importlib.util
+
+    scripts = Path(__file__).resolve().parent.parent / "skills" / "worktree" / "scripts"
+    sys.path.insert(0, str(scripts))
+    spec = importlib.util.spec_from_file_location("merge_gate_for_ref_guard", scripts / "merge_gate.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.is_reuse_exempt
+
+
+def _common_dir(cwd: str) -> Optional[str]:
+    """cwd 所在 repo 的 git common dir 絕對真實路徑；cwd 不存在或解析失敗回 None。"""
+    if not cwd or not os.path.isdir(cwd):
+        return None
+    ok, out = run_git_command(["rev-parse", "--git-common-dir"], cwd=cwd)
+    out = out.strip() if ok and out else ""
+    if not out:
+        return None
+    return os.path.realpath(out if os.path.isabs(out) else os.path.join(cwd, out))
+
+
+def _env_without_git_locals() -> Dict[str, str]:
+    """去掉 git 本地環境變數（GIT_DIR 等）的環境。
+
+    hook 由 git 呼叫時環境帶著本次交易 repo 的 GIT_DIR；沿用它解析別的目錄，
+    得到的仍是交易 repo，holder 會被誤判為同 repo。清單取自 git 本身。
+    """
+    env = dict(os.environ)
+    result = subprocess.run(["git", "rev-parse", "--local-env-vars"],
+                            capture_output=True, text=True, env=env, timeout=10)
+    if result.returncode != 0:
+        raise RuntimeError(f"git rev-parse --local-env-vars 失敗：{result.stderr.strip()}")
+    for name in result.stdout.split():
+        env.pop(name, None)
+    return env
+
+
+def _holder_common_dir(cwd: str) -> Optional[str]:
+    """holder.cwd 所在 repo 的 git common dir；不繼承本次交易的 git 本地環境變數。"""
+    if not cwd or not os.path.isdir(cwd):
+        return None
+    result = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=cwd,
+                            capture_output=True, text=True, env=_env_without_git_locals(), timeout=10)
+    out = result.stdout.strip() if result.returncode == 0 else ""
+    if not out:
+        return None
+    return os.path.realpath(out if os.path.isabs(out) else os.path.join(cwd, out))
+
+
+def _holder_in_same_repo(info: dict, tx_common_dir: Optional[str], logger) -> bool:
+    """holder.cwd 的 common dir 等於本次交易 repo 才算同 repo；無法解析視為不同 repo，寫 stderr 與日誌後放行。"""
+    holder_common = _holder_common_dir(str(info.get("cwd") or ""))
+    if holder_common is None or tx_common_dir is None:
+        msg = f"holder.cwd 或本 repo 的 git common dir 無法解析，視為不同 repo 放行：cwd={info.get('cwd')}"
+        sys.stderr.write(f"[git-ref-transaction-content-guard] {msg}\n")
+        logger.warning(msg)
+        return False
+    return holder_common == tx_common_dir
+
+
+def _live_gate_holder(targets: List[str], project_root: Path, logger) -> Optional[dict]:
+    """同 repo、target 在 targets 內、command[0]==merge-gate 且 pid 存活的 holder；holder 不可讀時寫 stderr 與日誌並略過。"""
+    from lib import slot_gate
+
+    tx_common_dir = _common_dir(str(project_root))
+    for path, info in slot_gate.read_holders(slot_gate.slot_dir()):
+        if info is None:
+            msg = f"holder 檔不可讀，放行（不判定閘門持有）：{path}"
+            sys.stderr.write(f"[git-ref-transaction-content-guard] {msg}\n")
+            logger.warning(msg)
+            continue
+        command, pid = info.get("command"), info.get("pid")
+        if not (isinstance(command, list) and command[:1] == [_GATE_COMMAND] and isinstance(pid, int)):
+            continue
+        if info.get("target") in targets and not slot_gate._pid_gone(pid):
+            if _holder_in_same_repo(info, tx_common_dir, logger):
+                return info
+    return None
+
+
+def _holder_branch(holder: dict) -> str:
+    command = holder.get("command") or []
+    return str(holder.get("branch") or (command[1] if len(command) > 1 else "?"))
+
+
+def _gate_holder_block_message(holder: dict, paths: List[str]) -> str:
+    return (
+        f"[git-ref-transaction-content-guard] 合併閘門持有名額中（持有者分支 {_holder_branch(holder)}，"
+        f"pid={holder.get('pid')}，target={holder.get('target')}），本次推進含豁免清單外路徑 {paths[:3]}，"
+        f"會使閘門驗證結果過期。\n"
+        f"請等閘門釋放名額後再提交；確需立即提交時，在命令前加 {ENV_HOLDER_BYPASS_REASON}=<理由>（理由寫入日誌）。\n"
+    )
+
+
+def _check_gate_holder(targets: List[str], new_commits: Dict[str, Optional[str]],
+                       project_root: Path, logger) -> bool:
+    """回 True 表示應阻擋。"""
+    if not targets:
+        return False
+    holder = _live_gate_holder(targets, project_root, logger)
+    if holder is None:
+        return False
+    from lib import slot_gate
+
+    if os.environ.get(slot_gate.HELD_ENV) == str(holder.get("pid")):
+        return False  # 閘門自身（或其子程序鏈）的寫入
+    is_exempt = _is_reuse_exempt_fn()
+    outside: List[str] = []
+    for sha, parent in new_commits.items():
+        for path in _changed_files(parent or _EMPTY_TREE_SHA, sha, project_root):
+            if not is_exempt(path) and path not in outside:
+                outside.append(path)
+    if not outside:
+        return False
+    reason = os.environ.get(ENV_HOLDER_BYPASS_REASON, "").strip()
+    if reason:
+        msg = f"閘門持有期間以逃生閥放行：理由={reason} holder_pid={holder.get('pid')} paths={outside[:3]}"
+        sys.stderr.write(f"[git-ref-transaction-content-guard] {msg}\n")
+        logger.warning(msg)
+        return False
+    logger.warning("閘門持有期間阻擋：holder=%s paths=%s", holder, outside[:5])
+    sys.stderr.write(_gate_holder_block_message(holder, outside))
+    return True
+
+
 def main() -> int:
     logger = setup_hook_logging("git-ref-transaction-content-guard")
 
@@ -525,6 +660,18 @@ def main() -> int:
     if not new_commits:
         logger.debug("本次 transaction 無新 commit（純 ref 重新指向），放行")
         return EXIT_ALLOW
+
+    try:
+        gate_blocked = _check_gate_holder(
+            [r[len(_HEADS_PREFIX):] for _o, n, r in ref_lines
+             if r.startswith(_HEADS_PREFIX) and not _is_zero_oid(n)],
+            new_commits, project_root, logger)
+    except Exception as exc:  # noqa: BLE001 — 閘門持有檢查失敗 fail-open，但必須可見
+        gate_blocked = False
+        sys.stderr.write(f"[git-ref-transaction-content-guard] 閘門持有檢查失敗，放行：{exc}\n")
+        logger.error("閘門持有檢查失敗：%s", exc)
+    if gate_blocked:
+        return EXIT_BLOCK
 
     # MERGE_HEAD 只留給 deny 提示與預驗證 token；合併豁免改逐 commit 依 parent 數判定。
     merge_head_present = _merge_in_progress(project_root)

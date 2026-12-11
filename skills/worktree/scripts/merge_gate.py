@@ -49,16 +49,28 @@ from lib.flutter_launcher import launch_argv  # noqa: E402
 try:
     from .merge_cas import BatchHooks, BatchItem, CheckResult, MergeOutcome
     from .line_join_scan import warn_on_range
+    from .test_subset import (  # noqa: F401  重新匯出：既有呼叫與測試經 merge_gate 取用
+        TEST_SUBSET_IMPORT_DEPTH, _SKIP_DIRS, _SOURCE_SCAN_ROOT, _import_closure, _is_test_file,
+        _read_text, build_reverse_imports, select_test_files,
+    )
+    from .test_subset import scan_sources as _scan_sources
 except ImportError:
     # Fallback when running with scripts/ on sys.path (test 與直接執行情境)
     from merge_cas import BatchHooks, BatchItem, CheckResult, MergeOutcome
     from line_join_scan import warn_on_range
+    from test_subset import (  # noqa: F401  重新匯出：既有呼叫與測試經 merge_gate 取用
+        TEST_SUBSET_IMPORT_DEPTH, _SKIP_DIRS, _SOURCE_SCAN_ROOT, _import_closure, _is_test_file,
+        _read_text, build_reverse_imports, select_test_files,
+    )
+    from test_subset import scan_sources as _scan_sources
 
 # 批次合併：一次候選含領導者最多這麼多張；環境變數 MERGE_GATE_BATCH_MAX 覆寫，設 1 即停用批次
 BATCH_MAX_DEFAULT = 4
 BATCH_MAX_ENV = "MERGE_GATE_BATCH_MAX"
 COMMITTING_WAIT_SECONDS = 30.0  # 跟隨者等領導者寫完 ref 的上限（update-ref 為毫秒級，此值只擋領導者卡死）
 COMMITTING_POLL_SECONDS = 0.02
+# 名額等待期間查「本票是否已被他方寫入 target」的間隔（秒）；每次一個 git merge-base 子行程
+LANDED_CHECK_SECONDS = 1.0
 _QUEUE_FIELDS = ("repo", "branch", "branch_sha", "target", "message")
 
 
@@ -330,6 +342,11 @@ def source_scan_cache() -> Iterator[None]:
         _scan_cache.store = outer
 
 
+def scan_sources(root: str) -> tuple:
+    """test_subset.scan_sources 的閘門入口：讀檔走本模組的 _read_text（既有計數替換點不變）。"""
+    return _scan_sources(root, read_text=_read_text)
+
+
 def _sources(root: str) -> tuple:
     """匯入掃描共用的資料來源：scan_sources 的結果，在 source_scan_cache 範圍內以快照路徑為鍵快取。"""
     store = getattr(_scan_cache, "store", None)
@@ -356,13 +373,6 @@ def _skills_importing_lib(root: str) -> list:
     texts = _sources(root)[1]
     return [n for n in _skill_names(root) if _skill_has_tests(root, n)
             and any(_LIB_IMPORT.search(t) for t in _py_texts_under(texts, f".claude/skills/{n}/").values())]
-
-
-def _read_text(path: Path) -> str:
-    try:
-        return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""  # 掃描中途消失或不可讀：視為不匯入 lib，不影響其他檔
 
 
 def _skill_top_modules(root: str, name: str) -> set:
@@ -702,11 +712,41 @@ def _snapshot_warning(repo: str, message: str) -> None:
         sys.stderr.write(f"[WARNING] worktree-merge 日誌寫入失敗：{exc}\n")
 
 
+def _pid_is_dead(pid: int) -> bool:
+    """pid 確定不存在才回傳 True；存活、無權限或無法判定一律視為存活。"""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (PermissionError, OSError):
+        return False
+    return False
+
+
+def _sweep_dead_snapshots(repo: str) -> None:
+    """清掃 SIGKILL 等不可攔截結束留下的快照：SNAPSHOT_PREFIX 開頭且尾段 pid 已死者。"""
+    try:
+        proc = _git(["worktree", "list", "--porcelain"], repo)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        _snapshot_warning(repo, f"快照殘留清掃略過：git worktree list 失敗（{exc}）")
+        return
+    for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        if not line.startswith("worktree "):
+            continue
+        path = line[len("worktree "):]
+        name = Path(path).name
+        pid_text = name.rsplit("-", 1)[-1]
+        if name.startswith(SNAPSHOT_PREFIX) and pid_text.isdigit() and _pid_is_dead(int(pid_text)):
+            _snapshot_warning(repo, f"清掃已死行程（pid {pid_text}）殘留的快照：{name}")
+            _remove_snapshot(repo, path)
+
+
 @contextmanager
 def merge_snapshot(repo: str, commit: str) -> Iterator[str]:
     """建立合併 commit 的 detached worktree 快照；離開（成功、例外、中斷）時一律移除。"""
     parent = Path(repo) / SNAPSHOT_DIR
     parent.mkdir(parents=True, exist_ok=True)
+    _sweep_dead_snapshots(repo)
     path = str(parent / f"{SNAPSHOT_PREFIX}{commit[:12]}-{os.getpid()}")
     try:
         proc = _git(["worktree", "add", "--detach", path, commit], repo)
@@ -724,14 +764,15 @@ def _sigterm_as_interrupt() -> Iterator[None]:
         yield
         return
 
-    def _raise(_signum, _frame):
-        raise KeyboardInterrupt("收到 SIGTERM")
+    def _raise(signum, _frame):
+        raise KeyboardInterrupt(f"收到 {signal.Signals(signum).name}")
 
-    previous = signal.signal(signal.SIGTERM, _raise)
+    previous = {sig: signal.signal(sig, _raise) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
         yield
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def wrapped_argv(command: list, timeout: int = SUITE_TIMEOUT_SECONDS) -> list:
@@ -984,6 +1025,7 @@ _STATUS_BY_RC = {0: "綠燈", 124: "逾時", 125: "名額等待逾時"}
 
 # 閘門開始／結束行：前綴與套件結果行（[合併前測試]）刻意不同，名額預估只認後者
 GATE_LINE_PREFIX = "[合併閘門]"
+COMMIT_UNLOCATED = "未定位"  # 本票 merge commit 找不到時的回報值（不以 target tip 代替）
 GATE_WRITTEN, GATE_REFUSED, GATE_RED, GATE_TIMEOUT, GATE_ABORTED = "寫入", "拒絕", "紅燈", "逾時", "中止"
 GATE_PRECHECK_CONFLICT = "預檢衝突"
 GATE_PRECHECK_CLEAR = "無衝突"
@@ -1067,6 +1109,46 @@ def _run_suites(suites: list, snapshot: str, project_root: str, runner: SuiteRun
         if on_green:
             on_green(suite)
     return ""
+
+
+# ---------- 套件前後比對主 checkout 的 .claude/state ----------
+#
+# 快照 worktree 內跑的測試若經 get_shared_state_root 解析到主 checkout，會把假資料寫進真實狀態檔，
+# 套件全綠時污染隨合併靜默留下。閘門於跑套件前後各取一次狀態目錄快照，有差異即判紅並列檔名。
+STATE_DIR = ".claude/state"
+# 他線 session 層 hook 隨時寫入、與本次套件無關的檔（來源：hook-health-monitor.py 於 SessionStart 寫入；
+# 讀取端 lib/hook_health.py）。其餘狀態檔（如 framework-issue-*.json）由 CLI 使用者操作寫入，
+# 閘門期間他線同時操作屬少見競態，寧可誤紅重試也不放行測試污染。
+STATE_WRITER_EXCLUDES = frozenset({"last-session-start.marker"})
+STATE_WRITE_MESSAGE = "[狀態污染] 測試寫入了主 checkout 的狀態檔（.claude/state）："
+
+
+def state_snapshot(repo: str) -> dict:
+    """主 checkout 狀態目錄下各檔 {相對路徑: (大小, mtime_ns, sha256)}；排除清單內的檔不計；目錄不存在回空。"""
+    root = Path(repo) / STATE_DIR
+    snap = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if rel in STATE_WRITER_EXCLUDES:
+            continue
+        try:
+            if not path.is_file():
+                continue
+            stat = path.stat()
+            snap[rel] = (stat.st_size, stat.st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest())
+        except OSError as exc:  # 讀不到的檔以不可比對標記保守計入，避免靜默漏判
+            sys.stderr.write(f"merge-gate: 狀態檔快照讀取失敗 {rel}：{exc}\n")
+            snap[rel] = ("unreadable", str(exc), "")
+    return snap
+
+
+def state_changes(before: dict, after: dict) -> list:
+    """前後快照的新增、刪除、變動檔名（排序）。"""
+    return sorted(rel for rel in before.keys() | after.keys() if before.get(rel) != after.get(rel))
+
+
+def _state_violation(changed: list) -> str:
+    return STATE_WRITE_MESSAGE + "\n" + "".join(f"  - {STATE_DIR}/{rel}\n" for rel in changed)
 
 
 _PERIODIC_DEFAULT = object()  # MergeGate 未指定 periodic 時：依 PERIODIC_ENV 決定是否啟用預設的定期全套件
@@ -1191,13 +1273,13 @@ class MergeGate:
             sys.stderr.write(f"merge-gate: 批次預估更新失敗，沿用原值：{exc}\n")
 
     def _merge_commit_of(self, sha: str, base: str) -> str:
-        proc = _git(["rev-list", "--merges", "--parents", "-n", "200", f"refs/heads/{base}"], self.repo)
-        for line in proc.stdout.decode().splitlines():
-            fields = line.split()
-            if sha in fields[2:]:
-                return fields[0]
-        tip = _git(["rev-parse", f"refs/heads/{base}"], self.repo)
-        return tip.stdout.decode().strip()
+        """sha 到 target tip 的 ancestry-path 上最早一筆 merge commit；找不到回 COMMIT_UNLOCATED。"""
+        proc = _git(["rev-list", "--ancestry-path", "--merges", "--reverse", f"{sha}..refs/heads/{base}"],
+                    self.repo)
+        found = proc.stdout.decode().split()
+        if proc.returncode != 0 or not found:
+            return COMMIT_UNLOCATED
+        return found[0]
 
     def landed_outcome(self, base: str, require_claim: bool) -> Optional[MergeOutcome]:
         """本票分支已是 target 祖先時的成功結果（世界平面事實）；來源標明批次或「未經本閘門」。
@@ -1226,7 +1308,8 @@ class MergeGate:
         """撤離前先撤回認領（claim -> withdrawn 原子 rename），再做祖先判定；回傳認領內容（來源標示用）。
 
         rename 成功：領導者之後搶不到本票，不會寫入。失敗：領導者已搶下（committing），
-        等它寫完歸還認領後再判定，避免「已寫入卻回報失敗」。
+        等它寫完歸還認領後再判定，避免「已寫入卻回報失敗」。歸還不等於結束：領導者寫入失敗也會歸還並重搶，
+        故讀不到 committing 時須確認 claim 也不在才算結束，claim 還在即回迴圈頂重試撤回。
         """
         pid = os.getpid()
         deadline = time.monotonic() + COMMITTING_WAIT_SECONDS  # 涵蓋整個迴圈
@@ -1237,6 +1320,9 @@ class MergeGate:
                 return None
             committing = slot_gate.read_sidecar(directory, "committing", pid, key)
             if committing is None:
+                if slot_gate.read_sidecar(directory, "claim", pid, key) is not None and time.monotonic() < deadline:
+                    time.sleep(COMMITTING_POLL_SECONDS)  # 撤回改名持續失敗時避免空轉到 deadline
+                    continue  # 領導者已歸還認領（可能寫入失敗將重搶）：重試撤回；逾時則以祖先判定為準
                 return seen  # claim 與 committing 皆無：已寫入並歸還後移除，或從未被認領
             seen = committing
             if time.monotonic() >= deadline or slot_gate._pid_gone(int(committing.get("leader_pid", 0))):
@@ -1357,10 +1443,12 @@ class MergeGate:
             yield
             return
         with _sigterm_as_interrupt():
+            extra = self.queue_extra(branch, base, self._message)  # 先記下本票 sha，偵測器據此判定起始狀態
             held, early = slot_gate.acquire_slot(
-                ["merge-gate", branch], lambda: None, label="merge-gate",
+                ["merge-gate", branch], self._landed_watch(base), label="merge-gate",
                 estimate_seconds=self._estimate_hold_seconds(branch, base),
-                queue_extra=self.queue_extra(branch, base, self._message))
+                queue_extra=extra,
+                holder_extra={"target": base, "branch": branch})
             if early is not None:
                 raise SlotWaitRefused(early)
             if held is None:  # 名額閘門失效（目錄不可用）：與 run-with-timeout 一致，略過不擋
@@ -1375,6 +1463,40 @@ class MergeGate:
                 self._held = None
                 held.release()
                 self.on_event("slot_released")
+
+    def _queued_branch_landed(self, base: str) -> Optional[str]:
+        """排隊中的本票分支 head 已是 base 祖先（他方已寫入）時回傳該 sha；否則或取不到 sha 時回 None。"""
+        if self._own is None:
+            return None
+        sha = self._own[1]
+        if _git(["merge-base", "--is-ancestor", sha, f"refs/heads/{base}"], self.repo).returncode != 0:
+            return None
+        return sha
+
+    def _landed_watch(self, base: str) -> Callable[[], Optional[int]]:
+        """名額等待期間的輪詢回呼：每 LANDED_CHECK_SECONDS 查一次本票是否已被他方寫入 base。
+
+        已寫入即印一行並拋 SlotWaitRefused 撤出佇列（佇列檔由 acquire_slot 清除）；
+        呼叫端的撤離路徑以 landed_outcome 確認後回報成功，確認不到則以非 0 結束。
+        進入排隊時分支 head 已是 base 祖先（沒有自有提交，ahead=0）者不啟用：那不是「被他方寫入」，
+        撤出會讓送閘方誤以為已合入。
+        """
+        if self._queued_branch_landed(base) is not None:
+            return lambda: None
+        next_check = [0.0]
+
+        def watch() -> Optional[int]:
+            now = time.monotonic()
+            if now < next_check[0]:
+                return None
+            next_check[0] = now + LANDED_CHECK_SECONDS
+            sha = self._queued_branch_landed(base)
+            if sha is None:
+                return None
+            print(f"[合併閘門] 排隊中偵測到分支已寫入 {base}（{_short(sha)} 已是 {base} 祖先），撤出佇列")
+            raise SlotWaitRefused(1)
+
+        return watch
 
     def _reusable(self, suite: str, commit: str, snap: str) -> Optional[str]:
         """該套件上次驗過的 commit 與新 commit 的差異若不觸及此套件，回傳該 commit；否則 None。
@@ -1431,9 +1553,13 @@ class MergeGate:
                 else:
                     full_only = {s: "套件暫停中" if s in hits else "暫停狀態不明" for s in forced}
                 subsets = plan_test_subsets(paths, snap, todo, self.repo, self.test_selector, full_only)
+            state_before = state_snapshot(self.repo)
             reason = _run_suites(todo, snap, self.project_root, self.runner, self.repo,
                                  on_green=lambda s: self.verified_suites.__setitem__(s, commit), tag=commit,
                                  paths=paths, subsets=subsets)
+            changed = state_changes(state_before, state_snapshot(self.repo))
+        if changed:
+            return CheckResult(False, _state_violation(changed) + reason)
         if not reason:
             return CheckResult(True)
         return CheckResult(False, _paused_prefix(reason, hits) + reason)
@@ -1808,7 +1934,6 @@ _PATH_TOKEN = re.compile(r"docs/work-logs/[^\s'\"`)\]}>,]+\.(?:md|txt)")
 _READ_CALL = re.compile(r"File\(|readAs|open\(|Path\(|read_text|read_bytes|\bcat\b|\.read\(|load\(")
 _CODE_SUFFIXES = (".py", ".sh", ".dart")
 _TEST_SCAN_DIRS = ("test", "integration_test")
-_SKIP_DIRS = {".git", ".venv", "node_modules", "worktrees", ".dart_tool", "build", "__pycache__"}
 
 
 def _test_files(root: Path) -> list:
@@ -1842,171 +1967,6 @@ def find_exempt_file_reads(root: Path) -> list:
                 if is_reuse_exempt(token) and (root / token).is_file():
                     hits.append((str(f.relative_to(root)), token))
     return sorted(set(hits))
-
-
-# ---------- 測試檔子集選擇：S2b + 有界匯入遞移（經 plan_test_subsets 接進閘門關鍵路徑） ----------
-#
-# S2b：改動的測試檔、直接匯入或以檔名提及改動檔的測試檔、檔名對應（test_<stem>*.py）
-# 的測試檔；受影響的 conftest 展開其目錄。S2b 只看直接參照，漏抓「測試 → 中介模組 →
-# 改動模組」的遞移呼叫（已發生實例：改 ticket_system/lib/version.py，紅燈出在只匯入
-# commands/create.py 的測試）。本段在 S2b 之上沿匯入邊往上走 depth 層：只沿匯入邊、
-# 不沿檔名提及，第 2 層以後觸及的 conftest 不展開目錄——兩者都會讓高扇入模組的改動
-# 退化成近全套件。depth 預設 2：補上鏈長 2 的盲區所需的最小值；歷史十個合併的量測中
-# 選中檔總數 k=2 比 k=1 多約 9%，k=3 多約 18%，無界多約 32%。
-
-TEST_SUBSET_IMPORT_DEPTH = 2
-_SOURCE_SCAN_ROOT = ".claude"
-_PY_IMPORT = re.compile(r"^\s*(?:from\s+([.\w]+)\s+import\s+([^\n#]+)|import\s+([^\n#]+))", re.MULTILINE)
-
-
-def scan_sources(root: str) -> tuple:
-    """掃描快照 .claude/ 下的檔案，回傳（全部檔案相對路徑, {.py 相對路徑: 文字}）。
-
-    匯入圖與檔名提及共用的單一掃描入口；略過 _SKIP_DIRS（含 worktrees、.venv）。
-    """
-    base = Path(root)
-    paths, texts = [], {}
-    for dirpath, dirnames, filenames in os.walk(base / _SOURCE_SCAN_ROOT):
-        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
-        for name in filenames:
-            full = Path(dirpath) / name
-            rel = full.relative_to(base).as_posix()
-            paths.append(rel)
-            if name.endswith(".py"):
-                texts[rel] = _read_text(full)
-    return sorted(paths), texts
-
-
-def _is_test_file(path: str) -> bool:
-    name = posixpath.basename(path)
-    return path.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
-
-
-def _module_names(path: str) -> set:
-    """路徑的所有 dotted 後綴（去 .py；__init__ 以套件名表示），對應 sys.path 指向任一層的匯入寫法。"""
-    parts = [p for p in path[:-3].split("/") if p]
-    if parts and parts[-1] == "__init__":
-        parts = parts[:-1]
-    return {".".join(parts[i:]) for i in range(len(parts))}
-
-
-def _parse_imports(text: str, path: str) -> set:
-    """檔內匯入的 dotted 名稱（含 `from X import Y` 的 X.Y，以涵蓋匯入子模組的寫法）。"""
-    mods = set()
-    pkg = posixpath.dirname(path).split("/")
-    for m in _PY_IMPORT.finditer(text):
-        if m.group(3):
-            mods.update(n for n in (i.strip().split(" as ")[0].strip() for i in m.group(3).split(",")) if n)
-            continue
-        src = m.group(1)
-        names = [n.strip().split(" as ")[0].strip(" ()") for n in m.group(2).replace("(", "").split(",")]
-        if src.startswith("."):
-            dots = len(src) - len(src.lstrip("."))
-            rest = src.lstrip(".")
-            base = pkg[: len(pkg) - (dots - 1)] if dots > 1 else pkg
-            src = ".".join([*base, rest] if rest else base)
-        mods.add(src)
-        mods.update(f"{src}.{n}" for n in names if n and n != "*")
-    return mods
-
-
-def build_reverse_imports(texts: dict) -> dict:
-    """{被匯入檔: {匯入它的檔}}；名稱以 dotted 後綴比對，同名多檔時全部計入（只會多選）。"""
-    index = {}
-    for p in texts:
-        for name in _module_names(p):
-            index.setdefault(name, set()).add(p)
-    rev = {}
-    for p, text in texts.items():
-        for mod in _parse_imports(text, p):
-            for dep in index.get(mod, ()):
-                if dep != p:
-                    rev.setdefault(dep, set()).add(p)
-    return rev
-
-
-def _mention_tokens(path: str, basename_counts: Counter) -> set:
-    """檔名提及判準（S2b）：basename 唯一者用 basename；非唯一者要求父目錄名與 basename 同檔出現。
-
-    非唯一時另含 (父目錄名候選, basename 候選) 二元組，兩組各須命中一個。
-    """
-    base = posixpath.basename(path)
-    if basename_counts[base] == 1:
-        stem = base.rsplit(".", 1)[0]
-        return {base, stem} if "-" in stem and len(stem) > 8 else {base}  # hook 以連字號檔名經路徑載入
-    parent = posixpath.basename(posixpath.dirname(path))
-    return {
-        f"{parent}/{base}", f'"{parent}" / "{base}"', f"'{parent}' / '{base}'",
-        (frozenset({f'"{parent}"', f"'{parent}'"}), frozenset({f'"{base}"', f"'{base}'"})),
-    }
-
-
-def _mentions(text: str, tokens: set) -> bool:
-    for t in tokens:
-        hit = all(any(alt in text for alt in group) for group in t) if isinstance(t, tuple) else t in text
-        if hit:
-            return True
-    return False
-
-
-def _name_convention_tests(changed: list, paths: list) -> set:
-    """S1：檔名對應（test_<stem>*.py 或 <stem>*_test.py）的測試檔。"""
-    stems = {posixpath.basename(c)[:-3].replace("-", "_") for c in changed
-             if c.endswith(".py") and not _is_test_file(c)} - {"__init__"}
-    found = set()
-    for p in filter(_is_test_file, paths):
-        name = posixpath.basename(p)
-        core = name[5:-3] if name.startswith("test_") else name[:-8]
-        if any(core == s or core.startswith(s + "_") for s in stems):
-            found.add(p)
-    return found
-
-
-def _direct_hits(seeds: set, deleted: list, paths: list, texts: dict, rev: dict) -> tuple:
-    """S2b 第 1 層：回傳（直接匯入改動檔的檔, 以檔名提及改動檔的測試檔）。"""
-    counts = Counter(posixpath.basename(p) for p in paths)
-    tokens = {posixpath.basename(d) for d in deleted}
-    for s in seeds:
-        tokens |= _mention_tokens(s, counts)
-    importers = set().union(*(rev.get(s, set()) for s in seeds)) - seeds
-    mentioned = {p for p, text in texts.items()
-                 if _is_test_file(p) and p not in seeds and _mentions(text, tokens)}
-    return importers, mentioned
-
-
-def _import_closure(frontier: set, reached: set, rev: dict, depth: Optional[int]) -> set:
-    """自第 1 層的非測試匯入者往上沿匯入邊再走 depth-1 層（None 為無界），回傳新觸及的檔。"""
-    found, level = set(), 1
-    while frontier and (depth is None or level < depth):
-        level += 1
-        nxt = set().union(*(rev.get(f, set()) for f in frontier)) - reached - found
-        found |= nxt
-        frontier = {p for p in nxt if not _is_test_file(p)}
-    return found
-
-
-def select_test_files(changed_paths: list, root: str, depth: Optional[int] = TEST_SUBSET_IMPORT_DEPTH,
-                      sources: Optional[tuple] = None) -> list:
-    """依改動檔選出受影響的測試檔（repo 相對路徑，排序）：S2b 加上 depth 層匯入遞移。
-
-    depth=1 等同 S2b；None 為無界。sources 可傳入 scan_sources 的結果以共用一次掃描。
-    """
-    if depth is not None and depth < 1:
-        raise ValueError(f"depth 須 >= 1 或 None：{depth}")
-    paths, texts = sources if sources is not None else scan_sources(root)
-    present = set(paths)
-    changed = [c for c in changed_paths if c.startswith(_SOURCE_SCAN_ROOT + "/")]
-    seeds = {c for c in changed if c in present}
-    deleted = [c for c in changed if c not in present]
-    rev = build_reverse_imports(texts)
-    importers, mentioned = _direct_hits(seeds, deleted, paths, texts, rev)
-    level1 = seeds | importers | mentioned
-    selected = {p for p in level1 if _is_test_file(p)} | _name_convention_tests(changed, paths)
-    frontier = {p for p in importers if not _is_test_file(p)}
-    selected |= {p for p in _import_closure(frontier, level1, rev, depth) if _is_test_file(p)}
-    for d in {posixpath.dirname(p) for p in level1 if posixpath.basename(p) == "conftest.py"}:
-        selected |= {p for p in paths if _is_test_file(p) and p.startswith(d + "/")}
-    return sorted(selected)
 
 
 # ---------- 閘門接線：子集計畫與保守落點 ----------

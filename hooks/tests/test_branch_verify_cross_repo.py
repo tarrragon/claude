@@ -266,7 +266,7 @@ _WIN_ROOT_BACK = "C:\\Users\\dev\\proj"
 
 @pytest.mark.parametrize("host_root", [_WIN_ROOT_FWD, _WIN_ROOT_BACK])
 @pytest.mark.parametrize("file_path", [
-    "C:\\Users\\dev\\proj\\.claude\\hooks\\x.py",
+    "C:\\Users\\dev\\proj\\.claude\\hooks\\x.md",
     "c:\\Users\\dev\\proj\\docs\\a.md",
     "C:/Users/dev/proj/docs/a.md",
     "c:/Users/dev/proj/CLAUDE.md",
@@ -302,3 +302,14 @@ def test_posix_same_repo_behavior_unchanged():
         root + "/lib/x.py", target_repo=None, host_root=root) is False
     assert is_exempt_path_on_protected_branch(
         "/etc/hosts", target_repo=None, host_root=root) is True
+
+
+def test_same_repo_core_py_not_exempt_on_protected_branch():
+    # 3.9.0-W1-006.1：.claude/ 豁免收窄，lib/hooks 的 .py 不豁免；其餘 .claude/ 仍豁免（正向對照）
+    root = "/home/dev/proj"
+    for rel in (".claude/lib/x.py", ".claude/hooks/x.py", ".claude/hooks/tests/t.py"):
+        assert is_exempt_path_on_protected_branch(
+            root + "/" + rel, target_repo=None, host_root=root) is False
+    for rel in (".claude/hooks/x.md", ".claude/skills/a/b.py", ".claude/rules/r.md"):
+        assert is_exempt_path_on_protected_branch(
+            root + "/" + rel, target_repo=None, host_root=root) is True

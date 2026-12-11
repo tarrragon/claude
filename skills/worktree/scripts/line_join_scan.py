@@ -23,7 +23,7 @@ _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
 class Finding(NamedTuple):
-    kind: str  # "join" | "py-comment" | "py-syntax"
+    kind: str  # "join" | "py-comment" | "py-syntax" | "py-split"
     path: str
     line: int
     detail: str
@@ -120,18 +120,37 @@ def _removed_code_lines(old: str, new: str) -> list:
             if len(s) >= MIN_CODE_LINE_CHARS and not s.startswith("#") and s not in new_set]
 
 
+def _split_lines(old: str, new: str) -> list:
+    """[(新版行號, 舊行)]：舊行消失，且新版相鄰兩非空行拼回等於它（反向變體：一行被切成兩行）。"""
+    new_lines = new.splitlines()
+    new_set = {line.strip() for line in new_lines}
+    pairs = {(a.rstrip() + b.strip(), a.rstrip() + " " + b.strip()): i
+             for i, (a, b) in enumerate(zip(new_lines, new_lines[1:]), 1) if a.strip() and b.strip()}
+    found = []
+    for code in _removed_code_lines(old, new):
+        if code in new_set:
+            continue
+        for (tight, spaced), lineno in pairs.items():
+            if code in (tight.strip(), spaced.strip()):
+                found.append((lineno, code))
+                break
+    return found
+
+
 def scan_py_pair(path: str, old: str, new: str) -> list:
     """比對同一 .py 檔的舊新內容。"""
     old_struct = _structure(old)
     if old_struct is None:
         return []  # 舊版本身不可解析，無從比較
     new_struct = _structure(new)
+    splits = [Finding("py-split", path, lineno, f"一行被切成兩行：{code[:80]}")
+              for lineno, code in _split_lines(old, new)]
     if new_struct is None:
-        return [Finding("py-syntax", path, 1, "新版無法解析（舊版可解析）")]
+        return [Finding("py-syntax", path, 1, "新版無法解析（舊版可解析）"), *splits]
     if new_struct == old_struct:
-        return []  # 只改字串或註解
+        return []  # 只改字串或註解，或括號內的合法拆行（AST 不變）
     comments = _comments(new)
-    found = []
+    found = list(splits)
     for code in _removed_code_lines(old, new):
         for lineno, text in comments:
             if code in text:

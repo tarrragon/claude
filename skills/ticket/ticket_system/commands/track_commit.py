@@ -272,6 +272,34 @@ def _own_new_lines(
     return own
 
 
+def _own_deleted_lines(
+    rel: str, repo_root: str, is_own_line: Callable[[str], bool]
+) -> List[str]:
+    """HEAD 有、工作區已無，且 is_own_line 判定屬本票的行（追加機制無法提交）。"""
+    try:
+        with open(os.path.join(repo_root, rel), encoding="utf-8") as fh:
+            work = Counter(fh.read().splitlines())
+    except (OSError, UnicodeDecodeError):
+        return []  # 讀不到工作區：_own_new_lines 已警告，不重複判定刪除
+    deleted: List[str] = []
+    for line in _head_lines(rel, repo_root):
+        if work[line] > 0:
+            work[line] -= 1
+        elif is_own_line(line):
+            deleted.append(line)
+    return deleted
+
+
+def _warn_uncommitted_deletions(rel: str, deleted: List[str]) -> None:
+    """列出改寫／刪除後仍留在 HEAD 的本票行。"""
+    print(
+        f"[WARNING] 共用檔 {rel} 有 {len(deleted)} 行本票行的未提交的刪除"
+        "（共用檔只追加新行，舊行仍留在 HEAD）："
+    )
+    for line in deleted:
+        print(f"  - {line}")
+
+
 def _ticket_id_pattern(ticket_id: str) -> "re.Pattern[str]":
     """票 ID 字面比對（排除較長 ID 的前綴命中與 `.N` 子票）。"""
     return re.compile(rf"(?<![\w.-]){re.escape(ticket_id)}(?![\w-]|\.\d)")
@@ -302,6 +330,9 @@ def _split_shared_append_files(
             paths.append(rel)
             continue
         own = _own_new_lines(rel, repo_root, rule)
+        deleted = _own_deleted_lines(rel, repo_root, rule)
+        if deleted:
+            _warn_uncommitted_deletions(rel, deleted)
         if own:
             appends[rel] = AppendSpec("".join(f"{ln}\n" for ln in own))
         else:

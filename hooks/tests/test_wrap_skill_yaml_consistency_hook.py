@@ -134,7 +134,7 @@ class TestMainDecision:
         }
         check_mock = MagicMock(return_value=check_result or [], side_effect=check_exc)
         with patch.object(hook_module, "read_json_from_stdin", return_value=payload), \
-             patch.object(hook_module, "get_project_root", return_value=tmp_path), \
+             patch.object(hook_module, "get_target_root", return_value=tmp_path), \
              patch.object(hook_module, "setup_hook_logging", return_value=MagicMock()), \
              patch.object(hook_module, "check_version_no_regress", check_mock):
             return hook_module.main()
@@ -227,3 +227,70 @@ class TestUtilities:
         assert hook_module._semver_tuple("  2.0.5  ") == (2, 0, 5)
         assert hook_module._semver_tuple("not-semver") is None
         assert hook_module._semver_tuple(None) is None
+
+
+# ============================================================================
+# get_target_root：以 file_path 所屬 checkout 為根（真實 git worktree，不 mock 根解析）
+# ============================================================================
+
+class TestTargetRoot:
+    def _git(self, repo: Path, *args: str) -> None:
+        import subprocess
+        subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+            check=True, capture_output=True,
+        )
+
+    def _make(self, tmp_path: Path):
+        """主 checkout（yaml 2.0.0 已 commit）+ worktree（磁碟上 yaml 改為 1.0.0，相對 HEAD 回退）。"""
+        main_root, wt = tmp_path / "main", tmp_path / "wt"
+        (main_root / ".claude" / "config").mkdir(parents=True)
+        (main_root / ".claude" / "config" / "wrap-triggers.yaml").write_text(
+            'version: "2.0.0"\n', encoding="utf-8")
+        (main_root / "CLAUDE.md").write_text("x\n", encoding="utf-8")
+        self._git(main_root, "init", "-q")
+        self._git(main_root, "add", "-A")
+        self._git(main_root, "commit", "-qm", "init")
+        self._git(main_root, "worktree", "add", "-q", "-b", "wtb", str(wt))
+        (wt / ".claude" / "config" / "wrap-triggers.yaml").write_text(
+            'version: "1.0.0"\n', encoding="utf-8")
+        return main_root, wt
+
+    def _run(self, hook_module, monkeypatch, main_root: Path, file_path: Path) -> int:
+        monkeypatch.delenv("HOOK_TEST_ISOLATION", raising=False)
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(main_root))
+        monkeypatch.chdir(main_root)
+        payload = {"tool_name": "Edit", "tool_input": {"file_path": str(file_path)}}
+        with patch.object(hook_module, "read_json_from_stdin", return_value=payload), \
+             patch.object(hook_module, "setup_hook_logging", return_value=MagicMock()):
+            return hook_module.main()
+
+    def test_worktree_file_reads_worktree_yaml(self, hook_module, tmp_path, monkeypatch, capsys):
+        """正向對照（E2）：session 在主 checkout、file_path 在 worktree，讀 worktree 的 yaml 並警告回退。
+        改前（get_project_root 讀主 checkout，yaml 2.0.0 無回退）此輸入無任何警告。"""
+        main_root, wt = self._make(tmp_path)
+        code = self._run(hook_module, monkeypatch, main_root,
+                         wt / ".claude" / "config" / "wrap-triggers.yaml")
+        assert code == 0
+        assert "AC3 Version 回退" in capsys.readouterr().err
+
+    def test_main_checkout_file_behavior_unchanged(self, hook_module, tmp_path, monkeypatch, capsys):
+        """反向對照：file_path 在主 checkout 時讀主 checkout（2.0.0 = HEAD），無警告。"""
+        main_root, _wt = self._make(tmp_path)
+        code = self._run(hook_module, monkeypatch, main_root,
+                         main_root / ".claude" / "config" / "wrap-triggers.yaml")
+        assert code == 0
+        assert capsys.readouterr().err == ""
+
+    def test_other_repo_file_falls_back_to_session_root(self, hook_module, tmp_path, monkeypatch, capsys):
+        """跨 repo：file_path 在他 repo 時回退 session 根；他 repo 的 yaml 不被讀（main 無回退，無警告）。"""
+        main_root, _wt = self._make(tmp_path)
+        other = tmp_path / "other"
+        (other / ".claude" / "config").mkdir(parents=True)
+        (other / ".claude" / "config" / "wrap-triggers.yaml").write_text(
+            'version: "0.0.1"\n', encoding="utf-8")
+        self._git(other, "init", "-q")
+        code = self._run(hook_module, monkeypatch, main_root,
+                         other / ".claude" / "config" / "wrap-triggers.yaml")
+        assert code == 0
+        assert "AC3 Version 回退" not in capsys.readouterr().err

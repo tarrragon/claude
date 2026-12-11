@@ -1094,3 +1094,33 @@ def test_explain_parse_cause_distinguishes():
     assert "引號" in _gcp.explain_parse_cause(_gcp.PARSE_CAUSE_SCAN_ONLY)
     assert "未閉合引號" in _gcp.explain_parse_cause(_gcp.PARSE_CAUSE_TOKENIZE)
     assert "非命令位置" not in _gcp.explain_parse_cause(_gcp.PARSE_CAUSE_TOKENIZE)
+
+
+class TestMsysDirNormalization:
+    """-C 目錄的 MSYS 形式（/d/x）在 Windows 轉為 X:/x（3.9.0-W1-446）。"""
+
+    @staticmethod
+    def _first(command):
+        return _subs(command, wanted=("status",))[0]
+
+    def test_windows_msys_drive_converted(self, monkeypatch):
+        monkeypatch.setattr(_gcp, "_is_windows", lambda: True)
+        inv = self._first("git -C /d/side/x status")
+        assert inv.dash_c_path == "D:/side/x"
+        assert inv.dash_c_paths == ("D:/side/x",)
+        assert inv.effective_dir == "D:/side/x"
+
+    def test_windows_bare_drive_converted(self, monkeypatch):
+        monkeypatch.setattr(_gcp, "_is_windows", lambda: True)
+        assert self._first("git -C /c status").dash_c_path == "C:/"
+
+    def test_windows_multichar_first_segment_unchanged(self, monkeypatch):
+        # 正向對照：/tmp 首段多字元，不是磁碟機
+        monkeypatch.setattr(_gcp, "_is_windows", lambda: True)
+        assert self._first("git -C /tmp/x status").dash_c_path == "/tmp/x"
+
+    def test_non_windows_unchanged(self, monkeypatch):
+        monkeypatch.setattr(_gcp, "_is_windows", lambda: False)
+        inv = self._first("git -C /d/side/x status")
+        assert inv.dash_c_path == "/d/side/x"
+        assert inv.effective_dir == "/d/side/x"

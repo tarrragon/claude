@@ -389,6 +389,18 @@ def _strip_worktree_prefix(rel: str) -> str:
     return tail if sep and tail else rel
 
 
+def find_worktree_root(file_path: str, project_root: str) -> str | None:
+    """file_path 位於 `<project_root>/.claude/worktrees/<name>/` 下時回傳該 worktree 根，否則 None。"""
+    rel = os.path.relpath(os.path.realpath(file_path), os.path.realpath(project_root))
+    rel = rel.replace(os.sep, "/")
+    if not rel.startswith(CLAUDE_WORKTREES_DIR):
+        return None
+    name, sep, tail = rel[len(CLAUDE_WORKTREES_DIR):].partition("/")
+    if not (name and sep and tail):
+        return None
+    return str(Path(project_root) / CLAUDE_WORKTREES_DIR / name)
+
+
 def _is_within(abs_path: str, root: str) -> bool:
     return abs_path == root or abs_path.startswith(root.rstrip(os.sep) + os.sep)
 

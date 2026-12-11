@@ -117,6 +117,22 @@ def write_files(ticket: Dict[str, Any]) -> List[str]:
     return [path for path, intent in _file_intents(ticket) if intent == "write"]
 
 
+def has_no_write_entry(ticket: Dict[str, Any]) -> bool:
+    """where.files 非空但沒有任何寫入條目（與 track commit 拒絕條件同源：write_files 為空）。"""
+    return bool(where_files(ticket)) and not write_files(ticket)
+
+
+NO_WRITE_ENTRY_HINT = (
+    "[提示] where.files 沒有任何寫入條目：ticket track commit 會以「未宣告任何寫入路徑」"
+    "拒絕提交。要提交產出，請在路徑後加 ::write；純唯讀票可略過此提示。"
+)
+
+
+def no_write_entry_hint(ticket: Dict[str, Any]) -> str:
+    """無寫入條目時回傳提示文字，否則空字串（只提示，不阻擋）。"""
+    return NO_WRITE_ENTRY_HINT if has_no_write_entry(ticket) else ""
+
+
 def read_files(ticket: Dict[str, Any]) -> List[str]:
     """取 where.files 中意圖為唯讀的純路徑清單（type 為 ANA 或逐檔標記覆寫為 read）。"""
     return [path for path, intent in _file_intents(ticket) if intent == "read"]

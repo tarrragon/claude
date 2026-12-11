@@ -55,7 +55,7 @@
 
 **Why**：名冊只增不減時，PM 要從全名冊挑人，選擇成本隨在冊人數增加；零派發的代理人佔著名額卻不被用。**Consequence**：沒有盤點規則，零派發者無限期留在名冊，且沒人知道它是還有用、還是沒被想起。**Action**：依下列步驟執行並把結果寫入〈版本檢討〉段。
 
-1. 取派發資料。兩個來源都要取：本 repo 的 `.claude/logs/agent-dispatch.jsonl`，以及 consumer 端的觀測（`tarrragon/claude` 上的 framework issue，以 `ticket` 或 `gh` 查近兩個 minor 的相關 issue）。
+1. 取派發資料。兩個來源都要取：本 repo 的 `.claude/logs/agent-dispatch*.jsonl*`（現行檔 `agent-dispatch.jsonl`、依序編號的輪替封存 `agent-dispatch.<N>.jsonl.old`、舊版單檔 `agent-dispatch.jsonl.old`；輪替不刪除，兩個 minor 的紀錄都要讀，不只讀現行檔），以及 consumer 端的觀測（`tarrragon/claude` 上的 framework issue，以 `ticket` 或 `gh` 查近兩個 minor 的相關 issue）。
 2. 以 `.claude/agents/registry.yaml` 的 `agents` 為名冊，列出兩個 minor 內兩個來源都沒有派發紀錄的代理人。
 3. 對每名判定並更新 registry 的 `tier`：
 

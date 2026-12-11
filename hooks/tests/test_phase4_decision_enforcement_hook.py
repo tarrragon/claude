@@ -2862,3 +2862,30 @@ def test_w1_017_complete_技術債務無_放行(monkeypatch, capsys, mock_find_t
     assert rc == 0 and err == ""
 
 
+# 3.9.0-W1-305：自檢結果章節內的證據行（引述日誌、描述觸發條件）不是結論行，不納入掃描。
+_EVIDENCE_IN_SELFCHECK = (
+    "### 自檢結果\n"
+    "- hook-logs 引文：[2026-12-04 11:54:55] INFO - residual_gate 技術債務=發現且無票號 hits=1，阻擋 complete\n"
+    "- 觸發條件：Phase 4 結論寫「技術債務=發現」且同行無票號\n"
+    "Phase 4 評估：重構需要=否；技術債務=無；程式碼品質=A\n"
+)
+
+
+def test_w3_9_0_305_自檢結果章節內證據行_不回報():
+    """負向對照：章節內引述字面的證據行不是結論行，結論為技術債務=無 → 放行。"""
+    assert _debt_findings(_DEBT_FM.format("[]") + _EVIDENCE_IN_SELFCHECK) == []
+
+
+def test_w3_9_0_305_證據行與結論行並存_只回報結論行():
+    """正向對照（E2）：同章節內結論行「技術債務=發現」無票號仍被擋，且只命中該行。"""
+    text = _DEBT_FM.format("[]") + _EVIDENCE_IN_SELFCHECK.replace(
+        "技術債務=無", "技術債務=發現（某項）"
+    )
+    assert len(_debt_findings(text)) == 1
+
+
+def test_w3_9_0_305_清單項結論行_仍回報():
+    text = _DEBT_FM.format("[]") + "### 自檢結果\n- 技術債務=發現（某項）\n"
+    assert len(_debt_findings(text)) == 1
+
+

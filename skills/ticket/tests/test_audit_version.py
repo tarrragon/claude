@@ -372,23 +372,17 @@ class TestDetectMismatches:
 
         assert len(mismatches) == 0
 
-    def test_id_vs_directory_mismatch(self):
-        """測試 Ticket ID 版本與目錄版本不一致"""
+    def test_id_prefix_differing_from_directory_is_not_mismatch(self):
+        """票號前綴是出生版本：ID 前綴與目錄不同（frontmatter 與目錄一致）不報不一致"""
         info = TicketVersionInfo(
             file_path="/path/0.1.0-W1-001.md",
             ticket_id="0.1.0-W1-001",
             id_version="0.1.0",
-            frontmatter_version="0.1.0",
-            directory_version="0.2.0",  # 不一致
+            frontmatter_version="0.2.0",
+            directory_version="0.2.0",
         )
 
-        mismatches = detect_mismatches([info])
-
-        # 會報告一個 id_vs_directory 不一致
-        id_vs_dir = [m for m in mismatches if m.mismatch_type == "id_vs_directory"]
-        assert len(id_vs_dir) == 1
-        assert id_vs_dir[0].expected_version == "0.2.0"
-        assert id_vs_dir[0].actual_version == "0.1.0"
+        assert detect_mismatches([info]) == []
 
     def test_frontmatter_vs_directory_mismatch(self):
         """測試 Frontmatter 版本與目錄版本不一致"""
@@ -402,30 +396,27 @@ class TestDetectMismatches:
 
         mismatches = detect_mismatches([info])
 
-        # 會報告 frontmatter_vs_directory 和 id_vs_frontmatter
+        # 只報告 frontmatter_vs_directory（不再有 id_vs_frontmatter）
+        assert [m.mismatch_type for m in mismatches] == ["frontmatter_vs_directory"]
         fm_vs_dir = [m for m in mismatches if m.mismatch_type == "frontmatter_vs_directory"]
         assert len(fm_vs_dir) == 1
         assert fm_vs_dir[0].expected_version == "0.1.0"
         assert fm_vs_dir[0].actual_version == "0.1.1"
 
-    def test_id_vs_frontmatter_mismatch(self):
-        """測試 Ticket ID 版本與 Frontmatter 版本不一致"""
+    def test_id_vs_frontmatter_is_no_longer_reported(self):
+        """ID 前綴與 frontmatter 版本不同本身不報（只比 frontmatter 與目錄）"""
         info = TicketVersionInfo(
             file_path="/path/0.1.0-W1-001.md",
             ticket_id="0.1.0-W1-001",
             id_version="0.1.0",
-            frontmatter_version="0.1.1",  # 不一致
-            directory_version="0.1.0",
+            frontmatter_version="0.1.1",
+            directory_version="0.1.1",  # frontmatter 與目錄一致
         )
 
-        mismatches = detect_mismatches([info])
+        assert detect_mismatches([info]) == []
 
-        # 應該檢測到 id_vs_frontmatter 不一致
-        id_vs_frontmatter = [m for m in mismatches if m.mismatch_type == "id_vs_frontmatter"]
-        assert len(id_vs_frontmatter) == 1
-
-    def test_multiple_mismatches_same_ticket(self):
-        """測試單個 Ticket 有多種不一致"""
+    def test_id_and_frontmatter_both_differ_from_directory_reports_only_frontmatter(self):
+        """ID 前綴與 frontmatter 都和目錄不同：只報 frontmatter_vs_directory 一筆"""
         info = TicketVersionInfo(
             file_path="/path/0.1.0-W1-001.md",
             ticket_id="0.1.0-W1-001",
@@ -436,10 +427,7 @@ class TestDetectMismatches:
 
         mismatches = detect_mismatches([info])
 
-        # 應該報告所有不一致
-        assert len(mismatches) >= 2
-        mismatch_types = {m.mismatch_type for m in mismatches}
-        assert "id_vs_directory" in mismatch_types or "frontmatter_vs_directory" in mismatch_types
+        assert [m.mismatch_type for m in mismatches] == ["frontmatter_vs_directory"]
 
     def test_missing_frontmatter_version_ignored(self):
         """測試 frontmatter 版本為空字串時被忽略"""
@@ -471,7 +459,7 @@ class TestDetectMismatches:
                 frontmatter_version="0.1.0",
                 directory_version="0.1.0",
             ),
-            # ID 不一致
+            # ID 前綴不同（出生版本）但 frontmatter 與目錄一致：不報
             TicketVersionInfo(
                 file_path="/path/0.1.0-W1-002.md",
                 ticket_id="0.1.0-W1-002",
@@ -491,14 +479,9 @@ class TestDetectMismatches:
 
         mismatches = detect_mismatches(tickets)
 
-        # 第一個 Ticket 無不一致（0）
-        # 第二個 Ticket 有 2 個不一致（id_vs_directory 和 id_vs_frontmatter）
-        # 第三個 Ticket 有 2 個不一致（frontmatter_vs_directory 和 id_vs_frontmatter）
-        assert len(mismatches) >= 2
-
-        # 確認有來自不同 Ticket 的不一致
-        mismatch_tickets = {m.ticket_info.ticket_id for m in mismatches}
-        assert len(mismatch_tickets) >= 2
+        # 只有第三個 Ticket 報 frontmatter_vs_directory
+        assert [(m.ticket_info.ticket_id, m.mismatch_type) for m in mismatches] == [
+            ("0.1.0-W1-003", "frontmatter_vs_directory")]
 
 
 # ============================================================================

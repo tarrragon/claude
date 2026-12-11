@@ -7,7 +7,7 @@
 **三大原則**：
 1. 主線程只負責分派，不執行程式碼
 2. 任務符合 Atomic Ticket 原則（一個 Action + 一個 Target）
-3. 測試全綠是最低要求，時點依 `.claude/rules/core/quality-baseline.md` 規則 1：提交前本票相關測試檔全綠，合併前全套件由合併閘門確認
+3. 測試全綠是最低要求，時點依 `.claude/rules/core/quality-baseline.md` 規則 1：提交前本票相關測試檔全綠，合併前由合併閘門跑受影響的測試子集，全套件由 main 定期執行
 
 ## 執行步驟
 
@@ -78,7 +78,7 @@
 ### 階段驗證（強制）
 
 - [ ] `flutter analyze` 無 error
-- [ ] `dart test <本票相關測試檔>` 全綠；全套件由合併閘門確認，代理人不自行跑全套件
+- [ ] `dart test <本票相關測試檔>` 全綠；受影響子集由合併閘門確認、全套件由 main 定期執行，代理人不自行跑全套件
 - [ ] 無相對路徑 import
 - [ ] 檔案位置符合 Clean Architecture
 

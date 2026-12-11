@@ -97,6 +97,13 @@ def _claim_transition_verdict(tool_result, command: str, logger) -> Optional[boo
     )
 
 
+def _strip_reminder_lines(text: str) -> str:
+    """移除 claim 提醒行（[提醒] 開頭）；其列出的路徑可能含 error 等失敗字樣。"""
+    return "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith("[提醒]")
+    )
+
+
 def is_claim_successful(tool_result, command: Optional[str] = None, logger=None) -> bool:
     """判斷 claim 是否成功。
 
@@ -120,9 +127,9 @@ def is_claim_successful(tool_result, command: Optional[str] = None, logger=None)
         return True
     if AUTO_COMMIT_WARNING_MARK in str(tool_result.get("stderr", "")):
         return True
-    combined = "{}\n{}".format(
+    combined = _strip_reminder_lines("{}\n{}".format(
         tool_result.get("stdout", ""), tool_result.get("stderr", "")
-    ).lower()
+    )).lower()
     failure_markers = (
         "already claimed",
         "not found",

@@ -64,3 +64,29 @@ def test_crlf_real_conflict_still_conflicts(tmp_path):
     local = _crlf(b"line1\nmine\nline3\n")
     _, conflict = _merge(tmp_path, BASE, local, UP_MOD)
     assert conflict
+
+
+def test_mixed_newlines_lone_lf_not_converted(tmp_path):
+    base = b"a\nb\nc\nd\ne\n"
+    local = b"A\r\nb\nc\nd\ne\n"
+    upstream = b"a\nb\nc\nd\nE\n"
+    merged, conflict = _merge(tmp_path, base, local, upstream)
+    assert not conflict
+    assert merged == b"A\r\nb\nc\nd\nE\n"
+
+
+def test_mixed_vs_pure_crlf_positive_control(tmp_path):
+    # 正向對照：純 CRLF 仍還原為 CRLF，混用檔不轉換
+    base = b"a\nb\nc\nd\ne\n"
+    upstream = b"a\nb\nc\nd\nE\n"
+    pure, _ = _merge(tmp_path, base, _crlf(base), upstream)
+    mixed, _ = _merge(tmp_path, base, b"a\r\nb\nc\nd\ne\n", upstream)
+    assert pure == _crlf(upstream)
+    assert mixed == b"a\r\nb\nc\nd\nE\n"
+
+
+def test_binary_with_nul_not_treated_as_crlf_checkout(tmp_path):
+    base = b"\x00a\nb\n"
+    upstream = b"\x00a\nB\n"
+    merged, _ = _merge(tmp_path, base, _crlf(base), upstream)
+    assert merged != _crlf(upstream)

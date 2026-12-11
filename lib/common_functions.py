@@ -33,30 +33,6 @@ from typing import Optional, Tuple, Any
 from .git_utils import get_project_root
 
 
-def setup_project_environment() -> Tuple[Path, Path, Path]:
-    """設定專案根目錄和相關環境變數
-
-    Returns:
-        Tuple of (project_dir, hooks_dir, logs_dir)
-    """
-    project_dir = get_project_root()
-
-    hooks_dir = project_dir / '.claude' / 'hooks'
-    # 空名稱取得 hook-logs 根（linked worktree 內為主 repo）；延遲 import 避免循環依賴
-    from lib.hook_logging import get_hook_log_dir
-    logs_dir = get_hook_log_dir('')
-
-    # 確保日誌目錄存在
-    logs_dir.mkdir(parents=True, exist_ok=True)
-
-    # 設定環境變數
-    os.environ['CLAUDE_PROJECT_DIR'] = str(project_dir)
-    os.environ['CLAUDE_HOOKS_DIR'] = str(hooks_dir)
-    os.environ['CLAUDE_LOGS_DIR'] = str(logs_dir)
-
-    return project_dir, hooks_dir, logs_dir
-
-
 def log_with_timestamp(log_file: Optional[Path], message: str):
     """通用日誌函數"""
     timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')

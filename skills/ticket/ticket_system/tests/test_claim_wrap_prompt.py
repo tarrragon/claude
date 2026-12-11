@@ -200,6 +200,30 @@ class TestSkillTriggerQuestion:
         assert "S（SKILL trigger）" not in out
 
 
+class TestClaimHookPrerequisites:
+    """claim 對 IMP hook 票列結案前提（盤點表位置與 hook-logs 引文）。"""
+
+    @staticmethod
+    def _out(ticket):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            _print_claim_checklist(ticket)
+        return buf.getvalue()
+
+    def test_imp_hook_ticket_lists_prerequisites(self):
+        out = self._out({"type": "IMP", "id": "x", "where": {"files": [".claude/hooks/a-hook.py"]}})
+        assert "how.strategy" in out
+        assert "hook-logs" in out
+
+    def test_ana_hook_ticket_omits_prerequisites(self):
+        out = self._out({"type": "ANA", "id": "x", "where": {"files": [".claude/hooks/a-hook.py"]}})
+        assert "how.strategy" not in out
+
+    def test_imp_non_hook_ticket_omits_prerequisites(self):
+        out = self._out({"type": "IMP", "id": "x", "where": {"files": [".claude/lib/a.py"]}})
+        assert "how.strategy" not in out
+
+
 class TestNoHardcodedWrapTextInLifecycle:
     """確保 WRAP 三問文案來自 ClaimWrapMessages 而非 lifecycle.py 硬編碼"""
 

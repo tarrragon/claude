@@ -1621,3 +1621,47 @@ class TestDeclaredPatterns:
         head = git(repo, "rev-parse", "HEAD")
         res = mg.MergeGate(str(repo), green_runner([]))(head, "main", head, 1)
         assert not res.passed and "suites.web.failure" in res.reason
+
+
+def _dead_pid():
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def _stale_snapshot(repo, pid):
+    parent = repo / mg.SNAPSHOT_DIR
+    parent.mkdir(parents=True, exist_ok=True)
+    path = parent / f"{mg.SNAPSHOT_PREFIX}abcdef123456-{pid}"
+    git(repo, "worktree", "add", "--detach", str(path), "HEAD")
+    return path
+
+
+class TestSnapshotResidueRecovery:
+    def test_sighup_removes_snapshot(self, repo):
+        import os
+        import signal
+
+        head = git(repo, "rev-parse", "HEAD")
+        with pytest.raises(KeyboardInterrupt):
+            with mg._sigterm_as_interrupt(), mg.merge_snapshot(str(repo), head):
+                os.kill(os.getpid(), signal.SIGHUP)
+        assert snapshots(repo) == []
+
+    def test_dead_pid_snapshot_swept_and_logged(self, repo):
+        stale = _stale_snapshot(repo, _dead_pid())
+        head = git(repo, "rev-parse", "HEAD")
+        with mg.merge_snapshot(str(repo), head):
+            assert not stale.exists()
+        assert stale.name in (repo / mg._LOG_FILE).read_text(encoding="utf-8")
+
+    def test_live_pid_snapshot_kept(self, repo):
+        live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            kept = _stale_snapshot(repo, live.pid)
+            head = git(repo, "rev-parse", "HEAD")
+            with mg.merge_snapshot(str(repo), head):
+                assert kept.exists()
+        finally:
+            live.kill()
+            live.wait()

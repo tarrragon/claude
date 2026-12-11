@@ -59,7 +59,7 @@ class TestMergeSuccess:
             "worktree_manager.merge_branch_cas",
             lambda *a, **k: MergeOutcome(ok=True, commit_sha="abc123", attempts=1),
         )
-        monkeypatch.setattr("worktree_manager._verify_three_planes", lambda *a, **k: [])
+        monkeypatch.setattr("worktree_manager._verify_three_planes", lambda *a, **k: ([], []))
 
         # 執行
         exit_code = cmd_merge("0.1.1-W9-002")
@@ -93,7 +93,7 @@ class TestCleanupSuggestion:
             {"path": f"/p/{self.BRANCH}", "branch": self.BRANCH},
         ])
         monkeypatch.setattr(wm, "merge_branch_cas", lambda *a, **k: MergeOutcome(ok=True, commit_sha="abc", attempts=1))
-        monkeypatch.setattr(wm, "_verify_three_planes", lambda *a, **k: [])
+        monkeypatch.setattr(wm, "_verify_three_planes", lambda *a, **k: ([], []))
         assert cmd_merge(pre_merge_check=lambda *a: None, **kwargs) == 0
         line = next(ln for ln in capsys.readouterr().out.splitlines() if "/worktree cleanup" in ln)
         return line.split("/worktree cleanup ", 1)[1].rsplit(" 清理", 1)[0]
@@ -225,7 +225,7 @@ class TestMergeWarning:
             "worktree_manager.merge_branch_cas",
             lambda *a, **k: merged.append(1) or MergeOutcome(ok=True, commit_sha="abc123", attempts=1),
         )
-        monkeypatch.setattr("worktree_manager._verify_three_planes", lambda *a, **k: [])
+        monkeypatch.setattr("worktree_manager._verify_three_planes", lambda *a, **k: ([], []))
 
         exit_code = cmd_merge("0.1.1-W9-002")
 
@@ -263,7 +263,7 @@ class TestMergeWarning:
             "worktree_manager.merge_branch_cas",
             lambda *a, **k: MergeOutcome(ok=True, commit_sha="abc123", attempts=1),
         )
-        monkeypatch.setattr("worktree_manager._verify_three_planes", lambda *a, **k: [])
+        monkeypatch.setattr("worktree_manager._verify_three_planes", lambda *a, **k: ([], []))
 
         exit_code = cmd_merge("0.1.1-W9-002")
 
@@ -298,7 +298,7 @@ class TestMergeWarning:
             "worktree_manager.merge_branch_cas",
             lambda *a, **k: MergeOutcome(ok=True, commit_sha="abc123", attempts=1),
         )
-        monkeypatch.setattr("worktree_manager._verify_three_planes", lambda *a, **k: [])
+        monkeypatch.setattr("worktree_manager._verify_three_planes", lambda *a, **k: ([], []))
 
         exit_code = cmd_merge("0.1.1-W9-002")
 
@@ -405,3 +405,56 @@ class TestTicketStatusSource:
         self._fake_cli(monkeypatch, stdout="---\nid: x\n---\nstatus: completed\n")
         ok, msg = _merge_validate_ticket_status("0.1.1-W9-002")
         assert not ok and "沒有 status" in msg
+
+
+class TestThreePlanesOwnership:
+    """三平面核對區分本批檔與他線暫態（3.9.0-W1-083）"""
+
+    @staticmethod
+    def _repo(tmp_path):
+        import subprocess
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, text=True, check=True).stdout.strip()
+
+        git("init", "-b", "main")
+        git("config", "user.email", "t@example.com")
+        git("config", "user.name", "t")
+        for name in ("own.txt", "other.txt"):
+            (tmp_path / name).write_text("v1\n")
+        git("add", ".")
+        git("commit", "-m", "base")
+        for name in ("own.txt", "other.txt"):
+            (tmp_path / name).write_text("v2\n")
+        git("add", ".")
+        git("commit", "-m", "new")
+        git("reset", "-q", "HEAD~1", "--", "own.txt", "other.txt")  # index 回舊內容：兩檔 index 與 HEAD 不一致
+        return git("rev-parse", "HEAD")
+
+    def test_own_file_mismatch_still_reported(self, tmp_path):
+        import merge_cas as mc
+
+        head = self._repo(tmp_path)
+        own, transient = mc._verify_three_planes(str(tmp_path), ["own.txt", "other.txt"], head, ["own.txt"])
+        assert own == ["own.txt"]
+        assert transient == ["other.txt"]
+
+    def test_without_own_files_all_count_as_own(self, tmp_path):
+        import merge_cas as mc
+
+        head = self._repo(tmp_path)
+        own, transient = mc._verify_three_planes(str(tmp_path), ["own.txt", "other.txt"], head)
+        assert sorted(own) == ["other.txt", "own.txt"] and transient == []
+
+    def test_print_outcome_counts_only_own_and_routes_transient(self, monkeypatch, capsys):
+        import merge_cas as mc
+        import worktree_manager as wm
+
+        monkeypatch.setattr(wm, "_main_root", lambda: "/x")
+        monkeypatch.setattr(wm, "_verify_three_planes", lambda *a, **k: (["own.txt"], ["other.txt"]))
+        outcome = mc.MergeOutcome(True, commit_sha="abc", synced=["own.txt", "other.txt"], attempts=1)
+        wm._print_merge_outcome(outcome, "T")
+        out = capsys.readouterr().out
+        assert "三平面核對不一致：1 檔" in out
+        assert "[三平面不一致] own.txt" in out
+        assert "他線暫態" in out and "other.txt" in out and "shared-resources" in out

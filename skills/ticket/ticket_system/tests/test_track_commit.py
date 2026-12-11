@@ -699,3 +699,68 @@ class TestWorktreeRejectsOwnTicketMd:
         assert rc != 0
         assert "票面" in out and "主 repo" in out
         assert _git(wt, "rev-parse", "HEAD").stdout == head_before
+
+
+class TestSharedWorklogRewriteWarning:
+    """改寫或刪除含本票票號的工作日誌行：追加後 HEAD 會同時留舊行與新行，
+    輸出必須明示未提交的刪除（3.9.0-W1-029）。"""
+
+    _OLD = f"- {_TICKET_ID} 收緊列 v1"
+    _NEW = f"- {_TICKET_ID} 收緊列 v2"
+
+    @pytest.fixture
+    def worklog_repo(self, tmp_path):
+        _git(tmp_path, "init", "-q", "-b", "main")
+        _git(tmp_path, "config", "user.email", "t@example.com")
+        _git(tmp_path, "config", "user.name", "T")
+        log = tmp_path / "worklog.md"
+        log.write_text(f"# log\n{self._OLD}\n- other-ticket 行\n")
+        _git(tmp_path, "add", "worklog.md")
+        _git(tmp_path, "commit", "-q", "-m", "init")
+        return tmp_path, log
+
+    def _split(self, repo):
+        with patch.object(track_commit, "_build_worklog_path", return_value=repo / "worklog.md"), \
+             patch.object(track_commit, "get_ticket_state_root", return_value=repo):
+            return track_commit._split_shared_append_files(
+                ["worklog.md"], _TICKET_ID, _VERSION, str(repo)
+            )
+
+    def test_rewrite_lists_uncommitted_deletion(self, worklog_repo, capsys):
+        repo, log = worklog_repo
+        log.write_text(f"# log\n{self._NEW}\n- other-ticket 行\n")
+
+        _, appends = self._split(repo)
+        out = capsys.readouterr().out
+
+        # 對照：追加只帶新行，HEAD 仍留舊行，提交後 HEAD 會有兩條本票行
+        assert appends["worklog.md"].text == f"{self._NEW}\n"
+        assert "未提交的刪除" in out
+        assert self._OLD in out
+
+    def test_pure_deletion_warns_even_without_new_lines(self, worklog_repo, capsys):
+        repo, log = worklog_repo
+        log.write_text("# log\n- other-ticket 行\n")
+
+        _, appends = self._split(repo)
+        out = capsys.readouterr().out
+
+        assert appends == {}
+        assert "未提交的刪除" in out
+        assert self._OLD in out
+
+    def test_no_warning_without_deletion(self, worklog_repo, capsys):
+        repo, log = worklog_repo
+        log.write_text(log.read_text() + f"{self._NEW}\n")
+
+        self._split(repo)
+
+        assert "未提交的刪除" not in capsys.readouterr().out
+
+    def test_other_ticket_deletion_not_reported(self, worklog_repo, capsys):
+        repo, log = worklog_repo
+        log.write_text(f"# log\n{self._OLD}\n")
+
+        self._split(repo)
+
+        assert "other-ticket" not in capsys.readouterr().out

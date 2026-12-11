@@ -22,7 +22,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from .claude_lib_loader import load_claude_lib
 from .worklog_appender import _build_worklog_path
+
+_TICKET_ID_SSOT = load_claude_lib("ticket_id_pattern")
+if _TICKET_ID_SSOT is None:
+    raise ImportError("找不到 .claude/lib/ticket_id_pattern.py（ticket ID SSOT）")
 
 # ---------------------------------------------------------------------------
 # 模組級常數（SOT — Single Source of Truth）
@@ -61,15 +66,11 @@ HANDOFF_KEYWORDS: tuple[str, ...] = (
 
 #: 完整 ticket ID regex：<version>-W<wave>-<seq>[.<sub>]
 #: 例：<完整 ID>、<完整 ID>.1
-TICKET_ID_FULL_PATTERN: re.Pattern = re.compile(
-    r"\b(\d+\.\d+\.\d+)-(W\d+-[\d\w]+(?:\.\d+)?)\b"
-)
+TICKET_ID_FULL_PATTERN: re.Pattern = _TICKET_ID_SSOT.LOOSE_SEQ_VERSIONED_RE
 
 #: 短 ticket ID regex：W<wave>-<seq>[.<sub>]（不含版本前綴）
 #: 例：<短 ID>、<短 ID>.1
-TICKET_ID_SHORT_PATTERN: re.Pattern = re.compile(
-    r"\b(W\d+-[\d\w]+(?:\.\d+)?)\b"
-)
+TICKET_ID_SHORT_PATTERN: re.Pattern = _TICKET_ID_SSOT.LOOSE_SEQ_BARE_RE
 
 
 # ---------------------------------------------------------------------------

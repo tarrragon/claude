@@ -80,7 +80,11 @@ from lib.dispatch_tracker import (
     restore_released,
 )
 from lib.hook_ticket import extract_where_files
-from lib.ticket_id_pattern import SEARCH_WITH_SUFFIX_RE, extract_ticket_id_anchored
+from lib.ticket_id_pattern import (
+    SEARCH_WITH_SUFFIX_RE,
+    extract_ticket_id_anchored,
+    prompt_ticket_line,
+)
 
 HOOK_NAME = "active-dispatch-tracker"
 SEND_MESSAGE_TOOL = "SendMessage"
@@ -94,8 +98,7 @@ def extract_ticket_id(prompt: str, description: str) -> Optional[str]:
     dispatch-identity-bind-hook.py 的先例）。
     """
     if prompt and prompt.strip():
-        first_line = prompt.strip().splitlines()[0]
-        ticket_id = extract_ticket_id_anchored(first_line)
+        ticket_id = extract_ticket_id_anchored(prompt_ticket_line(prompt))
         if ticket_id:
             return ticket_id
 

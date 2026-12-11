@@ -80,12 +80,12 @@ NON_EXEMPT_AGENT_TYPES = [
 class TestWhitelistConstant:
     """驗證 TICKET_EXEMPT_AGENT_TYPES 常數包含預期的 agent type"""
 
-    def test_whitelist_contains_all_seven_exempt_types(self, hook_module):
-        """白名單應包含 7 個豁免 agent type（情報蒐集類 5 個 + 常駐審查委員 2 個）"""
+    def test_whitelist_contains_all_eight_exempt_types(self, hook_module):
+        """白名單應包含 8 個豁免 agent type（情報蒐集類 5 個 + 常駐審查委員 2 個 + 純諮詢型 1 個）"""
         whitelist = hook_module.TICKET_EXEMPT_AGENT_TYPES
-        assert len(whitelist) == 7, (
-            "白名單應恰好包含 7 個項目（Explore + 4 個情報蒐集類 + "
-            "basil-writing-critic + linux）；"
+        assert len(whitelist) == 8, (
+            "白名單應恰好包含 8 個項目（Explore + 4 個情報蒐集類 + "
+            "basil-writing-critic + linux + oregano-data-miner）；"
             "若超過 10 應考慮升級為動態分類（見 Hook 註解）"
         )
 

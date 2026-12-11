@@ -54,11 +54,20 @@ _RETRY_BACKOFF_SECONDS = (0.5, 1.0, 2.0)
 _RETRY_MIN = 3
 _RETRY_BUDGET_SECONDS = 5.0
 _RETRY_WALL_CAP_SECONDS = 20.0
+# main 只被豁免路徑（票面等）推進的重試不計入上列預算，改受獨立上限：次數與牆鐘。
+# 各線並行寫票時 main 每數秒被推進一次，舊上限（10 次／120 秒）先於靜止空檔用盡；
+# 牆鐘預算放長為主上限，次數僅作失控保險。
+_EXEMPT_RETRY_MAX = 200
+_EXEMPT_WALL_CAP_SECONDS = 600.0
+EXEMPT_RETRY_LIMIT = ("豁免路徑推進重試超過上限 {limit} 次或牆鐘 {wall} 秒（視窗內 main 被豁免路徑推進 {advances} 次，"
+                      "單次嘗試最長 {slowest:.2f} 秒），已中止；最後一次失敗原因：{error}")
+ExemptPredicate = Callable[[str], bool]
 _RETRYABLE_MARKERS = ("index.lock", "cannot lock ref", "is at", "reference already exists")
 # 測試接縫：只替換這兩個名稱，不改寫全域 time
 _sleep = time.sleep
 _clock = time.monotonic
 _ISOLATED_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+_LOG_FILE = os.path.join(".claude", "logs", "worktree-merge.log")  # 與 merge_gate._LOG_FILE 同一份日誌
 
 
 @dataclass(frozen=True)
@@ -85,6 +94,7 @@ class MergeOutcome:
     synced: list = field(default_factory=list)
     skipped: list = field(default_factory=list)
     attempts: int = 0
+    own_files: Optional[list] = None  # 本批（呼叫端自己的分支）的檔；None＝未知，三平面核對全部視為本批
     via: str = ""  # 非空：由批次領導者（或閘門外的合併）寫入，本行程不重複同步；內容為來源說明
 
 
@@ -151,19 +161,66 @@ def _retry_delay_allowed(attempts: int, waited: float, delay: float, start: floa
     return waited + delay <= _RETRY_BUDGET_SECONDS and _clock() - start + delay <= _RETRY_WALL_CAP_SECONDS
 
 
-def _run_with_retry(attempt: Callable[[], tuple[str, str]]) -> tuple[str, str, int]:
+def _moved_by_exempt_only(repo: str, ref: str, old_head: str, exempt: Optional[ExemptPredicate]) -> bool:
+    """ref 自 old_head 推進後，old_head..新 head 的改動是否全在豁免路徑。"""
+    if exempt is None:
+        return False
+    ok, new_head = _resolve_commit(ref, repo)
+    if not ok or new_head == old_head:
+        return False
+    proc = _git_raw(["diff", "--name-only", "-z", old_head, new_head], repo)
+    if proc.returncode != 0:
+        return False
+    return all(exempt(p.decode("utf-8", "replace")) for p in proc.stdout.split(_NUL) if p)
+
+
+def _emit_cas_line(log_root: str, line: str) -> None:
+    """[merge-cas] 行寫 stderr，並在有 log_root 時同行附加到 worktree-merge.log；日誌寫入失敗只警告。"""
+    sys.stderr.write(line + "\n")
+    if not log_root:
+        return
+    try:
+        log = os.path.join(log_root, _LOG_FILE)
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {line}\n")
+    except OSError as exc:
+        sys.stderr.write(f"[WARNING] worktree-merge 日誌寫入失敗：{exc}\n")
+
+
+def _run_with_retry(attempt: Callable[[], tuple[str, str]], log_root: str = "") -> tuple[str, str, int]:
     """attempt 回傳 (status, error)；status 為 'retry' 且錯誤屬暫時性競爭時退避重試。
 
+    'retry_exempt'：main 只被豁免路徑推進，免退避、不計入 _RETRY_MIN／退避／牆鐘預算，
+    改受 _EXEMPT_RETRY_MAX 次數與 _EXEMPT_WALL_CAP_SECONDS 牆鐘的獨立上限。
     回傳 (最終 status, error, 嘗試次數)。絕不移除任何鎖檔。
     """
-    start, waited, attempts = _clock(), 0.0, 0
+    start, waited, attempts, free = _clock(), 0.0, 0, 0
+    exempt_start: Optional[float] = None  # 第一次 retry_exempt 回傳後才起算，首次嘗試（含合併前檢查）不計入
+    slowest = 0.0
     while True:
+        began = _clock()
         status, error = attempt()
         attempts += 1
+        if status == "retry_exempt":
+            free += 1
+            took = _clock() - began
+            slowest = max(slowest, took)
+            start += took  # 豁免重試耗時不佔一般牆鐘預算
+            _emit_cas_line(log_root, f"[merge-cas] 豁免推進重試 第 {attempts} 次嘗試，讀 main 到 update-ref 耗時 "
+                                     f"{took:.2f} 秒，視窗內累計推進 {free} 次")
+            if exempt_start is None:
+                exempt_start = _clock()
+            if free > _EXEMPT_RETRY_MAX or _clock() - exempt_start > _EXEMPT_WALL_CAP_SECONDS:
+                return "abort", EXEMPT_RETRY_LIMIT.format(
+                    limit=_EXEMPT_RETRY_MAX, wall=_EXEMPT_WALL_CAP_SECONDS, advances=free,
+                    slowest=slowest, error=error), attempts
+            continue
         if status != "retry":
             return status, error, attempts
-        delay = _RETRY_BACKOFF_SECONDS[min(attempts - 1, len(_RETRY_BACKOFF_SECONDS) - 1)]
-        if not _is_retryable(error) or not _retry_delay_allowed(attempts, waited, delay, start):
+        charged = attempts - free
+        delay = _RETRY_BACKOFF_SECONDS[min(charged - 1, len(_RETRY_BACKOFF_SECONDS) - 1)]
+        if not _is_retryable(error) or not _retry_delay_allowed(charged, waited, delay, start):
             return "abort", error, attempts
         _sleep(delay)
         waited += delay
@@ -238,19 +295,29 @@ def _prepare_candidate(branch: str, base: str, repo: str, message: str):
 def _cas_attempt(branch: str, base: str, repo: str, check: Optional[PreMergeCheck], message: str, box: dict):
     """單次嘗試：算 commit → 合併前檢查 → update-ref CAS。回傳 (status, error)。"""
     box["attempt"] = box.get("attempt", 0) + 1
+    reused = box.pop("free_pending", False)
+    if not reused:  # 上一次失敗僅因豁免路徑推進者不計入 max_retries
+        box["charged"] = box.get("charged", 0) + 1
     limit = box.get("max_retries")
-    if limit is not None and box["attempt"] > limit + 1:
+    if limit is not None and box.get("charged", 0) > limit + 1:
         return "abort", MergeMessages.CAS_RETRY_LIMIT.format(limit=limit, error=box.get("last_retry_error", ""))
     commit, old_head, why = _prepare_candidate(branch, base, repo, message)
     if commit is None:
         return "abort", why
     ref = f"refs/heads/{base}"
-    reason = _run_pre_merge_check(check, commit, ref, old_head, box["attempt"])
-    if reason:
-        return "abort", reason
+    # 前次已綠燈、且 main 自此只被豁免路徑推進：豁免改動不影響檢查結果，沿用不重跑（只重算 tree 與 update-ref）
+    if not (reused and box.get("check_green")):
+        box["check_green"] = False
+        reason = _run_pre_merge_check(check, commit, ref, old_head, box["attempt"])
+        if reason:
+            return "abort", reason
+        box["check_green"] = True
     proc = _git_raw(["update-ref", ref, commit, old_head], repo)
     if proc.returncode != 0:
         box["last_retry_error"] = proc.stderr.decode("utf-8", "replace").strip()
+        if _moved_by_exempt_only(repo, ref, old_head, box.get("exempt")):
+            box["free_pending"] = True
+            return "retry_exempt", box["last_retry_error"]
         return "retry", box["last_retry_error"]
     box["commit"], box["old_head"] = commit, old_head
     return "done", ""
@@ -331,21 +398,34 @@ def _sync_shared_checkout(repo: str, base: str, old_head: str, new_head: str) ->
     if to_sync:
         status, error, _ = _run_with_retry(lambda: _apply_sync(repo, to_sync))
         if status != "done":
+            _emit_cas_line(repo, MergeMessages.CAS_SYNC_FAILED_GUIDE.format(error=error))
             return [], [e[5] for e in entries] + [MergeMessages.CAS_SYNC_FAILED.format(error=error)]
     return [e[5] for e in to_sync], skipped
 
 
-def _verify_three_planes(repo: str, synced: list, new_head: str) -> list:
-    """三平面核對：同步過的檔 index 與 HEAD 是否一致；回傳不一致的路徑。"""
+def _verify_three_planes(repo: str, synced: list, new_head: str,
+                         own_files: Optional[list] = None) -> tuple[list, list]:
+    """三平面核對：同步過的檔 index 與 HEAD 是否一致。
+
+    回傳 (本批不一致, 他線暫態)。own_files 為本批（呼叫端自己的分支）的檔；None 時全部視為本批，
+    維持原判定。不在 own_files 內的不一致檔屬批次他方的檔，多為他線批次同步中的暫態。
+    """
     index = _index_entries(repo)
-    bad = []
+    own = None if own_files is None else set(own_files)
+    bad, transient = [], []
     for path in synced:
         proc = _git_raw(["ls-tree", "-z", new_head, "--", path], repo)
         head_meta = proc.stdout.decode("utf-8", "replace").split("\t")[0].split(" ")
         head_sha = head_meta[2] if len(head_meta) == 3 else None
         if (index.get(path) or (None, None))[1] != head_sha:
-            bad.append(path)
-    return bad
+            (bad if own is None or path in own else transient).append(path)
+    return bad, transient
+
+
+def _own_files(repo: str, merge_commit: str) -> Optional[list]:
+    """合併 commit 相對第一親代帶入的檔 = 該分支自己的檔；失敗回 None（呼叫端視為全部本批）。"""
+    ok, out = _git_out(["diff-tree", "-r", "--name-only", "--no-renames", f"{merge_commit}^1", merge_commit], repo)
+    return out.splitlines() if ok else None
 
 
 BATCH_RETRY_LIMIT = "CAS 重試超過上限 {limit} 次，批次已中止；最後一次失敗原因：{error}"
@@ -361,7 +441,13 @@ class _BatchRun:
     """
 
     def __init__(self, units: list, repo: str, base: str, check: Optional[PreMergeCheck],
-                 hooks: BatchHooks, max_retries: Optional[int]):
+                 hooks: BatchHooks, max_retries: Optional[int], exempt: Optional[ExemptPredicate] = None):
+        self.exempt = exempt
+        self.charged = 0
+        self.free_pending = False
+        self.moved_by_exempt = False
+        self.reuse_green = False
+        self.green_ids: set = set()  # 整鏈綠燈時的各票 id；僅豁免推進的重試可沿用
         self.pending = list(units)
         self.leader = units[0]
         self.repo, self.ref, self.check, self.hooks = repo, f"refs/heads/{base}", check, hooks
@@ -369,16 +455,25 @@ class _BatchRun:
         self.written: dict = {}
         self.leader_error = ""
         self.last_error = ""
-        self.first_old = ""
+        self.segments: list = []  # 每次寫入的 (old, new)；外部 commit 落在段與段之間，不併入同步範圍
         self.tip = ""
         self.attempts = 0
 
     def attempt(self) -> tuple:
         self.attempts += 1
-        if self.max_retries is not None and self.attempts > self.max_retries + 1:
+        self.reuse_green = self.free_pending  # 上一次失敗僅因豁免路徑推進：沿用整鏈綠燈，不重跑檢查
+        if not self.free_pending:  # 上一次失敗僅因豁免路徑推進者不計入 max_retries
+            self.charged += 1
+            self.green_ids = set()
+        self.free_pending = False
+        if self.max_retries is not None and self.charged > self.max_retries + 1:
             return "abort", BATCH_RETRY_LIMIT.format(limit=self.max_retries, error=self.last_error)
         while self.pending:
+            self.moved_by_exempt = False
             status = self._round()
+            if status == "retry" and self.moved_by_exempt:
+                self.free_pending = True
+                return "retry_exempt", self.last_error
             if status != "next":
                 return status, self.last_error
         return "done", ""
@@ -450,8 +545,11 @@ class _BatchRun:
     def _settle(self, units: list, commits: list) -> str:
         """測鏈尾；紅燈則前綴對半，回 next／retry。"""
         lo, hi = 0, len(units)
+        if self.reuse_green and all(id(u) in self.green_ids for u in units):
+            return self._write(units, commits, lo, hi)
         red = self._check(commits, hi, lo)
         if not red:
+            self.green_ids = {id(u) for u in units}
             return self._write(units, commits, lo, hi)
         while True:
             if hi == lo + 1:
@@ -505,9 +603,10 @@ class _BatchRun:
                 self.hooks.restore(unit)
         if proc.returncode != 0:
             self.last_error = proc.stderr.decode("utf-8", "replace").strip()
+            self.moved_by_exempt = _moved_by_exempt_only(self.repo, self.ref, commits[lo], self.exempt)
             self.pending = units[lo:]
             return "retry"
-        self.first_old = self.first_old or commits[lo]
+        self.segments.append((commits[lo], commits[hi]))
         self.tip = commits[hi]
         for offset, unit in enumerate(units[lo:hi]):
             self.written[unit.branch] = commits[lo + 1 + offset]
@@ -518,11 +617,12 @@ class _BatchRun:
 
 
 def _merge_batch(leader: BatchItem, followers: list, repo: str, base: str,
-                 check: Optional[PreMergeCheck], hooks: BatchHooks, max_retries: Optional[int]) -> Optional[MergeOutcome]:
+                 check: Optional[PreMergeCheck], hooks: BatchHooks, max_retries: Optional[int],
+                 exempt: Optional[ExemptPredicate] = None) -> Optional[MergeOutcome]:
     """領導者批次合併；批次機制拋例外且尚未寫入時回 None，由呼叫端退回單票路徑。"""
-    run = _BatchRun([leader] + followers, repo, base, check, hooks, max_retries)
+    run = _BatchRun([leader] + followers, repo, base, check, hooks, max_retries, exempt)
     try:
-        status, error, attempts = _run_with_retry(run.attempt)
+        status, error, attempts = _run_with_retry(run.attempt, repo)
     except Exception as exc:  # 批次機制故障：未寫入則全部退回單跑，已寫入則如實回報
         sys.stderr.write(f"[WARNING] merge-gate 批次例外：{exc}\n")
         run.leader_error = BATCH_LEADER_FAILED.format(error=exc)
@@ -533,9 +633,13 @@ def _merge_batch(leader: BatchItem, followers: list, repo: str, base: str,
     run.release_pending()
     synced, skipped = [], []
     if run.written:
-        synced, skipped = _sync_shared_checkout(repo, base, run.first_old, run.tip)
+        for old, new in run.segments:
+            seg_synced, seg_skipped = _sync_shared_checkout(repo, base, old, new)
+            synced += seg_synced
+            skipped += seg_skipped
     if leader.branch in run.written:
-        return MergeOutcome(True, "", run.written[leader.branch], synced, skipped, attempts)
+        commit = run.written[leader.branch]
+        return MergeOutcome(True, "", commit, synced, skipped, attempts, own_files=_own_files(repo, commit))
     reason = run.leader_error or error or MergeMessages.CAS_CHECK_FAILED
     return MergeOutcome(False, reason, "", synced, skipped, attempts)
 
@@ -549,6 +653,7 @@ def merge_branch_cas(
     max_retries: Optional[int] = None,
     hold: "Optional[ContextManager]" = None,
     batch: Optional[BatchHooks] = None,
+    exempt_paths: Optional[ExemptPredicate] = None,
 ) -> MergeOutcome:
     """以 CAS 把 branch 合併進 base（--no-ff 等價：雙親代 commit）。合併主流程的唯一入口。
 
@@ -563,6 +668,9 @@ def merge_branch_cas(
     hold：預設 None。給定時為 context manager，在第一次產生合併 commit 之前進入、所有嘗試
     （含 CAS 重試）結束後離開，涵蓋 update-ref 完成與各種中止路徑；合併閘門用它整段持有
     heavy 名額，使檢查窗口不含排隊時間。
+    exempt_paths：預設 None。給定時為路徑豁免判定 `(path) -> bool`；CAS 因 main 被推進而失敗、
+    且 expected_old..新 head 的改動全在豁免路徑時，該次重試不計入 max_retries 與退避預算，
+    改受 _EXEMPT_RETRY_MAX／_EXEMPT_WALL_CAP_SECONDS 獨立上限；任何非豁免路徑改動維持原預算。
     成功後共用 index/工作區只同步未被他人動過的檔。
     """
     if repo is None:
@@ -570,7 +678,7 @@ def merge_branch_cas(
 
         repo = get_project_root()
     msg = message or f"Merge branch '{branch}'"
-    box: dict = {"max_retries": max_retries}
+    box: dict = {"max_retries": max_retries, "exempt": exempt_paths}
     with (hold if hold is not None else contextlib.nullcontext()):
         if batch is not None:
             followed = batch.followed()
@@ -580,16 +688,16 @@ def merge_branch_cas(
             ok, sha = _resolve_commit(f"refs/heads/{branch}", repo)
             if followers and ok:
                 outcome = _merge_batch(BatchItem(branch, sha, msg), followers, repo, base,
-                                       pre_merge_check, batch, max_retries)
+                                       pre_merge_check, batch, max_retries, exempt_paths)
                 if outcome is not None:
                     return outcome
             elif followers:  # 領導者分支無法解析：不批次，認領撤除
                 for unit in followers:
                     batch.on_dropped(unit)
         status, error, attempts = _run_with_retry(
-            lambda: _cas_attempt(branch, base, repo, pre_merge_check, msg, box)
+            lambda: _cas_attempt(branch, base, repo, pre_merge_check, msg, box), repo
         )
     if status != "done":
         return MergeOutcome(ok=False, error=error, attempts=attempts)
     synced, skipped = _sync_shared_checkout(repo, base, box["old_head"], box["commit"])
-    return MergeOutcome(True, "", box["commit"], synced, skipped, attempts)
+    return MergeOutcome(True, "", box["commit"], synced, skipped, attempts, own_files=_own_files(repo, box["commit"]))

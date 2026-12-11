@@ -118,8 +118,8 @@ worktree 不隔離票務寫入，票務 CLI 實驗須用獨立 clone：見 `refe
 | `handoff` | 任務鏈管理與 Context 交接：支援自動判斷方向、指定交接到父/子/兄弟任務，含絕對指向（`--next`）與從 worklog 批次補建（`--from-worklog`）。五種交接情境 | `/ticket handoff <id> --to-sibling <id2>` | `references/workflow-handoff.md` | 〈交接流程決策樹〉〈狀態-命令映射規則〉〈任務鏈結束決策樹〉〈恢復流程決策樹〉 |
 | `handoff` | 需要旗標對照/指向語意/情境細節時讀本檔 |  | `references/handoff-command.md` | 〈移動方向與旗標對照〉〈指向語意：source vs target〉〈用法〉〈自動偵測行為〉〈Session 結束時的使用方式〉〈按 Ticket 狀態選擇命令〉〈任務鏈結束時的替代流程〉〈五種情境〉 |
 | `resume` | 恢復任務：從 handoff 檔案載入 context；SessionStart hook 僅被動提醒，實際觸發見〈無子命令時的預設行為（dashboard-first）〉；`/ticket resume <id>` 可明確恢復指定任務（交接/恢復決策樹與 `handoff` 共用 `references/workflow-handoff.md`，見上列） | `/ticket resume <id>` | `references/resume-command.md` | 〈用法〉〈恢復機制（顯式觸發）〉〈Flag 說明〉〈handoff JSON 格式〉〈相關 Hook〉 |
-| `migrate` | Ticket ID 遷移：支援單一和批量遷移；改名、引用改寫（含 discovered_during／closed_by／子孫 chain）與 topic-assignments 追加新 ID 行以單一隔離 commit 入庫（提交最終失敗 exit 75）；被遷移票的 `previous_ids` 欄位依序記錄曾用 ID（長度即遷移次數，與撞號改號的 `migrated_from` 不同），body 與 Context Bundle 中的舊 ID 不改寫 | `/ticket migrate <old-id> <new-id>` | `references/workflow-migrate.md` | 〈ID 遷移決策樹〉 |
-| `migrate` | 需要前置檢查/批量配置/collision detection 細節時讀本檔 |  | `references/migrate-command.md` | 〈基本用法〉〈前置檢查（強制）〉〈單一遷移範例〉〈批量遷移配置檔案格式〉〈整版改號流程〉〈遷移邏輯〉〈Collision Detection〉〈備份機制〉〈Flag 說明〉 |
+| `migrate` | 版本遷移：支援單一和批量遷移；票 ID 不變，只改 `version` 欄位並搬檔（含待辦子孫），以單一隔離 commit 入庫（提交最終失敗 exit 75）；不改寫引用、不追加 `previous_ids`；第 2 個參數傳票號會報錯 | `/ticket migrate <id> <target_version>` | `references/workflow-migrate.md` | 〈版本遷移決策樹〉 |
+| `migrate` | 需要前置檢查/批量配置/目標檔衝突細節時讀本檔 |  | `references/migrate-command.md` | 〈基本用法〉〈前置檢查（強制）〉〈搬入、搬出 backlog〉〈單一遷移範例〉〈批量遷移配置檔案格式〉〈遷移邏輯〉〈目標檔衝突〉〈備份機制〉〈Flag 說明〉 |
 | `generate` | Plan 轉換為 Tickets：從 Plan 檔案自動生成 Atomic Tickets | `/ticket generate plan.md --version 0.31.0 --wave 5` | `references/generate-command.md` | 〈用法〉〈Flag 說明〉〈範例〉〈流程〉 |
 | `batch-create` | 批次建立 Tickets：從模板 + 目標清單快速建立多個 Tickets，適用大量同質任務場景（如 30 個實作子任務）。詳見表後「batch-create 補充」 | `ticket batch-create --template impl-parsley --targets "a,b,c" --wave 28` | — | — |
 | `show` | 顯示 Ticket（含 Markdown 渲染）。終端閱讀專用，詳見表後「show 補充」 | `ticket show <id>` / `ticket show <id> -r` | — | — |
@@ -134,6 +134,10 @@ worktree 不隔離票務寫入，票務 CLI 實驗須用獨立 clone：見 `refe
 拆分邊界判讀（測試變綠驗收點）見 `/tdd` skill 的 task-granularity-rules；本 skill 負責建立/拆分 ticket 本身。
 
 其餘 Ticket 生命週期規範散於框架文件（僅指名身分，不納入上表雙向驗證）：body 各 type 章節要求見 `ticket-body-schema`；拆分原則見 `atomic-ticket-methodology`；生命週期管理見 `ticket-lifecycle-management`；PM 端流程見 `ticket-lifecycle`。
+
+### where.files 的 `::read` 後綴
+
+`where.files` 條目預設為預期修改的檔案；只讀或只跑回歸的檔案在條目結尾加 `::read`，complete 時的並行派發驗證才不會把未改動的條目報為缺失。範例：`ticket track set-where <id> --files "src/a.py,tests/test_regression.py::read"`。語意、跳脫與解析實作見 `.claude/references/agent-dispatch-template.md`〈where.files 的 `::read` 後綴〉。
 
 ### batch-create 與 show 補充
 

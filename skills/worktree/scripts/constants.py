@@ -43,7 +43,20 @@ FEAT_PREFIX_LEN = len(FEAT_PREFIX)  # 5
 #   如果修改正則表達式邏輯，請同時更新：
 #   - .claude/skills/ticket/ticket_system/lib/constants.py
 #   - .claude/skills/worktree/scripts/constants.py （本檔）
-TICKET_ID_PATTERN = r"^(\d+\.\d+\.\d+)-W(\d+)-(\d+(?:\.\d+)*)(-[a-z0-9][a-z0-9-]{0,59})?$"
+def _load_ticket_id_ssot():
+    """依檔案路徑載入 .claude/lib/ticket_id_pattern.py（SSOT，僅依賴 re，無循環依賴）。"""
+    import importlib.util
+    from pathlib import Path
+
+    ssot_path = Path(__file__).resolve().parents[3] / "lib" / "ticket_id_pattern.py"
+    spec = importlib.util.spec_from_file_location("_ticket_id_pattern_ssot", ssot_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# re-export SSOT：.claude/lib/ticket_id_pattern.py FULL_ANCHORED_RE
+TICKET_ID_PATTERN = _load_ticket_id_ssot().FULL_ANCHORED_RE.pattern
 
 
 # ===== Worktree 相關常數 =====

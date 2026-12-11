@@ -68,6 +68,7 @@ def build_topic_file_clusters() -> dict:
     """
     from ticket_system.lib.id_parser import extract_id_components
     from ticket_system.lib.parser import load_ticket
+    from ticket_system.lib.ticket_validator import extract_version_from_ticket_id
     from ticket_system.lib.topic_assignments import list_assignments
 
     clusters: dict = {}
@@ -75,7 +76,11 @@ def build_topic_file_clusters() -> dict:
         components = extract_id_components(assigned_id)
         if not components:
             continue
-        ticket = load_ticket(components["version"], assigned_id)
+        # frontmatter version 優先：票 migrate 後 ID 前綴只代表出生版本
+        ticket = load_ticket(
+            extract_version_from_ticket_id(assigned_id) or components["version"],
+            assigned_id,
+        )
         if not ticket:
             continue
         paths = (ticket.get("where") or {}).get("files") or []

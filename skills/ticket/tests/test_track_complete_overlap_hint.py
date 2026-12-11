@@ -155,6 +155,43 @@ def _with_noise(base: Dict[str, Dict], file_path: str, count: int) -> Dict[str, 
     return {**base, **noise}
 
 
+class TestSuffixNormalization:
+    def test_suffix_and_plain_same_path_overlap(self):
+        own = _ticket("IMP-A", files=["lib/a.dart::write"], status="completed")
+        other = _ticket("IMP-B", files=["lib/a.dart"], title="同路徑無後綴")
+        out = _capture(own, {"IMP-A": own, "IMP-B": other})
+        assert "IMP-B" in out
+
+    def test_different_path_not_overlap(self):
+        own = _ticket("IMP-A", files=["lib/a.dart::read"], status="completed")
+        other = _ticket("IMP-B", files=["lib/b.dart"])
+        assert _capture(own, {"IMP-A": own, "IMP-B": other}) == ""
+
+    def test_read_vs_read_not_overlap(self):
+        own = _ticket("IMP-A", files=["lib/a.dart::read"], status="completed")
+        other = _ticket("IMP-B", files=["lib/a.dart::read"])
+        assert _capture(own, {"IMP-A": own, "IMP-B": other}) == ""
+
+    def test_read_vs_plain_overlap(self):
+        own = _ticket("IMP-A", files=["lib/a.dart::read"], status="completed")
+        other = _ticket("IMP-B", files=["lib/a.dart"])
+        assert "IMP-B" in _capture(own, {"IMP-A": own, "IMP-B": other})
+
+    def test_read_vs_write_overlap(self):
+        own = _ticket("IMP-A", files=["lib/a.dart::read"], status="completed")
+        other = _ticket("IMP-B", files=["lib/a.dart::write"])
+        assert "IMP-B" in _capture(own, {"IMP-A": own, "IMP-B": other})
+
+    def test_heat_counts_by_stripped_path(self):
+        from ticket_system.commands.lifecycle import _compute_file_heat
+
+        tmap = {
+            "A": _ticket("A", files=["x.py::read"]),
+            "B": _ticket("B", files=["x.py"]),
+        }
+        assert _compute_file_heat(tmap) == {"x.py": 2}
+
+
 class TestOverlapSpecificityRanking:
     def test_lower_heat_candidate_ranked_first(self):
         # rare.dart 僅被 IMP-A / IMP-B 兩票宣告（熱度 2）；common.dart 額外被

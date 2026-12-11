@@ -443,12 +443,25 @@ def _warn_sync_failed(paths: List[str], step: str, err: str) -> None:
     commit 已成功，不回傳錯誤；但 entry 可能停在舊版本，須讓使用者能處置。
     """
     remedy = "；".join(f"git restore --staged -- {p}" for p in paths)
-    print(
-        f"[WARNING] 共用 index 同步失敗（{step}）：{err}\n"
+    message = (
+        f"共用 index 同步失敗（{step}）：{err}\n"
         f"受影響路徑（共用 index entry 可能比 HEAD 舊）：{', '.join(paths)}\n"
-        f"補救指令（確認該路徑無需保留的 staged 內容後執行）：{remedy}",
-        file=sys.stderr,
+        f"補救指令（確認該路徑無需保留的 staged 內容後執行）：{remedy}"
     )
+    print(f"[WARNING] {message}", file=sys.stderr)
+    _log_sync_failure(message)
+
+
+def _log_sync_failure(message: str) -> None:
+    """同步失敗寫日誌檔（與 stderr 雙通道）；日誌自身失敗只轉 stderr，不影響提交結果。"""
+    try:
+        log_dir = hook_log_dir(_SYNC_LOG_NAME)
+        os.makedirs(log_dir, exist_ok=True)
+        log_path = os.path.join(log_dir, "index-sync-" + time.strftime("%Y%m%d") + ".log")
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] WARNING - {message}\n")
+    except OSError as exc:
+        print(f"[WARNING] 同步失敗日誌寫入失敗：{exc}", file=sys.stderr)
 
 
 def _run_sync_step_with_budget(
@@ -687,6 +700,7 @@ _GUARD_RELPATH = ".claude/hooks/git-ref-transaction-content-guard.py"
 _GUARD_BLOCK_EXIT_CODE = 87  # 須與 guard 的 EXIT_BLOCK 一致
 _GUARD_PREVALIDATE_TIMEOUT = 300
 _PREVALIDATE_LOG_NAME = "git-ops-prevalidate"
+_SYNC_LOG_NAME = "git-ops-index-sync"
 
 
 def hook_log_dir(name: str) -> str:

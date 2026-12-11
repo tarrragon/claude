@@ -167,6 +167,12 @@ CATEGORY_A_PHRASES = (
     "exact files",
     "只實際修改的檔案",
     "只修改的檔案",
+    # 中文改寫：用語取自 bash-tool-usage-rules 規則七與
+    # parallel-dispatch「新增檔案同樣需精確 git add」
+    "精確 git add",
+    "精確的 git add",
+    "精確 staging",
+    "精確的 staging",
 )
 
 # Category B：git diff --cached --name-only / restore --staged 核對（防
@@ -182,6 +188,7 @@ CATEGORY_A_PHRASES = (
 # pathspec 才是危險語法需要移除，見上方 Category A 移除紀錄）。
 CATEGORY_B_PHRASES = (
     "git diff --cached --name-only",
+    "diff --cached --name-only",  # 涵蓋 git -C <path> diff --cached --name-only
     "git status",
     "restore --staged",
 )
@@ -202,6 +209,11 @@ CATEGORY_C_PHRASES = (
     "bare commit",
     "no pathspec",
     "verified bare commit",
+    # 中文改寫：用語取自 parallel-dispatch「裸 commit；禁 -- <paths>」
+    # 與 bash-tool-usage-rules 規則七「裸 git commit（不帶 pathspec）」
+    "裸 commit",
+    "裸 git commit",
+    "不帶 pathspec",
 )
 
 # 每個類別對應的具體後果，補在軟提示訊息中（原本只在本檔案頂部 docstring
@@ -261,6 +273,8 @@ def _has_negation_free_hit(prompt_lower: str, phrase: str) -> bool:
             return False
         ctx_start = max(0, idx - NEGATION_WINDOW_CHARS)
         preceding = prompt_lower[ctx_start:idx]
+        # 否定視窗不跨換行：前一行結尾的否定詞不否定下一行的片語
+        preceding = preceding.rsplit("\n", 1)[-1]
         if not any(neg in preceding for neg in NEGATION_MARKERS):
             return True
         search_from = idx + len(phrase)

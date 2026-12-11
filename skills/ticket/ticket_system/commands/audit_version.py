@@ -107,33 +107,12 @@ def _format_version_audit_report(
             ))
 
             # 根據不一致類型顯示詳細資訊
-            if mismatch.mismatch_type == "id_vs_directory":
-                lines.append(AuditVersionMessages.MISMATCH_ID_VERSION.format(
-                    version=ticket_info.id_version,
-                ))
-                lines.append(AuditVersionMessages.MISMATCH_DIR_VERSION.format(
-                    version=ticket_info.directory_version,
-                ))
-                lines.append(AuditVersionMessages.FIX_SUGGESTION_MOVE.format(
-                    old_version=ticket_info.id_version,
-                    new_version=ticket_info.directory_version,
-                ))
-            elif mismatch.mismatch_type == "frontmatter_vs_directory":
+            if mismatch.mismatch_type == "frontmatter_vs_directory":
                 lines.append(AuditVersionMessages.MISMATCH_FRONTMATTER_VERSION.format(
                     version=ticket_info.frontmatter_version,
                 ))
                 lines.append(AuditVersionMessages.MISMATCH_DIR_VERSION.format(
                     version=ticket_info.directory_version,
-                ))
-                lines.append(AuditVersionMessages.FIX_SUGGESTION_FRONTMATTER.format(
-                    version=ticket_info.directory_version,
-                ))
-            elif mismatch.mismatch_type == "id_vs_frontmatter":
-                lines.append(AuditVersionMessages.MISMATCH_ID_VERSION.format(
-                    version=ticket_info.id_version,
-                ))
-                lines.append(AuditVersionMessages.MISMATCH_FRONTMATTER_VERSION.format(
-                    version=ticket_info.frontmatter_version,
                 ))
                 lines.append(AuditVersionMessages.FIX_SUGGESTION_FRONTMATTER.format(
                     version=ticket_info.directory_version,
@@ -242,12 +221,6 @@ def _fix_mismatches(mismatches: List[VersionMismatch]) -> int:
             except Exception as e:
                 print(format_error(f"修復 {ticket_info.ticket_id} 失敗: {str(e)}"))
                 fail_count += 1
-
-        elif mismatch.mismatch_type == "id_vs_directory":
-            # Ticket ID 和目錄版本不一致
-            # 需要透過 git mv 搬移檔案（不在此實作，只提示）
-            print(f"[INFO] {ticket_info.ticket_id}: 需要搬移檔案（手動操作）")
-            print(f"       從 v{ticket_info.id_version} 搬移到 v{mismatch.expected_version}")
 
     return 0 if fail_count == 0 else 1
 

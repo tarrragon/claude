@@ -17,7 +17,7 @@ from ticket_system.commands import track_dispatch_validate as tdv_mod
 from ticket_system.lib.dispatch_skeleton import HOOK_TICKET_REMINDER
 
 
-def _write_ticket_md(path: Path, tid: str, where_files=None) -> None:
+def _write_ticket_md(path: Path, tid: str, where_files=None, ticket_type="IMP") -> None:
     where_yaml = ""
     if where_files:
         files_yaml = "\n".join(f"  - {f}" for f in where_files)
@@ -26,7 +26,7 @@ def _write_ticket_md(path: Path, tid: str, where_files=None) -> None:
         "---\n"
         f"id: {tid}\n"
         "title: test\n"
-        "type: IMP\n"
+        f"type: {ticket_type}\n"
         "status: in_progress\n"
         "assigned: true\n"
         "children: []\n"
@@ -51,13 +51,13 @@ def _write_ticket_md(path: Path, tid: str, where_files=None) -> None:
     path.write_text(fm + body, encoding="utf-8")
 
 
-def _make_dispatch_ticket(tmp_path: Path, monkeypatch, where_files=None) -> str:
+def _make_dispatch_ticket(tmp_path: Path, monkeypatch, where_files=None, ticket_type="IMP") -> str:
     """建立可被 track_dispatch 讀寫的暫存 ticket，回傳 ticket_id。"""
     from ticket_system.lib.parser import parse_frontmatter, save_ticket as real_save
 
     tid = "0.0.0-W0-DISPATCH"
     md_path = tmp_path / f"{tid}.md"
-    _write_ticket_md(md_path, tid, where_files=where_files)
+    _write_ticket_md(md_path, tid, where_files=where_files, ticket_type=ticket_type)
 
     def _fake_get_ticket_path(version: str, ticket_id: str) -> Path:
         return md_path
@@ -91,6 +91,15 @@ def dispatch_ticket_hook_scope(tmp_path: Path, monkeypatch) -> str:
     """where.files 觸及 `.claude/hooks/` 的 ticket。"""
     return _make_dispatch_ticket(
         tmp_path, monkeypatch, where_files=[".claude/hooks/example-guard-hook.py"]
+    )
+
+
+@pytest.fixture
+def dispatch_ana_hook_scope(tmp_path: Path, monkeypatch) -> str:
+    """type=ANA 但 where.files 觸及 `.claude/hooks/` 的 ticket。"""
+    return _make_dispatch_ticket(
+        tmp_path, monkeypatch,
+        where_files=[".claude/hooks/example-guard-hook.py"], ticket_type="ANA",
     )
 
 
@@ -537,6 +546,33 @@ def test_dispatch_non_hook_ticket_omits_four_item_reminder(dispatch_ticket, caps
 
     out = capsys.readouterr().out
     assert HOOK_TICKET_REMINDER.splitlines()[0].strip() not in out
+
+
+def test_dispatch_ana_hook_scope_omits_hook_reminder(dispatch_ana_hook_scope, capsys):
+    """ANA 票即使觸及 hooks 目錄也不出現 hook 類 IMP 提醒；對照見上一個 IMP 測試。"""
+    args = _base_args(ticket_id=dispatch_ana_hook_scope)
+    assert td_mod.execute_dispatch(args, "0.0.0") == 0
+    out = capsys.readouterr().out
+    assert HOOK_TICKET_REMINDER.splitlines()[0].strip() not in out
+
+
+def test_dispatch_imp_skeleton_has_multi_view_evidence(dispatch_ticket, capsys):
+    from ticket_system.lib.dispatch_skeleton import IMP_MULTI_VIEW_LINE
+    assert td_mod.execute_dispatch(_base_args(ticket_id=dispatch_ticket), "0.0.0") == 0
+    out = capsys.readouterr().out
+    assert IMP_MULTI_VIEW_LINE in out
+    assert "多視角審查" in IMP_MULTI_VIEW_LINE
+
+
+def test_dispatch_ana_skeleton_has_closing_gate_and_no_imp_line(dispatch_ana_hook_scope, capsys):
+    from ticket_system.lib.dispatch_skeleton import (
+        ANA_CLOSING_GATE_LINE, IMP_MULTI_VIEW_LINE,
+    )
+    assert td_mod.execute_dispatch(_base_args(ticket_id=dispatch_ana_hook_scope), "0.0.0") == 0
+    out = capsys.readouterr().out
+    assert ANA_CLOSING_GATE_LINE in out
+    assert "multi_view_status" in ANA_CLOSING_GATE_LINE
+    assert IMP_MULTI_VIEW_LINE not in out
 
 
 def test_hook_reminder_inventory_timing_matches_schema():
@@ -1066,3 +1102,29 @@ def test_dispatch_push_hint_absent_without_worktree_commit(
     _stub_precheck_and_commit(monkeypatch, commit_failed=commit_failed)
     td_mod.execute_dispatch(_base_args(**overrides), "0.0.0")
     assert td_mod.DISPATCH_PUSH_HINT not in capsys.readouterr().err
+
+
+# --- dispatch 測試路徑缺失警告（3.9.0-W1-258） ---------------------------
+
+
+def _set_acceptance(tmp_path: Path, items) -> None:
+    md = tmp_path / "0.0.0-W0-DISPATCH.md"
+    text = md.read_text(encoding="utf-8")
+    listing = "\n".join(f"- '{i}'" for i in items)
+    md.write_text(text.replace("acceptance: []", f"acceptance:\n{listing}", 1), encoding="utf-8")
+
+
+def test_dispatch_warns_when_acceptance_needs_test_but_no_test_path(tmp_path, monkeypatch, capsys):
+    _make_dispatch_ticket(tmp_path, monkeypatch, where_files=["docs/a.md"])
+    _set_acceptance(tmp_path, ["[ ] 新增測試全綠"])
+    rc, _, err = _dispatch_out(_base_args(isolation="none"), capsys)
+    assert rc == 0
+    assert "無測試路徑" in err
+
+
+def test_dispatch_no_test_path_warning_when_where_files_has_test(tmp_path, monkeypatch, capsys):
+    _make_dispatch_ticket(tmp_path, monkeypatch, where_files=["docs/a.md", "tests/test_a.py"])
+    _set_acceptance(tmp_path, ["[ ] 新增測試全綠"])
+    rc, _, err = _dispatch_out(_base_args(isolation="none"), capsys)
+    assert rc == 0
+    assert "無測試路徑" not in err

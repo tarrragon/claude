@@ -10,7 +10,21 @@ schema 互不相同，各自獨立定義，消費端一律引用本模組常數�
 
 from __future__ import annotations
 
+import importlib.util
 import re
+from pathlib import Path
+
+
+def _load_ticket_id_ssot():
+    """依檔案路徑載入 .claude/lib/ticket_id_pattern.py（SSOT）。"""
+    ssot_path = Path(__file__).resolve().parents[4] / "lib" / "ticket_id_pattern.py"
+    spec = importlib.util.spec_from_file_location("_ticket_id_pattern_ssot", ssot_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_TICKET_ID_SSOT = _load_ticket_id_ssot()
 
 # docs/proposals-tracking.yaml 的權威 schema。
 # 頂層結構：{proposals: [...], usecases: [...], specs: [...]}
@@ -224,7 +238,7 @@ GRAPH_NODE_TYPES = {
     },
     "Ticket": {
         "layer": GRAPH_LAYER_ESTABLISHED,
-        "id_pattern": r"^[\w.]+-W\d+-\d+(\.\d+)*$",
+        "id_pattern": _TICKET_ID_SSOT.SCHEMA_LOOSE_PREFIX_STR,
         "carrier": "docs/work-logs/.../tickets/{id}.md frontmatter",
         # Ticket 欄位/驗證器歸屬 ticket_system（field-semantics.md 為權
         # 威），本節僅收錄 doc_system 消費圖譜所需的 id_pattern 與 carrier。

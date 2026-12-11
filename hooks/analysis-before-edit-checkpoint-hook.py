@@ -142,7 +142,9 @@ def _in_progress_ticket_paths(root: Path) -> List[Path]:
     if not work_logs.is_dir():
         return []
     result = []
-    for path in work_logs.glob("v*/**/tickets/*.md"):
+    # 目錄規則（flat、三層、backlog）同 ticket skill 的 iter_ticket_dirs；hook 不能 import
+    # ticket skill，故複製規則，兩處待統一為單一實作（另案追蹤）。
+    for path in (*work_logs.glob("v*/**/tickets/*.md"), *work_logs.glob("backlog/tickets/*.md")):
         lowered = {p.lower() for p in path.parts}
         if "archive" in lowered or "backup" in lowered:
             continue

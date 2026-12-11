@@ -146,8 +146,8 @@ def test_run_audit_prints_orphans(monkeypatch, tmp_path, capsys):
         (temp_dir / "rules").mkdir()
         # 上游無 orphan.md → 應被列出
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 
@@ -169,8 +169,8 @@ def test_run_audit_silent_message_when_no_orphan(monkeypatch, tmp_path, capsys):
         (temp_dir / "rules").mkdir()
         (temp_dir / "rules" / "a.md").write_text("a\n", encoding="utf-8")
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 
@@ -193,8 +193,8 @@ def test_run_audit_reverse_orphan_case_variant_does_not_suggest_pull_to_fill(
         (temp_dir / "skills" / "foo").mkdir(parents=True)
         (temp_dir / "skills" / "foo" / "SKILL.md").write_text("x\n", encoding="utf-8")
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 
@@ -218,8 +218,8 @@ def test_run_audit_forward_orphan_case_variant_does_not_suggest_manual_removal(
         (temp_dir / "skills" / "foo").mkdir(parents=True)
         (temp_dir / "skills" / "foo" / "SKILL.md").write_text("x\n", encoding="utf-8")
 
-    monkeypatch.setattr(pull, "find_project_root", lambda: project_root)
-    monkeypatch.setattr(pull, "clone_repo", _fake_clone)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "find_project_root", lambda: project_root)
+    monkeypatch.setattr(sys.modules["lib.sync_pull_audit"], "clone_repo", _fake_clone)
 
     pull.run_audit()
 

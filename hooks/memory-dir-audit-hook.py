@@ -36,8 +36,8 @@ Stop 記錄過，B 不會再被告知同一次變化。這個代價是刻意接�
 2. 正規化必須雙邊；單邊等同重新引入對命名規則的假設
 3. 回報範圍必須限縮當前專案；稽核是狀態檢查，全域回報不可行動
 4. 兩種 layout 用不同比對鍵：現行位置用完整路徑、legacy 用 basename（識別符語意不同）
-5. 比對鍵必須取自 `get_project_root()`；`CLAUDE_PROJECT_DIR` 恆指主 repo，
-   不隨 worktree 的實際 cwd 改變
+5. 比對鍵優先取 `CLAUDE_PROJECT_DIR`（session 啟動根，CC slug 的來源）；
+   缺值才退回 `get_project_root()` 並記日誌；不得改用 cwd
 6. SessionStart 與 Stop 皆不使用 deny/block 語意，`main()` 恆回傳
    `EXIT_OK`，稽核結果一律透過 additionalContext 呈現，不透過 exit code 表達
 7. marker 只比對檔名集合，不讀取檔案內容、不比對 mtime；marker 檔案本身
@@ -85,6 +85,7 @@ marker 儲存位置：`.claude/hook-logs/memory-dir-audit/memory-dir-audit-marke
 
 import glob
 import json
+import logging
 import os
 import re
 import sys
@@ -181,15 +182,25 @@ def resolve_candidate_memory_dirs() -> list:
     comparison_key」這個 audit 特有的判定邏輯，以及 `_normalize_for_comparison`
     相等比較。
 
-    比對鍵一律取自 `get_project_root()`（worktree-aware），不可讀
-    `CLAUDE_PROJECT_DIR` 環境變數或 `os.getcwd()`——`CLAUDE_PROJECT_DIR`
-    恆指主 repo，不隨 worktree 的實際 cwd 改變，直接讀取會在 worktree
-    session 查錯目標。
+    比對鍵優先取 `CLAUDE_PROJECT_DIR`（session 啟動根）：CC 的 projects
+    slug 取自啟動目錄，不隨 cd 改變，用 `get_project_root()`／cwd 在
+    「從 main 啟動後 cd 進 worktree」時會比對到不存在的 slug。環境變數
+    缺值時才退回 `get_project_root()` 並寫 warning 日誌。
 
     效能：`projects/` 下條目數為個位數到數十，一次 glob 掃描 + 正規化
     比對成本可忽略。
     """
-    project_root = str(get_project_root())
+    launch_root = os.environ.get("CLAUDE_PROJECT_DIR")
+    if launch_root:
+        project_root = launch_root
+    else:
+        project_root = str(get_project_root())
+        # 與 main() 的 setup_hook_logging("memory-dir-audit") 同名 logger，
+        # 讓函式簽名維持無參數（既有測試以無參數替身取代本函式）
+        logging.getLogger("memory-dir-audit").warning(
+            "CLAUDE_PROJECT_DIR 未設，退回 get_project_root() 取比對鍵: "
+            f"{project_root}"
+        )
     normalized_root = os.path.normpath(project_root)
     project_path_key = _normalize_for_comparison(normalized_root)
     project_name_key = _normalize_for_comparison(os.path.basename(normalized_root))

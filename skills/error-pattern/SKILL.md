@@ -2,7 +2,7 @@
 name: error-pattern
 description: "錯誤模式知識庫管理工具。Use for: (1) 查詢既有錯誤經驗和防護措施 (query), (2) 記錄新發現的錯誤模式和教訓 (add), (3) Ticket 開始前查詢歷史問題避免再犯, (4) 系統化管理錯誤學習經驗。Use when: user mentions error pattern, 錯誤模式, 教訓, 經驗記錄, 學習經驗, 防護措施, 錯誤紀錄, or needs to avoid recurring issues."
 metadata:
-  version: 1.13.1
+  version: 1.13.2
 ---
 
 # error-pattern SKILL
@@ -163,10 +163,10 @@ related:
    - **佔位檔的 severity 兩面**：佔位檔已寫入 frontmatter `severity: unassessed` 與
      內文「基本資訊」的 `- **風險等級**: 未評估`，兩面一致，`severity_audit` 判為
      `unassessed`，不算單邊缺值。填入內容時兩面要一起改成實際等級；只改一面會被
-     判為 `both_differ`。「未評估」不是等級，README sync 照舊視為缺值並阻擋寫入。
+     判為 `both_differ`。「未評估」不是等級，INDEX.md sync 照舊視為缺值並阻擋寫入。
    - **多線並行（多個 session 各在自己的 worktree 工作）**：在自己的 worktree 配號、填內容、
      sync，不在主 checkout 建檔或提交；配號後立刻把 ID 寫進自己的票，票等 pattern 合入後才
-     complete。寫入位置、登記、預留號、撞號與 README 索引的完整規則見
+     complete。寫入位置、登記、預留號、撞號與 INDEX.md 索引的完整規則見
      `references/add-details.md`〈多線並行〉。
    - **接續動作**：拿到 `stub_path` 後，立即以 **Edit**（非 Write 新檔）把步驟
      2-6 蒐集的症狀/根因/解決方案/預防措施/關聯 Ticket 內容填入該檔案，取代佔位
@@ -182,7 +182,7 @@ related:
      不參與遞增）。
    - **禁止**手動指定 flat `<CATEGORY>-NNN`（凍結 base 不再新增，見編號章節）。
 
-8. **同步 README 索引**（取代舊版「手動更新 README.md 統計資訊」）
+8. **同步 INDEX.md 索引**（取代舊版「手動更新 README.md 統計資訊」）
    - **順序要求（強制）：欄位補齊須早於 sync**。保守 upsert 只做「新增缺漏列」
      與「移除死連結列」，既有列逐字保留、不重新生成（見模組 docstring 保守
      upsert 核心約束）——一旦某檔案以佔位符（風險等級／來源版本缺漏）首次被
@@ -200,7 +200,7 @@ related:
      `--allow-placeholder` 逃生閥略過此檢查。`--dry-run`（預設）僅印警告不阻擋。
    - 需在程式中呼叫時，等效的 Python API 見 `references/add-details.md`〈步驟 8 的 Python API〉；
      該片段只能放進 `.py` 檔執行，不能以 heredoc 或 `python -c` 執行。
-   - **禁止**手動編輯 README.md 的「現有模式」表格資料列（結構化內容由工具生成，
+   - **禁止**手動編輯 INDEX.md 的「現有模式」表格資料列（結構化內容由工具生成，
      見 structured-content-generation 原則）；新增列的風險等級一律取自檔案內文
      「基本資訊」區塊，**不取自 frontmatter `severity`**（曾診斷出兩者分歧，
      全量覆核並同步兩者後，`readme_index.extract_row` 維持讀內文
@@ -214,10 +214,10 @@ related:
 
 10. **產生收錄請求草稿**（僅 consumer 的可攜 pattern；步驟 8 完成、索引列已寫入後執行）
    - 執行：`uv run --script .claude/skills/error-pattern/lib/intake_draft.py .claude/error-patterns/<目錄>/<檔名>.md`。草稿印到 stdout，格式唯一定義處是 `.claude/skills/framework-issue/references/content-intake-request.md`。
-   - 區塊 4 的替換測試保留 `<...>` 佔位，由執行者填一句理由。README 無該列或 carrier 未填時工具 exit 1 並在 stderr 報缺項，補齊後重跑。
+   - 區塊 4 的替換測試保留 `<...>` 佔位，由執行者填一句理由。INDEX.md 無該列或 carrier 未填時工具 exit 1 並在 stderr 報缺項，補齊後重跑。
    - 經 framework-issue skill 把草稿開成 issue；開出後以 Edit 在該 pattern 的 frontmatter 寫入 `upstream_issue: <issue 號>`。存量 pattern 不回填。
 
-**輸出**：步驟 7 的分類檔案（`<CATEGORY>-<PROJ>-NNN.md`，即最終檔名）與步驟 8 同步的 README 索引列。步驟 8 不檢查 `status`，佔位檔未填就 sync 會產生空殼列，見 `references/add-details.md`〈輸出與步驟 8 的相容性〉。
+**輸出**：步驟 7 的分類檔案（`<CATEGORY>-<PROJ>-NNN.md`，即最終檔名）與步驟 8 同步的 INDEX.md 索引列。步驟 8 不檢查 `status`，佔位檔未填就 sync 會產生空殼列，見 `references/add-details.md`〈輸出與步驟 8 的相容性〉。
 
 ### `/error-pattern list`
 
@@ -307,7 +307,7 @@ consumer 的 sync-pull 結束摘要會列出本地與上游 error-patterns 的�
 
 | 檔案 | 用途 |
 |---|---|
-| `.claude/error-patterns/README.md` | 知識庫索引 |
+| `.claude/error-patterns/INDEX.md` | 知識庫索引（README.md 為散文說明） |
 | `.claude/error-patterns/{category}/*.md` | 各分類錯誤模式檔案 |
 
 ---

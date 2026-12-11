@@ -89,6 +89,34 @@ class TestSpawnedCrossVersion:
         assert "(not_found)" in missing[0]
         assert found != missing
 
+
+class TestSourceTicketVersionFromField:
+    """source_ticket 的版本取自票檔 version 欄位，而非呼叫者版本或 ID 前綴。"""
+
+    SRC_DIR_VERSION = "0.4.3"
+    SRC_ID = f"{OLD_VERSION}-W1-050"  # ID 前綴 0.4.1，票檔實際在 0.4.3
+
+    def _write_src(self):
+        tickets_dir = get_tickets_dir(self.SRC_DIR_VERSION)
+        tickets_dir.mkdir(parents=True, exist_ok=True)
+        (tickets_dir / f"{self.SRC_ID}.md").write_text(
+            "---\n" + "\n".join([
+                f"id: {self.SRC_ID}", "title: src", "type: ANA",
+                "status: completed", f"version: {self.SRC_DIR_VERSION}",
+                "what: src", "children: []", "spawned_tickets: []",
+            ]) + "\n---\n\n# Execution Log\n", encoding="utf-8")
+
+    def test_reflection_chain_finds_source_by_version_field(self):
+        """E1：票檔 version 欄位與 ID 前綴不同時 source 仍可載入（鏈長 2 對 1）。"""
+        from ticket_system.commands.track_query import _compute_reflection_chain_depth
+        self._write_src()
+        ticket = {"id": f"{NEW_VERSION}-W1-060", "type": "ANA",
+                  "source_ticket": self.SRC_ID}
+        depth, chain = _compute_reflection_chain_depth(ticket, NEW_VERSION)
+        assert depth == 2 and chain[0] == self.SRC_ID
+        orphan = dict(ticket, source_ticket=MISSING_ID)
+        assert _compute_reflection_chain_depth(orphan, NEW_VERSION)[0] == 1
+
     def test_cycle_guard_unchanged(self):
         _write(OLD_VERSION, OLD_SPAWNED, spawned=[OLD_SPAWNED])
         lines = []

@@ -664,7 +664,8 @@ def _print_string_child(child_id: str, version: Optional[str]) -> None:
         child_id: 子任務 ID
         version: 版本號（用於載入檔案）
     """
-    child_ticket = load_ticket(version, child_id) if version else None
+    child_version = extract_version_from_ticket_id(child_id) or version
+    child_ticket = load_ticket(child_version, child_id) if child_version else None
     if child_ticket:
         child_status = child_ticket.get("status", "unknown")
         print(format_msg(HandoffMessages.STATUS_CHILD_ITEM, child_id=child_id, status=child_status))
@@ -778,7 +779,8 @@ def _print_string_sibling(
     """
     if sibling_id == ticket_id:
         return
-    sibling_ticket = load_ticket(version, sibling_id)
+    sibling_version = extract_version_from_ticket_id(sibling_id) or version
+    sibling_ticket = load_ticket(sibling_version, sibling_id)
     if sibling_ticket and sibling_ticket.get("status") not in TERMINAL_STATUSES:
         print(format_msg(
             HandoffMessages.STATUS_USE_TO_SIBLING,
@@ -810,7 +812,9 @@ def _print_to_sibling_options(
 
     # 如果沒有預先載入的父任務，才進行載入
     if parent_ticket is None:
-        parent_ticket = load_ticket(version, parent_id)
+        parent_ticket = load_ticket(
+            extract_version_from_ticket_id(parent_id) or version, parent_id
+        )
 
     if not parent_ticket:
         return
@@ -851,7 +855,9 @@ def _print_status(ticket: dict) -> int:
     parent_id = chain.get("parent")
     parent_ticket = None
     if parent_id and version:
-        parent_ticket = load_ticket(version, parent_id)
+        parent_ticket = load_ticket(
+            extract_version_from_ticket_id(parent_id) or version, parent_id
+        )
 
     # 列印基本資訊
     _print_header(ticket)

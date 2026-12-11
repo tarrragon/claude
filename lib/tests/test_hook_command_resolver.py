@@ -158,3 +158,42 @@ class TestResolveHookScriptPath:
         # 開頭，不影響 endswith(".py") 判定）
         assert resolved is not None
         assert str(resolved).endswith("x.py")
+
+
+class TestWindowsStyleProjectRoot:
+    """Windows 形式 project_root 的反斜線不可被 shlex 當跳脫字元剝除。"""
+
+    WIN_ROOT = r"D:\side\termchat"
+
+    def test_tokenize_keeps_backslashes(self):
+        tokens = tokenize_hook_command(
+            "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/x.py",
+            Path(self.WIN_ROOT),
+        )
+        assert tokens[-1] == self.WIN_ROOT + "/.claude/hooks/x.py"
+
+    def test_tokenize_keeps_backslashes_braced_and_quoted(self):
+        tokens = tokenize_hook_command(
+            'uv run "${CLAUDE_PROJECT_DIR}/.claude/hooks/x.py"',
+            Path(self.WIN_ROOT),
+        )
+        assert tokens[-1] == self.WIN_ROOT + "/.claude/hooks/x.py"
+
+    def test_existing_script_under_backslash_root_resolves_to_existing_file(self, tmp_path):
+        root = tmp_path / r"D:\side\termchat"
+        hook = root / ".claude" / "hooks" / "x.py"
+        hook.parent.mkdir(parents=True)
+        hook.write_text("")
+        resolved = resolve_hook_script_path(
+            "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/x.py", root
+        )
+        assert resolved is not None and resolved.exists()
+
+    def test_missing_script_under_backslash_root_still_not_exists(self, tmp_path):
+        """正向對照：真的不存在的路徑仍判為幽靈。"""
+        root = tmp_path / r"D:\side\termchat"
+        root.mkdir()
+        resolved = resolve_hook_script_path(
+            "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/missing.py", root
+        )
+        assert resolved is not None and not resolved.exists()

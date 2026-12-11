@@ -47,6 +47,7 @@ sys.path.insert(0, str(_CLAUDE_DIR))  # for `from lib import ...`
 sys.path.insert(0, str(_DOC_SKILL_DIR))  # for `from doc_system.core.uc_registry import ...`
 
 from lib.git_utils import get_action_root  # noqa: E402
+from lib.hook_base import get_target_root  # noqa: E402  # 未由 lib/__init__ re-export
 from lib import (  # noqa: E402
     setup_hook_logging,
     run_hook_safely,
@@ -138,6 +139,13 @@ def main() -> int:
     # helper（其缺 cwd 會寫 stderr），沿用上方的根。
     if input_data.get("cwd"):
         project_root = str(get_action_root(input_data, Path(project_root)))
+    # file_path 所屬 checkout 最具體：session 與 payload.cwd 都在 MAIN、file_path 在 linked
+    # worktree 時，白名單與豁免須讀該 worktree。get_target_root 在不適用時（他 repo、相對
+    # 路徑、不在 repo）回退 get_project_root()，此時保留上方 env／cwd 判定。
+    target_root = get_target_root(file_path)
+    if target_root != get_project_root():
+        logger.info("target root 取自 file_path 所屬 checkout: %s", target_root)
+        project_root = str(target_root)
 
     if is_exempt_path(file_path, project_root):
         logger.debug("路徑豁免，跳過驗證：%s", file_path)

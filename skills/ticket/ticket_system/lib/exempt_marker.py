@@ -56,15 +56,15 @@ def resolve_ticket_id_pattern() -> "Pattern[str]":
     """取得 bare-form ticket ID pattern（`W{wave}-{seq}`）。
 
     優先透過 `.claude/lib/ticket_id_pattern.py`（單一權威，`hook` 本身也用
-    這份定義的 `BARE_START_BOUNDED_RE`）動態載入；找不到 `.claude/` 目錄的
-    孤立測試環境則退回內嵌等價 regex（與 `BARE_START_BOUNDED_RE` 逐字相同）。
+    這份定義的 `BARE_START_BOUNDED_RE`）動態載入；找不到 `.claude/` 目錄時
+    拋出 RuntimeError（不再內嵌等價 regex）。
     """
     from ticket_system.lib.claude_lib_loader import load_claude_lib
 
     module = load_claude_lib("ticket_id_pattern")
-    if module is not None:
-        return module.BARE_START_BOUNDED_RE
-    return re.compile(r"\bW\d+-\d+")
+    if module is None:
+        raise RuntimeError("找不到 .claude/lib/ticket_id_pattern.py（ticket ID SSOT）")
+    return module.BARE_START_BOUNDED_RE
 
 
 def validate_exempt_fields(

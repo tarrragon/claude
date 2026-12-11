@@ -59,15 +59,17 @@ from queue_line import (  # noqa: E402
     ticket_prefix_of,
 )
 from lib.ticket_command_parse import find_ticket_track_invocations  # noqa: E402
+from lib.ticket_id_pattern import (  # noqa: E402
+    COORDINATOR_ID_ANCHORED_RE,
+    PREFIX_WAVE_TAIL_RE,
+    SEARCH_LOOKBEHIND_RE,
+)
 
 HOOK_NAME = "coordination-queue-line-check"
 TERMINAL_STATUSES = ("completed", "closed")
 # 檢查 2 用：步驟內任一位置的票號（完整票號、W<波次>-<序號>、三位數短號），可接範圍終點 ～.<末段>
-STEP_ID_ANYWHERE = re.compile(
-    r"(?<![\w.-])(\d+\.\d+\.\d+-W\d+-\d+(?:\.\d+)*|W\d+-\d+(?:\.\d+)*|\d{3}(?:\.\d+)*)"
-    r"(?:[～~]\.(\d+))?(?![\w-])"
-)
-PREFIX_VERSION = re.compile(r"^(.+)-W\d+-$")
+STEP_ID_ANYWHERE = re.compile(SEARCH_LOOKBEHIND_RE.pattern + r"(?:[～~]\.(\d+))?(?![\w-])")
+PREFIX_VERSION = PREFIX_WAVE_TAIL_RE
 # 範圍寫法展開上限：超過視為寫錯，只取起點與終點，不展開
 RANGE_EXPAND_MAX = 50
 
@@ -84,7 +86,7 @@ TODO_DONE_KEYLESS = "**用戶待辦完成**：%s"
 
 LANE_FORMAT = "**L%d 現行佇列**（<session 名稱>）：<票序，或（無）>"
 # 票檔路徑推導用（非佇列行解析）：完整票號拆出版本
-TICKET_ID = re.compile(r"^v?(\d+\.\d+\.\d+)-(W\d+)-\d+(?:\.\d+)*$")
+TICKET_ID = COORDINATOR_ID_ANCHORED_RE
 
 
 def ticket_file_candidates(ticket_id: str) -> List[str]:
