@@ -695,7 +695,7 @@ def _report_non_data_contract_pass(project_root: str, doc_id: str, file_path: st
     if _declared_domains(project_root):
         passed.append(f"domain 引用宣告（{field}）")
     else:
-        skipped.append(f"domain 引用宣告（{field}）：語料沒有 DomainBundle，無宣告來源可比對")
+        skipped.append(f"未驗證：無 domain map，domain 引用宣告（{field}）：語料沒有 DomainBundle，無宣告來源可比對")
     if is_uc:
         if _read_flow_steps(file_path):
             passed += ["flow branch_from 結構", "flow 主線 next 與清單順序"]

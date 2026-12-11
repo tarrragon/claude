@@ -20,6 +20,7 @@ from doc_system.commands.create import (
     _replace_frontmatter_id,
     _replace_frontmatter_date,
     _slugify,
+    register_usecase_in_ssot,
 )
 
 # traceability.yaml 頂層鍵一律取自 TRACEABILITY_SCHEMA（SSOT），禁止 inline 猜測。
@@ -173,6 +174,7 @@ def execute(args: argparse.Namespace) -> None:
         uc_dir = Path(project_root) / uc_config["target_dir"]
         uc_file = _create_file(uc_config["template"], uc_id, title, uc_dir)
         created_files.append(str(uc_file))
+        register_usecase_in_ssot(project_root, uc_id, title)
 
         # 建 traceability 映射
         _append_traceability(traceability_file, spec_id, uc_id, title)

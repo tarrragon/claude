@@ -2112,6 +2112,19 @@ def _handle_ana_spawned_confirmation(
         return None
 
     count = len(non_terminal)
+    # 明示旗標優先於 isatty 判斷（Git Bash 等環境 isatty 可能誤判為真，issue #167）
+    if yes_spawned:
+        print(
+            format_msg(
+                LifecycleMessages.SPAWNED_FLAG_BYPASS_HEADER,
+                ticket_id=ticket_id,
+                count=count,
+            ),
+            file=sys.stderr,
+        )
+        _print_spawned_list(non_terminal)
+        return None
+
     is_interactive = sys.stdin.isatty()
 
     if is_interactive:
@@ -2131,19 +2144,7 @@ def _handle_ana_spawned_confirmation(
         print(LifecycleMessages.SPAWNED_CANCELLED_INFO, file=sys.stderr)
         return 2
 
-    # 非互動環境
-    if yes_spawned:
-        print(
-            format_msg(
-                LifecycleMessages.SPAWNED_FLAG_BYPASS_HEADER,
-                ticket_id=ticket_id,
-                count=count,
-            ),
-            file=sys.stderr,
-        )
-        _print_spawned_list(non_terminal)
-        return None
-
+    # 非互動環境且無旗標
     print(
         format_msg(
             LifecycleMessages.SPAWNED_NON_INTERACTIVE_ERROR,

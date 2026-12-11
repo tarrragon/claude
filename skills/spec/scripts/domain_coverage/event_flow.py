@@ -2,7 +2,8 @@
 
 import re
 
-from .fr_extract import extract_fr_ids, split_fr_sections
+from .attribution import extract_fr_attribution
+from .fr_extract import extract_fr_ids, extract_spec_id, split_fr_sections
 
 # 事件流訊號詞：與 /spec validate Layer 2 維度 5「資源競爭」共用單一常數，避免
 # Layer 1 腳本檢核與 Layer 2 語意維度各自維護清單而漂移（SKILL.md 維度 5 掃描說明）。
@@ -72,14 +73,28 @@ def check_event_flow_labeling(spec_text, domain_map_text, signal_words=EVENT_FLO
     return check_event_flow_labeling_union(spec_text, [domain_map_text], signal_words)
 
 
-def check_event_flow_labeling_union(spec_text, map_texts, signal_words=EVENT_FLOW_SIGNAL_WORDS):
-    """多份 map 版：逐檔取通道章節與到達級別子表，聯集已標定的 FR 後再比對。"""
+def _labeled_frs_for_spec(table, spec_id):
+    """子表中屬於受檢 spec 的已標定 FR 編號。
+
+    比對鍵為（spec 識別, FR 編號）：明示歸屬他 spec 的 FR 不計入；未歸屬的 FR
+    沿用相容語意計給受檢 spec。spec 識別取不到時退回不分 spec 的編號比對。
+    """
+    if spec_id is None:
+        return extract_fr_ids(table)
+    attributed, unattributed = extract_fr_attribution(table)
+    return attributed.get(spec_id, set()) | unattributed
+
+
+def check_event_flow_labeling_union(spec_text, map_texts, signal_words=EVENT_FLOW_SIGNAL_WORDS,
+                                    spec_path=None):
+    """多份 map 版：逐檔取通道章節與到達級別子表，聯集受檢 spec 已標定的 FR 後再比對。"""
     signaled = extract_event_signaled_frs(spec_text, signal_words)
     if not signaled:
         return []
+    spec_id = extract_spec_id(spec_text, spec_path)
     labeled = set()
     for text in map_texts:
         table = extract_arrival_level_table(extract_channel_section(text))
         if table:
-            labeled |= extract_fr_ids(table)
+            labeled |= _labeled_frs_for_spec(table, spec_id)
     return sorted(signaled - labeled)

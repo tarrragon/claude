@@ -23,7 +23,7 @@ description: 從獨立 repo 拉取最新 .claude 配置 (https://github.com/tarr
 
 2. **先不帶旗標執行一次**
    - 上游 VERSION 高於本地 VERSION 且上游 `sync-claude-pull.py` 與本地不同時（版本相等、較低、讀不到時沿用本地腳本，stderr 印一行說明含兩邊版號），腳本會先印「上游 sync-claude-pull.py 已更新」，改由上游版本執行本輪合併，後續輸出與結束碼皆來自上游腳本；本地腳本被本地特化或列在 sync-preserve 時不重新執行，stderr 印一行原因。此機制只對含本修正的版本之後的升級生效，舊版本地腳本仍以舊邏輯執行
-   - 執行 `python3 ./.claude/scripts/sync-claude-pull.py`（不帶 `--confirm-overlay`），保留完整 stdout
+   - 執行 `uv run ./.claude/scripts/sync-claude-pull.py`（不帶 `--confirm-overlay`），保留完整 stdout
    - 依輸出分流：
 
      | 輸出特徵 | 意義 | 下一步 |
@@ -53,8 +53,8 @@ description: 從獨立 repo 拉取最新 .claude 配置 (https://github.com/tarr
      - 取消
      ```
    - 根據用戶選擇執行：
-     - **確認套用**：執行 `python3 ./.claude/scripts/sync-claude-pull.py --confirm-overlay <target SHA>`（`<target SHA>` 取自步驟 2 stdout 的 `[dry-run] 上游 target SHA:` 行）
-     - **先建立穩定備份再套用**：先執行以下備份指令，再執行 `python3 ./.claude/scripts/sync-claude-pull.py --confirm-overlay <target SHA>`
+     - **確認套用**：執行 `uv run ./.claude/scripts/sync-claude-pull.py --confirm-overlay <target SHA>`（`<target SHA>` 取自步驟 2 stdout 的 `[dry-run] 上游 target SHA:` 行）
+     - **先建立穩定備份再套用**：先執行以下備份指令，再執行 `uv run ./.claude/scripts/sync-claude-pull.py --confirm-overlay <target SHA>`
        ```bash
        BACKUP_DIR=".claude-backup-$(date +%Y%m%d-%H%M%S)"
        cp -r .claude "$BACKUP_DIR/"
@@ -150,7 +150,7 @@ grep -rn "^<<<<<<< \|^>>>>>>> " .claude/ --include="*.md" --include="*.py" --inc
 **有衝突的那一輪，解完後執行 `--resolve-done` 推進 base**：
 
 ```bash
-python3 ./.claude/scripts/sync-claude-pull.py --resolve-done
+uv run ./.claude/scripts/sync-claude-pull.py --resolve-done
 ```
 
 | 結果 | 意義 | 下一步 |
@@ -182,7 +182,8 @@ python3 ./.claude/scripts/sync-claude-pull.py --resolve-done
 - 衝突解決若涉及本地檔修改，與 delta 同 commit（同一次 pull 的完整結果）
 - `.claude/sync-base.json`（同步基準點與固定版本）與 delta 同 commit：基準點要跟著它描述的內容走，新 clone 與其他 worktree 才讀得到並走三方合併。從舊版升上來的第一次 pull 會新增這個檔（stderr 印「已將 … 遷移到 sync-base.json」），一樣納入
 - 禁止與其他任務的變更混入同一 commit（變更邊界清晰，便於回溯）
-- delta 數百到數千檔，不用 `git add .`／`-A`／目錄層級 add（`bash-git-add-broad-guard` 會擋），也不逐一列在命令列。以兩個獨立的 Bash 呼叫操作清單檔（守衛在命令執行前讀清單檔內容，同一命令內才產生的清單讀不到，會被擋）：
+- **delta 含 `.claude/hooks`、`.claude/lib` 的 .py 時，在 main 提交用 `sync-claude-pull.py --commit-delta`**（主 checkout 守衛拒絕 main 上的 core .py 一般提交）。子命令自動完成：精準 stage 本次 delta、暫時 worktree 以 `git apply --index` 落地並提交、主 checkout stash 後 `merge --no-ff` 帶入（MERGE_HEAD 存在時守衛豁免）、核對 HEAD／worktree／stash 三方 tree 一致才清理；任一步失敗即保留現場並以結束碼 1 回報。成功即完成提交，不需再手動 add／commit，略過以下手動清單步驟
+- 以下為不含 core .py 時的手動路徑：delta 數百到數千檔，不用 `git add .`／`-A`／目錄層級 add（`bash-git-add-broad-guard` 會擋），也不逐一列在命令列。以兩個獨立的 Bash 呼叫操作清單檔（守衛在命令執行前讀清單檔內容，同一命令內才產生的清單讀不到，會被擋）：
 
   ```bash
   # 呼叫 1：產出本次 delta 的路徑清單（含修改、刪除、新增；NUL 分隔，免引號問題）
@@ -263,7 +264,7 @@ rm -rf .claude/.sync-conflicts/
 **Action**：執行下列指令做一次主動全量稽核（不限 `base..HEAD` 窗），補上常規 delta 通報的盲區：
 
 ```bash
-python3 ./.claude/scripts/sync-claude-pull.py --audit
+uv run ./.claude/scripts/sync-claude-pull.py --audit
 ```
 
 稽核行為與後續處理：

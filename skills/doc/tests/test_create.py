@@ -666,3 +666,37 @@ class TestAllocationWidth:
         """以 slug 命名、ID 只在 frontmatter 的 SPEC 也計入（原 batch-init 配號的行為）。"""
         _seed(tmp_path / "docs" / "spec" / "auth", ["SPEC-007"], frontmatter_only=True)
         assert _next(tmp_path, capsys, "spec") == "SPEC-008"
+
+
+class TestCreateUsecaseRegistersSsot:
+    """doc create usecase 須在 docs/app-use-cases.md 追加 `## UC-XX: 標題`，uc verify 才有白名單。"""
+
+    def _create(self, tmp_path, uc_id, title):
+        project_root = _setup_project(tmp_path)
+        args = argparse.Namespace(type="usecase", id=uc_id, title=title, domain=None)
+        with (
+            patch.object(FileLocator, "get_project_root", return_value=project_root),
+            patch("doc_system.commands.create._get_templates_dir", return_value=tmp_path / "templates"),
+        ):
+            execute(args)
+        return project_root
+
+    def test_creates_ssot_when_missing(self, tmp_path):
+        from doc_system.core.uc_registry import get_valid_uc_map
+
+        project_root = self._create(tmp_path, "UC-01", "scan-book")
+        assert get_valid_uc_map(project_root) == {"UC-01": "scan-book"}
+
+    def test_appends_to_existing_ssot_without_dropping_entries(self, tmp_path):
+        from doc_system.core.uc_registry import get_valid_uc_map
+
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "app-use-cases.md").write_text("## UC-01: 既有\n內容\n", encoding="utf-8")
+        project_root = self._create(tmp_path, "UC-02", "second")
+        assert set(get_valid_uc_map(project_root)) == {"UC-01", "UC-02"}
+
+    def test_empty_title_falls_back_to_id(self, tmp_path):
+        from doc_system.core.uc_registry import get_valid_uc_map
+
+        project_root = self._create(tmp_path, "UC-03", "")
+        assert get_valid_uc_map(project_root) == {"UC-03": "UC-03"}

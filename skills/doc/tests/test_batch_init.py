@@ -198,3 +198,18 @@ class TestDomainMapPath:
         ):
             execute(argparse.Namespace(proposals="PROP-001", domain=None))
         assert "docs/domain-map.md" in capsys.readouterr().out
+
+
+class TestBatchInitRegistersUcInSsot:
+    def test_batch_init_uc_listed_in_ssot(self, tmp_path):
+        from doc_system.core.uc_registry import get_valid_uc_map
+
+        project_root, templates_dir = _setup_project(tmp_path)
+        args = argparse.Namespace(proposals="PROP-001", domain=None)
+        with (
+            patch.object(FileLocator, "get_project_root", return_value=project_root),
+            patch("doc_system.commands.create._get_templates_dir", return_value=templates_dir),
+        ):
+            execute(args)
+        valid = get_valid_uc_map(project_root)
+        assert list(valid.values()) == ["批次初始化測試提案"]

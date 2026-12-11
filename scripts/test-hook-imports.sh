@@ -185,6 +185,10 @@ echo "--- Skill hooks (.claude/skills/*/hooks/*.py) ---"
 while IFS= read -r hook; do
     [[ -f "$hook" ]] || continue
     [[ "$(basename "$hook")" == "__init__.py" ]] && continue
+    # 測試檔與 pytest 支援檔不是 hook（import pytest 在 hook 環境不可用，會誤報 FAIL）
+    [[ "$hook" == */tests/* ]] && continue
+    [[ "$(basename "$hook")" == test_*.py ]] && continue
+    [[ "$(basename "$hook")" == "conftest.py" ]] && continue
     test_hook "$hook"
 done < <(find "$CLAUDE_DIR/skills" -path "*/hooks/*.py" -name "*hook*" 2>/dev/null | sort)
 

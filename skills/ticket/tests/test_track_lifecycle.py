@@ -1641,6 +1641,46 @@ class TestCompleteSpawnedBlocking:
         )
         assert "completed" in saved_statuses
 
+    def test_ana_non_terminal_spawned_isatty_true_with_flag_skips_input(
+        self, spawned_complete_env, capsys
+    ):
+        """isatty 為真 + --yes-spawned → 旁路、不呼叫 input（issue #167）。"""
+        ticket = _make_ana_ticket(["A"])
+        spawned_complete_env.set_scenario(ticket, {"A": "pending"})
+
+        args = Mock()
+        args.ticket_id = "0.18.0-W99-001"
+        args.yes_spawned = True
+
+        with patch("ticket_system.commands.lifecycle.sys.stdin") as mock_stdin:
+            mock_stdin.isatty.return_value = True
+            with patch("builtins.input") as mock_input:
+                result = execute_complete(args, "0.18.0")
+
+        err = capsys.readouterr().err
+        assert result == 0
+        assert "flag 旁路" in err
+        mock_input.assert_not_called()
+
+    def test_ana_non_terminal_spawned_isatty_true_without_flag_prompts(
+        self, spawned_complete_env, capsys
+    ):
+        """對照：isatty 為真且不傳旗標 → 仍進入互動提示。"""
+        ticket = _make_ana_ticket(["A"])
+        spawned_complete_env.set_scenario(ticket, {"A": "pending"})
+
+        args = Mock()
+        args.ticket_id = "0.18.0-W99-001"
+        args.yes_spawned = False
+
+        with patch("ticket_system.commands.lifecycle.sys.stdin") as mock_stdin:
+            mock_stdin.isatty.return_value = True
+            with patch("builtins.input", return_value="y") as mock_input:
+                result = execute_complete(args, "0.18.0")
+
+        assert result == 0
+        mock_input.assert_called_once()
+
     def test_non_ana_type_skips_spawned_check(
         self, spawned_complete_env, capsys
     ):

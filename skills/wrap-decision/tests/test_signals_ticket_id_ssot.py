@@ -1,4 +1,4 @@
-"""signals.py 的 ticket ID 提取改用 ticket_id_pattern 常數（3.9.0-W1-001.2.7）。
+"""signals.py 的 ticket ID 提取改用 ticket_id_pattern 常數。
 
 兩類測試：
 - 行為對照：AnaClaimStrategy._extract_ticket_id 對固定輸入的輸出（改前改後須相同）。

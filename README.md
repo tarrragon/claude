@@ -129,7 +129,7 @@ rm -rf .claude/.github
    ```
 
    接著 `git add .gitignore .claude CLAUDE.md` 後 commit，訊息建議用 `chore(sync): install .claude <版號>`（版號取 `.claude/VERSION`）。換機器時判斷某個檔是不是框架裝進來的，會以這筆提交辨認（見〈在另一台機器接手〉第 4 步）。
-6. **建立同步基準點**：在 Claude Code 內執行 `/sync-pull`，或到自己的終端機執行 `python3 .claude/scripts/sync-claude-pull.py`，記錄同步基準點（`.claude/sync-base.json`，進 git，拉取後與其他變更一起 commit）。這次拉取沒有基準點，會走全量 overlay，拉取中可能出現確認：`/sync-pull` 先不帶旗標執行取得 dry-run 清單，把清單附在詢問裡，你同意後才帶 `--confirm-overlay` 重跑；終端機則在印出清單後詢問 `Apply full overlay? [y/N]`。兩條路都照〈更新到新版本〉核對 dry-run 清單再回答。執行後以 `grep -qs last_synced_base_sha .claude/sync-base.json .claude/.sync-state.json && echo Y || echo N` 確認。有了基準點，之後的更新才會做三方合併，保留你本地的修改；沒有基準點時，更新會以上游內容整份覆蓋 `.claude/`（本機設定與 `sync-preserve.yaml` 列出的檔案除外），本地修改會被蓋掉。剛安裝、尚未做任何本地修改時，最適合建立基準點。
+6. **建立同步基準點**：在 Claude Code 內執行 `/sync-pull`，或到自己的終端機執行 `uv run .claude/scripts/sync-claude-pull.py`，記錄同步基準點（`.claude/sync-base.json`，進 git，拉取後與其他變更一起 commit）。這次拉取沒有基準點，會走全量 overlay，拉取中可能出現確認：`/sync-pull` 先不帶旗標執行取得 dry-run 清單，把清單附在詢問裡，你同意後才帶 `--confirm-overlay` 重跑；終端機則在印出清單後詢問 `Apply full overlay? [y/N]`。兩條路都照〈更新到新版本〉核對 dry-run 清單再回答。執行後以 `grep -qs last_synced_base_sha .claude/sync-base.json .claude/.sync-state.json && echo Y || echo N` 確認。有了基準點，之後的更新才會做三方合併，保留你本地的修改；沒有基準點時，更新會以上游內容整份覆蓋 `.claude/`（本機設定與 `sync-preserve.yaml` 列出的檔案除外），本地修改會被蓋掉。剛安裝、尚未做任何本地修改時，最適合建立基準點。
 7. **放回自訂的 command 與 agent**：有備份時，做三個動作：
    - 把自訂的 command、agent 放回 `.claude/commands/`、`.claude/agents/`，與框架同名時改名。
    - 把每個檔案相對於 `.claude/` 的路徑列進 `.claude/sync-preserve.yaml`：
@@ -155,12 +155,12 @@ rm -rf .claude/.github
 4. **確認同步狀態**：同步基準點與固定版本（`.claude/sync-base.json`）、拉取時原地保留的檔案清單（`.claude/sync-preserve.yaml`）都在 git 裡，clone 下來就有，第一次更新就走三方合併。以 `grep -qs last_synced_base_sha .claude/sync-base.json && echo Y || echo N` 確認；N 表示原機器還沒把這兩個檔 commit（較舊的版本把它們放在 git 之外，基準點記在 `.claude/.sync-state.json`）。這時從原機器複製 `.claude/.sync-state.json` 與 `.claude/sync-preserve.yaml` 過來，第一次更新會把基準點與固定版本移進 `sync-base.json`，之後與其他變更一起 commit。
 
    原機器取不到這兩個檔時，在這台機器重建：
-   - 執行 `python3 .claude/scripts/sync-claude-pull.py --audit` 列出「本地有上游無」的檔案。它是唯讀稽核，不改 `.claude/` 的檔案內容，只會產生 Python 的 `__pycache__`。列出的檔逐一判斷是不是自己建的，自建的就把相對於 `.claude/` 的路徑列進 `.claude/sync-preserve.yaml`：
+   - 執行 `uv run .claude/scripts/sync-claude-pull.py --audit` 列出「本地有上游無」的檔案。它是唯讀稽核，不改 `.claude/` 的檔案內容，只會產生 Python 的 `__pycache__`。列出的檔逐一判斷是不是自己建的，自建的就把相對於 `.claude/` 的路徑列進 `.claude/sync-preserve.yaml`：
      - 已追蹤的檔：以 `git log --format='%h %s' -- .claude/<路徑>` 看最早那筆提交（輸出的最後一行）。它是安裝框架的提交或 `chore(sync)` 開頭的拉取提交，就是框架裝進來的；是其他提交，就是自建。安裝提交沒有用 `chore(sync)` 開頭時，以 `git log --diff-filter=A --format='%h %s' -- .claude/VERSION` 查出是哪一筆。自建檔與安裝在同一筆提交時，這個方法分不出來，改看檔名與內容判斷。
      - 未追蹤的檔（`git log` 沒有輸出）：是這台機器上自己放進去的，視為自建；不想保留就先刪除。
 
      `--audit` 在沒有基準點時會提示列入 `.claude/sync-preserve.yaml`：照該提示做，因為下次拉取會刪除或轉存未列入的檔案。
-   - 基準點留到第一次更新時建立：照〈更新到新版本〉沒有基準點的做法，並以 `--bump v$(cat .claude/VERSION)` 先固定在專案目前的版本。沒有固定版本就直接拉，目標是上游最新版，等於同時升級框架。固定版本會記在 `sync-base.json`，之後的拉取都停在這一版；要升級時執行不帶版號的 `python3 .claude/scripts/sync-claude-pull.py --bump` 解除固定。
+   - 基準點留到第一次更新時建立：照〈更新到新版本〉沒有基準點的做法，並以 `--bump v$(cat .claude/VERSION)` 先固定在專案目前的版本。沒有固定版本就直接拉，目標是上游最新版，等於同時升級框架。固定版本會記在 `sync-base.json`，之後的拉取都停在這一版；要升級時執行不帶版號的 `uv run .claude/scripts/sync-claude-pull.py --bump` 解除固定。
 5. **補回其他只在本機的狀態**：不使用 zhtw-mcp 時重建 `.claude/.zhtw-mcp-skip`。`.claude/sync-skills.yaml`（選擇性同步的設定）在 git 裡；原機器還沒 commit 它時才從原機器複製。`.claude/handoff/` 不跨機器，在原機器交接的票改用 `ticket track full <票號>` 讀票面接手，不用 `ticket resume`。
 
 ---
@@ -193,9 +193,9 @@ grep -qs last_synced_base_sha .claude/sync-base.json .claude/.sync-state.json &&
 
 ```bash
 /sync-pull                                                   # 在 Claude Code 內執行；全量 overlay 時先附清單詢問再套用
-python3 .claude/scripts/sync-claude-pull.py                  # 在自己的終端機直接執行；全量 overlay 時印清單後詢問 y/N
-python3 .claude/scripts/sync-claude-pull.py --bump v<版號>   # 固定在某一版
-python3 .claude/scripts/sync-claude-pull.py --bump           # 解除固定，回到最新版
+uv run .claude/scripts/sync-claude-pull.py                  # 在自己的終端機直接執行；全量 overlay 時印清單後詢問 y/N
+uv run .claude/scripts/sync-claude-pull.py --bump v<版號>   # 固定在某一版
+uv run .claude/scripts/sync-claude-pull.py --bump           # 解除固定，回到最新版
 ```
 
 - `/sync-pull` 在 Claude Code 內執行腳本，腳本讀不到你的輸入。沒有基準點而有本地差異時的行為依本地 `.claude/` 的版本（`.claude/VERSION`）而定：
@@ -225,7 +225,7 @@ commit 之後再拉取。
    - 其三，輸出中「刪除 N 個非 git 追蹤的過時檔案」底下列出的檔案：已從磁碟刪除，變空的目錄也一併刪除。從輸出中「備份位置」那一行所列的目錄取回，先建回所在目錄：`mkdir -p .claude/<所在目錄>`，再 `cp <備份位置>/.claude/<路徑> .claude/<路徑>`。
 
    最後執行 `grep -qs last_synced_base_sha .claude/sync-base.json .claude/.sync-state.json && echo Y || echo N`，確認基準點已建立。
-2. **處理衝突**：衝突區塊以標記寫回原檔，對照副本在 `.claude/.sync-conflicts/`。逐檔決定採本地、採上游或手動合併後，執行 `python3 .claude/scripts/sync-claude-pull.py --resolve-done` 推進基準點。
+2. **處理衝突**：衝突區塊以標記寫回原檔，對照副本在 `.claude/.sync-conflicts/`。逐檔決定採本地、採上游或手動合併後，執行 `uv run .claude/scripts/sync-claude-pull.py --resolve-done` 推進基準點。
 3. **提交**：把這次拉取的變更提交成單一 commit（訊息格式 `chore(sync): pull .claude 更新（上游 <short-sha>）`），不與其他工作混在一起。提交後，刪除 `.claude/.sync-conflicts/`，殘留會在下次拉取時與新衝突混在一起；全量 overlay 的更新要先處理完第 1 步列出的轉存檔再刪。
 4. **處理幽靈註冊**：拉取收尾若出現「settings.local.json 含 hook 註冊」的警告，先不帶參數執行 `.claude/hooks/hook-registration-coverage-check.py` 看命中哪幾筆，再加 `--fix` 執行，從 `settings.local.json` 移除指向已不存在檔案的註冊。
 5. **對齊專案**：執行 `/framework-update-adaptation`。這一步逐項分類本次的變更（專案對框架檔案的修改被上游覆寫、上游廢除或改名、產物要重驗等），依類別建票，由後續的票處理。

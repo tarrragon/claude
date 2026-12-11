@@ -160,11 +160,11 @@ def _report_domain_coverage(spec_text, domain_map_paths, spec_path=None, layer_m
     return 1
 
 
-def _report_event_flow_labeling(spec_text, domain_map_paths, layer_mode=False):
+def _report_event_flow_labeling(spec_text, domain_map_paths, layer_mode=False, spec_path=None):
     """列印事件流標定檢核結果，回傳 exit code。性質為啟發式提醒，有缺口時 exit 1。"""
     domain_map_path = ", ".join(str(p) for p in domain_map_paths)
     map_texts = [t for _, t in _read_maps(domain_map_paths)]
-    missing = check_event_flow_labeling_union(spec_text, map_texts)
+    missing = check_event_flow_labeling_union(spec_text, map_texts, spec_path=spec_path)
     if not missing:
         print("事件流標定檢核通過：命中事件流訊號詞的 FR 皆在通道與協調圖節有到達類別與級別標定")
         return 0
@@ -264,7 +264,7 @@ def main(argv=None):
         return 1
     rc = _report_domain_coverage(spec_text, domain_map_paths, spec_path, layer_mode)
     if args.check_event_flow_labeling:
-        rc = _report_event_flow_labeling(spec_text, domain_map_paths, layer_mode) or rc
+        rc = _report_event_flow_labeling(spec_text, domain_map_paths, layer_mode, spec_path) or rc
     return rc
 
 

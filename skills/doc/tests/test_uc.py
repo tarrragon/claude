@@ -626,3 +626,34 @@ class TestUcVerifyExternalDualRoot:
 
     def test_doc_root_spec_exempt(self, tmp_path, monkeypatch):
         assert self._run(tmp_path, monkeypatch, {"docs/spec/a.md": "UC-99\n"}, {}) == 0
+
+
+class TestUcVerifyAfterDocCreate:
+    """issue #98：新專案 doc create usecase 後 uc verify 須通過；未登記偽 UC 仍判違規。"""
+
+    def _create_uc(self, tmp_path):
+        from doc_system.commands.create import execute as create_execute
+
+        tpl = tmp_path / "templates"
+        tpl.mkdir()
+        (tpl / "usecase-template.md").write_text(
+            '---\nid: UC-XX\ntitle: "{用例名稱}"\n---\n# UC-{XX}\n', encoding="utf-8"
+        )
+        args = argparse.Namespace(type="usecase", id=None, title="first-flow", domain=None)
+        with (
+            patch.object(FileLocator, "get_project_root", return_value=str(tmp_path)),
+            patch("doc_system.commands.create._get_templates_dir", return_value=tpl),
+        ):
+            create_execute(args)
+
+    def test_verify_passes_after_create(self, tmp_path):
+        self._create_uc(tmp_path)
+        (tmp_path / "lib").mkdir()
+        (tmp_path / "lib" / "a.dart").write_text("// UC-01 實作\n", encoding="utf-8")
+        assert _run_verify(str(tmp_path), None) == 0
+
+    def test_unregistered_fake_uc_still_violates(self, tmp_path):
+        self._create_uc(tmp_path)
+        (tmp_path / "lib").mkdir()
+        (tmp_path / "lib" / "a.dart").write_text("// UC-99 偽\n", encoding="utf-8")
+        assert _run_verify(str(tmp_path), None) == 1

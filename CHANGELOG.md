@@ -1,3 +1,29 @@
+## [3.9.1] - 2026-12-11
+
+3.9.0 發版後回饋中承諾未達成的修補：sync-pull 在 consumer 端的提交、自我升級與 hook 自動登記，ticket CLI 在 Git Bash 的非互動完成，以及 doc、spec 檢核工具的三處誤判。
+
+### 對 consumer 的影響
+
+#### 修正
+- **sync-pull 收尾提交不再被主 checkout 守衛擋下**：新增 `sync-claude-pull.py --commit-delta`，delta 含 `.claude/hooks`、`lib` 的 .py 時，自動以暫時 worktree 提交並用合併提交帶入 main，核對三方 tree 一致後清理（issue #168）。
+- **hook import 驗證排除測試檔**：`test-hook-imports.sh` 收集 skill hook 時略過 `tests/` 目錄、`test_*.py` 與 `conftest.py`，sync-pull 收尾不再因測試檔 `import pytest` 誤報 FAIL；真正 hook 匯入失敗仍判 FAIL。
+- **sync-pull 腳本自我升級判定忽略換行差異**：autocrlf 檢出的本地腳本只差 CRLF 時，不再被誤判為本地特化，會切換為上游腳本執行；內容實際不同時仍維持本地特化判定（issue #166）。
+- **complete --yes-spawned 優先於 isatty 判斷**：isatty 誤判為真（如 Git Bash）時，明示傳入 --yes-spawned 不再進入 input() 而 EOFError，直接旁路 spawned 非 terminal 確認（issue #167）。
+- **事件流標定改以（spec 識別, FR 編號）成對比對**：`check_domain_coverage --check-event-flow-labeling` 原本只比對 FR 編號，任一 spec 的 FR 標定會消去其他 spec 同編號 FR 的命中而漏判；現在明示歸屬他 spec 的標定不再計入受檢 spec。未標示歸屬的標定仍計給受檢 spec（相容語意不變）。
+- **doc create usecase 與 batch-init 登記 UC 白名單**：建立 UC 時同步在 `docs/app-use-cases.md` 追加 `## UC-XX: 標題`，新專案建 UC 後 `doc uc verify` 不再因白名單為空而中止；未登記的偽 UC 仍判違規。
+- **sync-pull 缺 pyyaml 時不再靜默跳過 hook 自動登記**：`/sync-pull` 文件與 README 的腳本呼叫改為 `uv run`（腳本已宣告 pyyaml 依賴）；仍缺 pyyaml 而降級時，結尾「未驗證項目」摘要會列出（issue #97）。
+- **doc validate 無 domain map 時改報未驗證**：專案沒有任何 DomainBundle 時，depends_on_domains 與 traverses 的 domain 引用檢查無來源可比對，輸出改為「未驗證：無 domain map」，不再讓使用者誤以為已通過；有 domain map 且引用未宣告時仍判失敗。
+
+### 遷移步驟
+
+- **sync-pull 的 delta 含 `.claude/hooks`、`.claude/lib` 的 .py 時**：衝突處理完後執行 `uv run ./.claude/scripts/sync-claude-pull.py --commit-delta` 提交，不再手動 add／commit（見 `commands/sync-pull.md`〈Commit 規範〉）。從 3.8.1 或更早版本升上來的 pull 屬於這種情形。
+- **以 `python3` 呼叫 `sync-claude-pull.py` 的自建腳本或文件**：改為 `uv run`，pyyaml 由腳本的依賴宣告提供。
+- **Windows、`core.autocrlf=true` 的 consumer**：自我升級的換行修正由上游腳本提供，本次 pull 仍由本地舊腳本判定，可能沿用本地腳本並出現只差換行的假衝突；衝突內容去掉 CR 後相同者以上游版本為準，下一次 pull 起不再發生。
+
+### Known issues
+- **事件流標定的歸屬只讀子表內的文字**：domain map 把 SPEC 識別寫在到達級別子表上層的標題、子表內只寫 FR 編號時，他 spec 的標定仍會消去受檢 spec 同編號 FR 的命中；表格列內寫明 SPEC 識別者不受影響。已建票，列入下一個 patch。
+- **`doc validate` 無 domain map 時結束碼仍為 0**：輸出已標示「未驗證」，以結束碼判斷成敗的 CI 或腳本仍會視為通過。已建票，列入下一個 patch。
+
 ## [3.9.0] - 2026-12-11
 
 主題「並行與派發」：票號不再隨版本改變（tarrragon/claude#110 方案第一階段）、主 checkout 的框架程式碼只能在 linked worktree 修改（tarrragon/claude#56）、多個 worktree 並行時 hook 改讀編輯目標所屬 checkout 的設定，以及合併閘門的多項修正與新增檢查。

@@ -218,6 +218,35 @@ def test_pytest_support_files_are_skipped(tmp_path):
     assert "conftest.py" not in result.stdout
 
 
+def _add_skill_hook(root: Path, rel: str, body: str) -> None:
+    path = root / ".claude" / "skills" / "demo" / "hooks" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+
+
+def test_skill_hook_tests_dir_is_not_collected(tmp_path):
+    """hooks/tests 下含缺失 import 的測試檔不列入、不判 FAIL（issue #169）。"""
+    root = _make_project(tmp_path, {"good-hook.py": "import json\n"})
+    _add_skill_hook(root, "tests/test_demo_hook.py", "import pytest_missing_169\n")
+    _add_skill_hook(root, "test_other_hook.py", "import pytest_missing_169\n")
+    result = _run(root, _make_bin(tmp_path, with_python=True))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "test_demo_hook" not in result.stdout
+    assert "test_other_hook" not in result.stdout
+    assert "Total: 1 " in result.stdout
+
+
+def test_real_skill_hook_import_failure_still_fails(tmp_path):
+    """正向對照：skill 真正 hook 匯入失敗仍判 FAIL，測試檔仍被排除。"""
+    root = _make_project(tmp_path, {"good-hook.py": "import json\n"})
+    _add_skill_hook(root, "demo-hook.py", "import module_that_does_not_exist_169\n")
+    _add_skill_hook(root, "tests/test_demo_hook.py", "import pytest_missing_169\n")
+    result = _run(root, _make_bin(tmp_path, with_python=True))
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "[FAIL] .claude/skills/demo/hooks/demo-hook.py" in result.stdout
+    assert "test_demo_hook" not in result.stdout
+
+
 def test_import_timeout_does_not_hang(tmp_path):
     """module-level 阻塞時由 python 端逾時結束，腳本不卡住。"""
     root = _make_project(tmp_path, {"slow-hook.py": "import time\ntime.sleep(30)\n"})

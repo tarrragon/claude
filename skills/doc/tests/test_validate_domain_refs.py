@@ -94,3 +94,30 @@ class TestSpecDependsOnDomains:
     def test_no_bundle_corpus_not_checked(self, tmp_path):
         _spec(tmp_path, "[ghost]")
         assert _run(tmp_path, "SPEC-001") == 0
+
+
+class TestNoDomainMapReportsUnverified:
+    """無 domain map 時 depends_on_domains／traverses 未被驗證，須標示未驗證而非通過。"""
+
+    def test_spec_no_map_marks_unverified_not_passed(self, tmp_path, capsys):
+        _spec(tmp_path, "[ghost]")
+        assert _run(tmp_path, "SPEC-001") == 0
+        out = capsys.readouterr().out
+        assert "未驗證" in out and "無 domain map" in out
+        assert "通過: domain 引用" not in out
+
+    def test_uc_no_map_marks_unverified(self, tmp_path, capsys):
+        _uc(tmp_path, '["Workspace"]')
+        assert _run(tmp_path, "UC-01") == 0
+        assert "未驗證" in capsys.readouterr().out
+
+    def test_with_map_has_no_unverified_mark(self, tmp_path, capsys):
+        _domain_map(tmp_path, "alpha")
+        _spec(tmp_path, "[alpha]")
+        assert _run(tmp_path, "SPEC-001") == 0
+        assert "未驗證" not in capsys.readouterr().out
+
+    def test_with_map_undeclared_still_fails(self, tmp_path):
+        _domain_map(tmp_path, "alpha")
+        _spec(tmp_path, "[ghost]")
+        assert _run(tmp_path, "SPEC-001") == 1

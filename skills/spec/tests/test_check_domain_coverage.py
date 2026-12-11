@@ -2302,3 +2302,30 @@ def test_explicit_domain_map_ignores_project_dir(tmp_path, monkeypatch):
     monkeypatch.chdir(cwd)
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(ext))
     assert cdc.locate_domain_maps(spec, str(mine)) == [mine]
+
+
+# --- 事件流標定：以（spec 識別, FR 編號）成對比對（issue #107） ---
+
+_EF_TABLE_HEAD = (
+    "## 通道與協調圖\n"
+    "### 到達類別與級別實例\n"
+    "| 通道 | 事件/請求 | 到達類別 | 級別 | 引用來源 |\n"
+    "|---|---|---|---|---|\n"
+)
+
+
+def _ef_spec(spec_id):
+    return f"---\nid: {spec_id}\n---\n### FR-03: 掃描完成通知\n發送通知。\n"
+
+
+def test_event_flow_other_spec_label_does_not_cancel_hit():
+    """紅輸入：只有 SPEC-101 的 FR-03 已標定，SPEC-102 的 FR-03 命中仍在。"""
+    domain_map = _EF_TABLE_HEAD + "| toast | 通知 | 推送型 | 不可棄 | SPEC-101 FR-03 |\n"
+    got = cdc.check_event_flow_labeling_union(_ef_spec("SPEC-102"), [domain_map])
+    assert got == [3]
+
+
+def test_event_flow_own_spec_label_clears_hit():
+    """正向對照：SPEC-101 的 FR-03 已標定，其命中消失。"""
+    domain_map = _EF_TABLE_HEAD + "| toast | 通知 | 推送型 | 不可棄 | SPEC-101 FR-03 |\n"
+    assert cdc.check_event_flow_labeling_union(_ef_spec("SPEC-101"), [domain_map]) == []

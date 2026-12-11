@@ -338,6 +338,9 @@ def _decide_script_upgrade(
     except OSError as exc:
         sys.stderr.write(f"[sync-pull] 無法比對腳本版本，沿用本地腳本: {exc}\n")
         return False, None
+    # autocrlf 檢出（#166）：與三方合併相同，比對前本地 CRLF 轉 LF（base 另行檢查）
+    if _is_crlf_checkout(local_bytes, None, upstream_bytes):
+        local_bytes = local_bytes.replace(b"\r\n", b"\n")
     if local_bytes == upstream_bytes:
         return False, None
     if UPSTREAM_SCRIPT_REL in preserve:
@@ -927,6 +930,92 @@ def _complete_sync(temp_dir: Path, project_root: Path, backup_dir: Path) -> None
     _finalize_sync(backup_dir)
 
 
+def _run_git(root: Path, *args: str, input_bytes: bytes | None = None) -> subprocess.CompletedProcess:
+    """在 root 執行 git（bytes 輸出），不拋例外，由呼叫端判讀 returncode。"""
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, input=input_bytes)
+
+
+def _git_text(root: Path, *args: str) -> str:
+    return _run_git(root, *args).stdout.decode("utf-8", "replace").strip()
+
+
+def _list_claude_delta(root: Path) -> bytes:
+    """列出 .claude/ 下本次 pull 的 delta 路徑（NUL 分隔；含修改、刪除、新增）。"""
+    return _run_git(
+        root, "ls-files", "-z", "-m", "-d", "-o", "--exclude-standard",
+        "--", ".claude", ":(exclude).claude/.sync-conflicts",
+    ).stdout
+
+
+def commit_delta(project_root: Path, short_sha: str) -> int:
+    """在 consumer main 提交含 core .py 的 pull delta（issue #168）。
+
+    Why：主 checkout 守衛拒絕 main 上的 core .py 一般提交；合併提交
+    （MERGE_HEAD 存在）是守衛既有豁免。流程：暫時 worktree 以 apply --index
+    落地 delta 並提交 -> 主 checkout stash delta -> merge --no-ff -> 核對三方
+    tree 一致才清理。
+    Consequence：任一步失敗即停手保留 stash／worktree／分支並回報，不丟 delta。
+    Action：成功傳回 0；失敗傳回 1，訊息含現場位置。
+    """
+    root = project_root
+    paths = _list_claude_delta(root)
+    if not paths:
+        print_color("沒有 .claude/ 下的 delta，無需提交")  # i18n-exempt
+        return 0
+
+    def fail(msg: str) -> int:
+        print_color(f"commit-delta 中止：{msg}", "red")  # i18n-exempt
+        return 1
+
+    if _run_git(root, "add", "--pathspec-from-file=-", "--pathspec-file-nul", input_bytes=paths).returncode:
+        return fail("git add 失敗")  # i18n-exempt
+    patch = _run_git(root, "diff", "--cached", "--binary").stdout
+    staged_tree = _git_text(root, "write-tree")
+    branch = f"chore/sync-{short_sha}"
+    wt_dir = Path(tempfile.mkdtemp(prefix="sync-commit-delta-"))
+    wt = wt_dir / "wt"
+    msg = f"chore(sync): pull .claude 更新（上游 {short_sha}）"  # i18n-exempt
+
+    if _run_git(root, "worktree", "add", "-q", "-b", branch, str(wt), "HEAD").returncode:
+        _run_git(root, "reset", "-q")
+        shutil.rmtree(wt_dir, ignore_errors=True)
+        return fail(f"建立 worktree/分支 {branch} 失敗（分支已存在？）")  # i18n-exempt
+    if _run_git(wt, "apply", "--index", "--binary", input_bytes=patch).returncode:
+        return fail(f"worktree 套用 delta 失敗，現場保留：{wt}")  # i18n-exempt
+    if _git_text(wt, "write-tree") != staged_tree:
+        return fail(f"worktree tree 與 delta tree 不一致，現場保留：{wt}")  # i18n-exempt
+    if _run_git(wt, "commit", "-q", "-m", msg).returncode:
+        return fail(f"worktree 提交失敗，現場保留：{wt}")  # i18n-exempt
+
+    stash = _run_git(root, "stash", "push", "-q", "--include-untracked", "--", ".claude")
+    if stash.returncode:
+        return fail(f"stash delta 失敗，現場保留：{wt}")  # i18n-exempt
+    stash_index_tree = _git_text(root, "rev-parse", "stash@{0}^2^{tree}")
+    merge = _run_git(root, "merge", "--no-ff", "-q", "-m", msg, branch)
+    if merge.returncode:
+        return fail(  # i18n-exempt
+            "merge 失敗；delta 仍在 stash@{0}，請 git merge --abort 後處理。"
+            + merge.stderr.decode("utf-8", "replace")
+        )
+    head_tree = _git_text(root, "rev-parse", "HEAD^{tree}")
+    wt_tree = _git_text(wt, "rev-parse", "HEAD^{tree}")
+    if not (head_tree == wt_tree == stash_index_tree):
+        return fail("HEAD／worktree／stash 三方 tree 不一致，保留 stash 與 worktree 供核對")  # i18n-exempt
+
+    _run_git(root, "stash", "drop", "-q")
+    _run_git(root, "worktree", "remove", "--force", str(wt))
+    _run_git(root, "branch", "-q", "-d", branch)
+    shutil.rmtree(wt_dir, ignore_errors=True)
+    print_color(f"delta 已以合併提交落地：{msg}", "green")  # i18n-exempt
+    return 0
+
+
+def _commit_delta_short_sha(project_root: Path) -> str:
+    """提交訊息用的上游 short sha：取 sync-base.json 的基準點，缺值用 unknown。"""
+    base = read_base_sha(project_root / ".claude")
+    return base[:7] if base else "unknown"
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     """以 argparse 解析命令列參數（PC-V1-001 / IMP-BAL-002 同家族防護）。
 
@@ -991,7 +1080,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "不帶 SHA 則不綁定"
         ),
     )
+    parser.add_argument(
+        "--commit-delta",
+        action="store_true",
+        help="在 main 以暫時 worktree + 合併提交落地 .claude/ delta（含 core .py；不 clone、不同步）",  # i18n-exempt
+    )
     args = parser.parse_args(argv)
+    if args.commit_delta and (args.audit or args.resolve_done or args.bump is not _BUMP_NOT_SET):
+        parser.error("--commit-delta 不可與其他模式旗標併用")  # i18n-exempt
     if args.resolve_done and (args.audit or args.bump is not _BUMP_NOT_SET):
         parser.error("--resolve-done 不可與 --audit 或 --bump 併用")  # i18n-exempt
     return args
@@ -1018,6 +1114,10 @@ def main() -> None:
     IMP-BAL-002 同家族防護，詳見 parse_args docstring）。
     """
     args = parse_args(sys.argv[1:])
+
+    if args.commit_delta:
+        root = find_project_root()
+        sys.exit(commit_delta(root, _commit_delta_short_sha(root)))
 
     if args.resolve_done:
         sys.exit(resolve_done(find_project_root() / ".claude"))
@@ -1096,8 +1196,18 @@ def main() -> None:
     if marker_rc != 0:
         sys.exit(marker_rc)
 
+    record_missing_pyyaml_unverified()
     report_unverified_summary()
     report_upstream_status_summary()
+
+
+def record_missing_pyyaml_unverified() -> None:
+    """缺 pyyaml 時 hook 自動登記被跳過（結束碼仍 0），列入結尾未驗證摘要。
+
+    須在 verify_hook_imports 之後呼叫：該函式開頭會清空 _UNVERIFIED_CHECKS。
+    """
+    if yaml is None:
+        _UNVERIFIED_CHECKS.append("hook 自動登記（缺 pyyaml，已跳過）")
 
 
 def collect_upstream_status_summary(temp_dir: Path, project_root: Path) -> None:

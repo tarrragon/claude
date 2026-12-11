@@ -332,6 +332,22 @@ def _add_tracking_entry(tracking_file: str, prop_id: str, title: str) -> None:
     )
 
 
+def register_usecase_in_ssot(project_root: str, uc_id: str, title: str) -> None:
+    """在 UC 白名單 SSOT（docs/app-use-cases.md）追加 `## UC-XX: 標題`；已登記則略過。
+
+    uc verify 只信 SSOT 標題行；建 UC 檔卻不登記會使新專案 verify 必以白名單為空中止（issue #98）。
+    """
+    from doc_system.core.uc_registry import get_ssot_path, parse_ssot
+
+    if uc_id in parse_ssot(project_root):
+        return
+    ssot_path = get_ssot_path(project_root)
+    ssot_path.parent.mkdir(parents=True, exist_ok=True)
+    existing = ssot_path.read_text(encoding="utf-8") if ssot_path.is_file() else ""
+    separator = "" if not existing or existing.endswith("\n\n") else ("\n" if existing.endswith("\n") else "\n\n")
+    ssot_path.write_text(f"{existing}{separator}## {uc_id}: {title or uc_id}\n", encoding="utf-8")
+
+
 def execute(args: argparse.Namespace) -> None:
     """建立新文件：從模板複製並替換 ID。"""
     doc_type = args.type
@@ -404,5 +420,7 @@ def execute(args: argparse.Namespace) -> None:
         _add_tracking_entry(locator.tracking_file, doc_id, title or doc_id)
     elif doc_type in ("spec", "data-contract"):
         _add_spec_tracking_entry(locator.tracking_file, doc_id, title or doc_id)
+    elif doc_type == "usecase":
+        register_usecase_in_ssot(project_root, doc_id, title)
 
     print(f"已建立: {target_file}")

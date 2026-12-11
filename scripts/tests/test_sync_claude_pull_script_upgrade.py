@@ -206,6 +206,31 @@ def test_local_specialized_does_not_rerun_and_says_why(tmp_path: Path, monkeypat
     assert note and "本地特化" in note
 
 
+def _write_crlf(tmp_path: Path, text: str) -> None:
+    """autocrlf 檢出：本地腳本全部換行為 CRLF（issue #166）。"""
+    (tmp_path / "local-script.py").write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+
+
+def test_crlf_only_local_is_not_specialized_and_reruns(tmp_path: Path, monkeypatch):
+    up, base = _decide_fixture(tmp_path, monkeypatch, "base-version\n")
+    _write_crlf(tmp_path, "base-version\n")
+    assert pull._decide_script_upgrade(up, base, True, set(), tmp_path / "cd") == (True, None)
+
+
+def test_crlf_with_real_content_diff_stays_specialized(tmp_path: Path, monkeypatch):
+    up, base = _decide_fixture(tmp_path, monkeypatch, "base-version\n")
+    _write_crlf(tmp_path, "locally-specialized\n")
+    rerun, note = pull._decide_script_upgrade(up, base, True, set(), tmp_path / "cd")
+    assert rerun is False
+    assert note and "本地特化" in note
+
+
+def test_crlf_local_equal_to_upstream_does_not_rerun(tmp_path: Path, monkeypatch):
+    up, base = _decide_fixture(tmp_path, monkeypatch, "base-version\n")
+    _write_crlf(tmp_path, "new-version\n")
+    assert pull._decide_script_upgrade(up, base, True, set(), tmp_path / "cd") == (False, None)
+
+
 def test_preserved_script_does_not_rerun(tmp_path: Path, monkeypatch):
     up, base = _decide_fixture(tmp_path, monkeypatch, "base-version\n")
     rerun, note = pull._decide_script_upgrade(up, base, True, {REL}, tmp_path / "cd")
