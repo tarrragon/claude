@@ -4,7 +4,7 @@ description: "初始化 SaaS repo 時的設計與選型訪談協議：定錨後�
 license: MIT
 metadata:
   portable: true
-  version: 1.15.2
+  version: 1.16.0
   category: selection-protocol
 ---
 
@@ -61,6 +61,8 @@ metadata:
 - **觸發展開**（操作盤點 / domain / event 切分 / 核心問題的訊號命中才進）：cache、async-queue、capacity-performance。event catalog 中存在不可丟 event 時、async-queue 直接升級為必展開。
 
 每個維度的 reference 自帶訪談問題、候選類型差異、防護底線與 tripwire；展開時把該維度的問題錨在 domain map 與操作清單上（「Order domain 的不可丟 event 用什麼機制送」、不是抽象的「要不要 queue」）。
+
+**確認前先查 blog**：每個維度列出候選技術後、向使用者確認前，派 `dill-blog-researcher` 以候選技術名查實測紀錄與腳本。命中的段落連同出處 URL 寫進設計決策記錄該維度的理由欄。查無結果時照原流程確認。代理人回報「未查 blog：工具不可用」時，在理由欄註記未查，再照原流程確認；不要把未查當成查無結果。
 
 每個維度的選型還帶一個 **外包深度** 判斷（self-host / managed 基礎設施 / feature SaaS / 折進跨能力 bundle、見 `references/principles/capability-outsourcing-depth.md`）：交付形態 gate 判「自建」的流程、不等於每個維度都自己跑機器 —— 維度的 day-one 託管預設與領域層的 commodity 買掉是 gate 之外的另一層外包判讀。候選若是跨能力 bundle（一個 vendor 同時給資料庫 + 認證 + 物件儲存 + 即時推送）、逐維度判斷哪幾塊用它、收進同一筆 bundle 決策、整包遷出代價記進 tripwire。
 

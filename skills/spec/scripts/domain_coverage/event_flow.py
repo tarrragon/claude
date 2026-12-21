@@ -1,9 +1,12 @@
 """事件流標記檢查：FR 段落命中事件流訊號詞者，須在 domain map 通道表有到達類別與級別標定。"""
 
 import re
+import sys
+from typing import NamedTuple
 
-from .attribution import extract_fr_attribution
-from .fr_extract import extract_fr_ids, extract_spec_id, split_fr_sections
+from .attribution import _line_fr_owners, extract_fr_attribution
+from .fr_extract import extract_spec_id, split_fr_sections
+from .map_locate import _parse_source_specs
 
 # 事件流訊號詞：與 /spec validate Layer 2 維度 5「資源競爭」共用單一常數，避免
 # Layer 1 腳本檢核與 Layer 2 語意維度各自維護清單而漂移（SKILL.md 維度 5 掃描說明）。
@@ -73,28 +76,99 @@ def check_event_flow_labeling(spec_text, domain_map_text, signal_words=EVENT_FLO
     return check_event_flow_labeling_union(spec_text, [domain_map_text], signal_words)
 
 
-def _labeled_frs_for_spec(table, spec_id):
-    """子表中屬於受檢 spec 的已標定 FR 編號。
+# 到達級別子表的歸屬載體是表格列：範本以「引用來源」欄逐列寫 `SPEC-NNN FR-NN`。
+# 子表章節內的散文與標題不計為標定（散文提到 FR 多半是在說明涵蓋關係，不是標定）。
+TABLE_ROW_RE = re.compile(r"^\s*\|")
 
-    比對鍵為（spec 識別, FR 編號）：明示歸屬他 spec 的 FR 不計入；未歸屬的 FR
-    沿用相容語意計給受檢 spec。spec 識別取不到時退回不分 spec 的編號比對。
+
+class EventFlowResult(NamedTuple):
+    """事件流標定判定：missing＝未標定；unverified＝只出現在無 SPEC id 的列、且 map 服務多個 spec。"""
+    missing: list
+    unverified: list
+
+
+def _row_attribution(table):
+    """只讀表格列，回傳 ({spec_id: FR 編號集合}, 列內無 SPEC id 的 FR 編號集合)。"""
+    attributed, unattributed = {}, set()
+    for row in table.splitlines():
+        if not TABLE_ROW_RE.match(row):
+            continue
+        for owner, nums in _line_fr_owners(row, None):
+            if owner:
+                attributed.setdefault(owner, set()).update(nums)
+            else:
+                unattributed |= nums
+    return attributed, unattributed
+
+
+def _single_service_owner(map_text, spec_id):
+    """map 只服務單一 spec 時回傳該 spec，否則回傳 None（列內無 id 的 FR 無從歸屬）。
+
+    source_specs 單值：該 spec。未宣告（或無法解析）且整檔無任何 SPEC 歸屬：受檢 spec（相容語意）。
+    source_specs 多值，或檔內已有任何 SPEC 歸屬而未宣告單值：None。
     """
+    declared = _parse_source_specs(map_text)
+    if declared and len(declared) == 1:
+        return next(iter(declared))
+    if not declared and not extract_fr_attribution(map_text)[0]:
+        return spec_id
+    return None
+
+
+def _labels_in_map(map_text, spec_id):
+    """一份 map 中受檢 spec 的（已標定, 未驗證）FR 編號集合。spec_id 為 None 時不分 spec。"""
+    table = extract_arrival_level_table(extract_channel_section(map_text))
+    if not table:
+        return set(), set()
+    attributed, unattributed = _row_attribution(table)
     if spec_id is None:
-        return extract_fr_ids(table)
-    attributed, unattributed = extract_fr_attribution(table)
+        return set().union(unattributed, *attributed.values()), set()
+    labeled = set(attributed.get(spec_id, set()))
+    owner = _single_service_owner(map_text, spec_id)
+    if owner == spec_id:
+        return labeled | unattributed, set()
+    return labeled, (unattributed if owner is None else set())
+
+
+def _labels_in_spec(spec_text, spec_id):
+    """受檢 spec 內「到達類別與級別」指派表標定的 FR 編號（方法論允許標定寫在規格內）。
+
+    表的定位與 map 子表相同（標題字面比對，不需上層「通道與協調圖」節），同一套表格列
+    歸屬規則；spec 內的列未寫 SPEC id 時歸受檢 spec，寫他 spec id 的列不計入。
+    """
+    table = _extract_section_by_title(spec_text, ARRIVAL_LEVEL_TABLE_TITLE_RE)
+    if not table:
+        return set()
+    attributed, unattributed = _row_attribution(table)
+    if spec_id is None:
+        return set().union(unattributed, *attributed.values())
     return attributed.get(spec_id, set()) | unattributed
+
+
+def evaluate_event_flow_labeling(spec_text, map_texts, signal_words=EVENT_FLOW_SIGNAL_WORDS, spec_path=None):
+    """受檢 spec 內的指派表加多份 map 的到達級別子表，聯集受檢 spec 的標定後比對，回傳 EventFlowResult。
+
+    比對鍵為（spec 識別, FR 編號）。列內無 SPEC id 的 FR，只在 map 服務單一 spec 時計入；
+    map 服務多個 spec 時列為未驗證（另段輸出，不併入未標定）。取不到 spec 識別時於 stderr
+    印 WARNING，改為不分 spec 比對（仍只讀表格列）。
+    """
+    signaled = extract_event_signaled_frs(spec_text, signal_words)
+    if not signaled:
+        return EventFlowResult([], [])
+    spec_id = extract_spec_id(spec_text, spec_path)
+    if spec_id is None:
+        sys.stderr.write("WARNING: 事件流標定檢核取不到 spec 識別（frontmatter id / 檔名 SPEC-NNN），"
+                         "改為不分 spec 比對：他 spec 的標定也會消去本 spec 的命中\n")
+    labeled, unverified = _labels_in_spec(spec_text, spec_id), set()
+    for text in map_texts:
+        map_labeled, map_unverified = _labels_in_map(text, spec_id)
+        labeled |= map_labeled
+        unverified |= map_unverified
+    remaining = signaled - labeled
+    return EventFlowResult(sorted(remaining - unverified), sorted(remaining & unverified))
 
 
 def check_event_flow_labeling_union(spec_text, map_texts, signal_words=EVENT_FLOW_SIGNAL_WORDS,
                                     spec_path=None):
-    """多份 map 版：逐檔取通道章節與到達級別子表，聯集受檢 spec 已標定的 FR 後再比對。"""
-    signaled = extract_event_signaled_frs(spec_text, signal_words)
-    if not signaled:
-        return []
-    spec_id = extract_spec_id(spec_text, spec_path)
-    labeled = set()
-    for text in map_texts:
-        table = extract_arrival_level_table(extract_channel_section(text))
-        if table:
-            labeled |= _labeled_frs_for_spec(table, spec_id)
-    return sorted(signaled - labeled)
+    """未標定的 FR 編號（排序 list）；未驗證項見 evaluate_event_flow_labeling。"""
+    return evaluate_event_flow_labeling(spec_text, map_texts, signal_words, spec_path).missing

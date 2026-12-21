@@ -316,6 +316,10 @@
           {
             "type": "command",
             "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/askuserquestion-charset-guard-hook.py"
+          },
+          {
+            "type": "command",
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/askuserquestion-option-form-check-hook.py"
           }
         ]
       }
@@ -391,6 +395,10 @@
           {
             "type": "command",
             "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/branch-status-reminder.py"
+          },
+          {
+            "type": "command",
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/output-style-plugin-override-hook.py"
           },
           {
             "type": "command",

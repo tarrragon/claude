@@ -71,6 +71,7 @@
 | systematic-debugging-methodology.md | 系統性除錯（程式碼層次 unused 警告） |
 | error-fix-refactor-methodology.md | 錯誤修復重構 |
 | operational-error-root-cause-methodology.md | 操作錯誤三層根因分析（操作行為失誤） |
+| pre-stage-understand-before-fix-methodology.md | 修 bug 與可行性評估共用的前置階段（理解擋下者設計意圖、釐清答案形狀與使用環境、最小觀測先行並寫進持久載體、推導形狀與已觀測形狀、多根因假設、先窮舉再查 blog、被糾正時重審全計畫；推導／已觀測形狀定義供版本檢討與發版後回饋檢查引用，核心判準） |
 | empirical-decision-axis-discovery-methodology.md | 實證決策軸發現（從累積錯誤語料七軸分類推導主導軸、F判斷協議/D機械閘門分流、定期重新校準，核心判準） |
 
 ## 工具與系統
@@ -105,7 +106,8 @@
 
 ---
 
-**Last Updated**: 2026-09-23
+**Last Updated**: 2026-12-21
+**Version**: 1.12.0 - 新增 pre-stage-understand-before-fix-methodology.md 索引項（分析與決策節）
 **Version**: 1.11.0 - version-scope-convergence-methodology.md 索引項補「執行 runbook」（收件側開工／發版側收尾兩入口、PM 驗收清單、常見失效）
 **Version**: 1.10.0 - 新增 version-scope-convergence-methodology.md 索引項（流程管理節）
 **Version**: 1.9.0 - 新增 data-layer-contract-methodology.md 索引項（程式碼品質節，source: PROP-002 In Scope 2）

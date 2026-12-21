@@ -2,6 +2,8 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 2.18.0（2026-12-21）— 〈核心理念〉Phase 列表後新增 Layer 2 框架整合點〈可行性探針〉：Phase 0／1 遇「能不能做」類需求先做能力探針，結論與素材路徑寫進功能規格，再進 SOLID 拆分；做法引用前置階段方法論元素 3、4（portability-allow）。
+
 **Version**: 2.17.3（2026-12-05）— `references/phase3/flutter-phase3b-flow.md` 的 `mcp__dart__run_tests` 範例行加 `skill-residue-exempt` 標記：測試檔路徑為示意，指 consumer 專案自己的測試檔。內容不變。
 
 **Version**: 2.17.2（2026-12-04）— `references/phase3/flutter-phase3b-flow.md` 四行 `run-with-timeout.py` 命令的行尾加 `skill-residue-exempt` 標記。2.17.1 為了通過可攜性閘門把這四行改成只寫檔名，推送前的殘留引用閘門因此判定檔案不存在，擋下推送。兩道閘門對同一行的要求相反，這一版先以標記放行；內容與判斷標準沒有改。

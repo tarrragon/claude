@@ -153,12 +153,12 @@ class TestPersistenceReminderThrottle:
         assert files == ["persistence-reminder-___x_y.json"]
 
 
-def _run_eval(tmp_path, payload, with_transcript_path=True, transcript_exists=True):
+def _run_eval(tmp_path, payload, with_transcript_path=True, transcript_exists=True, user_messages=60):
     """payload 形狀以實測 Stop payload 為準：transcript_path 為檔案路徑，平台不設
     CLAUDE_TRANSCRIPT_PATH 環境變數（測試中明確移除，防止舊來源假綠）。"""
     transcript = tmp_path / "t.jsonl"
     if transcript_exists:
-        transcript.write_text('{"type":"user"}\n' * 60, encoding="utf-8")
+        transcript.write_text('{"type":"user"}\n' * user_messages, encoding="utf-8")
     payload = dict(payload)
     if with_transcript_path:
         payload["transcript_path"] = str(transcript)
@@ -184,6 +184,22 @@ class TestEvaluateSession:
         assert hso["hookEventName"] == "Stop"
         assert "[ContinuousLearning]" in hso["additionalContext"]
         assert "[ContinuousLearning]" not in proc.stderr
+
+    def test_long_session_reminder_asks_about_user_correction(self, tmp_path):
+        """正向對照（E2）：達訊息門檻的 session，提示含糾正問句與規則 7 糾正條款路徑。"""
+        proc = _run_eval(tmp_path, {})
+        assert proc.returncode == 0, proc.stderr
+        context = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+        assert "是否被用戶糾正流程或判斷" in context
+        assert ".claude/pm-rules/pm-quality-baseline.md" in context
+        assert "糾正條款" in context
+
+    def test_short_session_emits_no_correction_question(self, tmp_path):
+        """對照組：未達訊息門檻（預設 10）→ 不輸出，糾正問句不出現。"""
+        proc = _run_eval(tmp_path, {}, user_messages=3)
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.strip() == ""
+        assert "糾正" not in proc.stderr
 
     def test_no_transcript_path_emits_nothing(self, tmp_path):
         """對照組：payload 無 transcript_path → 不輸出（fail-open）。"""

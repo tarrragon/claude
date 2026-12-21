@@ -4,7 +4,7 @@ description: "從需求確認到實作的對話協議：模糊指令澄清（含
 license: MIT
 metadata:
   portable: true
-  version: 0.9.1
+  version: 0.10.0
   category: collaboration-protocol
 ---
 
@@ -30,6 +30,12 @@ metadata:
 ## Core Principles（核心原則速查）
 
 讀者在本區塊能完成大方向判斷；具體情境的展開（步驟 / 模板 / 反例）依下方「觸發路由」進對應 reference。
+
+### 0. 先判答案形狀，再展開
+
+提問形如「能不能做 X」「X 可行嗎」時，先判使用者要的答案形狀：**可行性**（能或不能、卡在哪）、**量測**（多好、與對照比較）、**建置**（做出來）。可行性只做能力探針，不展開成量測或建置；量測與建置也先探針確認可行。探針結論當下寫進持久載體，被糾正時重審整個計畫。
+
+前置階段的完整元素與反例在前置階段方法論，本 skill 只引用：`.claude/methodologies/pre-stage-understand-before-fix-methodology.md`〈答案形狀〉〈執行步驟〉。<!-- portability-allow: 專案落地指標，consumer 無此檔時以本節三種答案形狀為準 -->
 
 ### 1. 可決定 vs 該確認的邊界
 
@@ -79,6 +85,7 @@ Selector / MutationObserver root / JS 操作邊界：**從最小開始、有證�
 
 | 觸發情境                                                        | 讀哪份 reference                              |
 | --------------------------------------------------------------- | --------------------------------------------- |
+| 提問形如「能不能做 X」「X 可行嗎」                              | 本檔〈0. 先判答案形狀，再展開〉               |
 | 收到模糊指令（含「對齊」「靠近」「隔離」「不要動」「分開」等）  | `references/clarifying-ambiguous-instructions.md` |
 | 不確定某個決定該自決還是該先問使用者                            | `references/clarifying-ambiguous-instructions.md` |
 | 收到「依 X 篩選 / 只看 X / 過濾 Y」類指令、source 是分批的       | `references/clarifying-ambiguous-instructions.md`（類型 5：篩選三問） |

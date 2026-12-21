@@ -51,6 +51,8 @@ _VALIDATE_INPUT_PATHS = tuple(
 _FAIL_HEADER = "驗證失敗:"
 _ITEM_PREFIX = "  - "
 _EXIT_PASS, _EXIT_FAIL, _EXIT_NOT_FOUND = 0, 1, 2
+# 全部適用檢查皆略過（未驗證）：沒有驗證錯誤可比對，本守衛只擋新增錯誤，故視同通過
+_EXIT_UNVERIFIED = 3
 
 _DOC_SKILL_DIR = Path(__file__).resolve().parent.parent / "skills" / "doc"
 
@@ -86,7 +88,7 @@ def frontmatter_id(text: str) -> Optional[str]:
 
 def parse_validate_output(returncode: int, stdout: str) -> ValidateResult:
     """把 doc validate 輸出轉為錯誤項目集合（以「失敗標頭、項目」配對）。"""
-    if returncode == _EXIT_PASS:
+    if returncode in (_EXIT_PASS, _EXIT_UNVERIFIED):
         return ValidateResult(True, frozenset())
     if returncode == _EXIT_NOT_FOUND:
         first = stdout.strip().split("\n")[0] if stdout.strip() else ""

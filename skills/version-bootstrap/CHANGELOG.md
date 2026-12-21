@@ -2,6 +2,12 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.10.0（2026-12-21）— Step 1 新增〈可行性提案先探針〉：提案屬「能不能做」時，進 Step 2 前依前置階段方法論元素 3、4 做能力探針，結論與素材路徑寫進提案文件；Checkpoint 補一項確認。
+
+**Version**: 1.9.0（2026-12-21）— Step 3 教學比對改為先派 `dill-blog-researcher` 以本版 spec 與 UC 的領域名詞查 blog，再跑 `/spec validate`。新增〈查詢結果去向〉表：命中段落與出處寫進 spec；查不到清單視為教學缺口，以 `teaching-sync` 的 `submit` 送到 blog issue（先 dry-run、送出前取得用戶同意、以 `--source-ticket` 回寫規劃票）；工具不可用時記錄 skipped，不當成查不到。教學缺口不再登記 `docs/sync-pending.md`。總覽表與 Checkpoint 同步。
+
+**Version**: 1.8.0（2026-12-21）— Step 2.5 Checkpoint 新增一項：domain map 建好後，對本版每份 spec 與已存在的 UC 重跑 `doc validate`，結束碼須為 0，非 data-contract 的 spec 與 UC 另須列「通過: domain 引用宣告」；結束碼 3（全部適用檢查皆略過）不算通過。`references/step-rationale.md`〈Step 2.5〉補為何在此時點重驗：Step 2 時語料沒有 domain map，domain 引用宣告必為略過，錯誤會延到偶然重跑才出現。
+
 **Version**: 1.7.12（2026-12-05）— 〈入口分流〉條件收窄為與 `ui-first-development`〈適用起點〉一致：新專案、已有原型、產品主體是畫面；並寫明定稿後回本 skill（原條件「已有原型或功能清單」過寬，幾乎每份提案都有功能清單）。
 
 **Version**: 1.7.11（2026-12-05）— 開頭新增〈入口分流〉一句：已有可用原型或明確功能清單、要先定畫面再推導 spec 時改走 `ui-first-development`；九步流程本身不變。為留在 5k 預算內，〈全程〉開頭說明、表外分支句、〈按需讀取〉引言與範例列說明改寫精簡（4994 → 4993 tokens），語意不變。

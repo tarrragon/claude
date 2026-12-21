@@ -2,7 +2,7 @@
 name: evidence-driven-bugfix
 description: "證據驅動除錯流程。Use for: (1) Bug 修復的結構化流程（重現 -> failing test -> 根因 -> 最小修復 -> 回歸防護）, (2) 防止盲目猜測修復, (3) 確保每次修復可驗證、可追溯、可累積。Use when: 收到 bug report、測試失敗需要調查、生產環境問題需要修復、任何非新功能的程式碼修正。"
 metadata:
-  version: 2.2.2
+  version: 2.3.0
 ---
 
 # /bugfix - 證據驅動除錯流程
@@ -50,9 +50,11 @@ metadata:
 
 ---
 
-## 八階段流程
+## 階段流程
 
 ```
+Stage 0: 前置階段         [執行者: 認領 Ticket 的開發者]
+    |
 Stage 1: 最小重現         [執行者: 認領 Ticket 的開發者]
     |
 Stage 2: 補 Failing Test  [執行者: 同上]
@@ -79,6 +81,16 @@ Stage 8: 結案報告         [執行者: 認領 Ticket 的開發者]
 | Stage 4 實作 | 語言對應的 developer agent |
 | Stage 6-7 審查 | `/parallel-evaluation`（派發後以其檢查清單為準） |
 | Stage 8 結案 | `/doc-flow`（工作日誌）、`/error-pattern add`（錯誤模式） |
+
+---
+
+## Stage 0：前置階段
+
+**目標**：重現與修法之前，先理解擋下者的設計意圖與真實需求，並分清要處理的是推導形狀還是已觀測形狀。
+
+**做法**：依 `.claude/methodologies/pre-stage-understand-before-fix-methodology.md` 執行元素 1-8，產出寫進 Ticket；本 skill 不另寫元素內容。動作被權限、守衛、介面或 domain 擋下時，判定擋得對或錯之前不加權限、不加豁免。
+
+**銜接**：Stage 1 的重現以元素 5 標為已觀測的形狀為準；Stage 3 的根因假設取自元素 6，不只驗證單一假設。
 
 ---
 

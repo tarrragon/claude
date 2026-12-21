@@ -75,6 +75,8 @@ Skip-gate 防護機制的核心流程。
 
 **核心規則**：分析階段中，**禁止在未完成重現實驗前列候選方案**。Reality Test 是 ANA / incident-response / WRAP Widen 三類流程的共同前置閘門。
 
+**第 0 步（重現實驗之前）**：依 `.claude/methodologies/pre-stage-understand-before-fix-methodology.md` 執行前置階段——錯誤來自擋下者（權限、守衛、閘門、介面、domain）時先寫出它擋什麼、防止什麼；重現以已觀測形狀為準；重現實驗的指令、腳本、原始輸出寫進下方證據欄位與受版控位置。元素內容以該方法論為準，本檔不另寫。
+
 ### 為什麼是強制閘門
 
 | 沒做 Reality Test 的後果 | PC-063 觀察到的具體傷害 |
@@ -173,6 +175,7 @@ CLI 或內部工具報錯時，**禁止假設歸因**，必須依序：查語法
 
 > 三層分析詳細流程和模板：.claude/references/incident-response-details.md（操作失誤根因分析章節）
 > 方法論：.claude/methodologies/operational-error-root-cause-methodology.md
+> 第一層「設計邊界」與前置階段元素 1（理解擋下者的設計意圖）同一出處：`.claude/methodologies/pre-stage-understand-before-fix-methodology.md`〈元素 1：理解擋下者的設計意圖〉
 
 ---
 
@@ -248,5 +251,6 @@ incident-responder 結論的根因若是「判讀者對某個系統的行為想�
 
 ---
 
-**Last Updated**: 2026-04-13
+**Last Updated**: 2026-12-21
+**Version**: 3.9.0 - Reality Test 閘門加第 0 步引用前置階段方法論；操作失誤根因的設計邊界改引同一出處
 **Version**: 3.8.0 - 新增 Reality Test 閘門章節（PC-063 防護 2/4）

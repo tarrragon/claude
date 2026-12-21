@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from doc_system.commands.validate import execute, execute_filenames
+from doc_system.commands.validate import EXIT_UNVERIFIED, execute, execute_filenames
 from doc_system.core.file_locator import FileLocator
 
 
@@ -134,7 +134,8 @@ class TestValidateDataContract:
             with pytest.raises(SystemExit) as exc:
                 execute(args)
 
-        assert exc.value.code == 0
+        # 語料無 DomainBundle，唯一適用檢查略過，結束碼為未驗證（3）；路由提示仍須印出
+        assert exc.value.code == EXIT_UNVERIFIED
         assert "/spec validate" in capsys.readouterr().out
 
     def test_nonexistent_doc_exit_2(self, tmp_path, capsys):

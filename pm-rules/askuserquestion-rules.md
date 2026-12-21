@@ -471,9 +471,37 @@ PM 用 AUQ 前的自檢：這是哪種題型？
 
 **Action**：識別到正要列處置類選項，或代價方向相反的設計選型選項時停手，執行 `/wrap-decision` 的 W 階段，清單取自其產出。W 階段產出與直覺清單一致時照列即可——最低成本是一次檢查，不是一次重寫。處置涉及防護能力增減（移除守衛、降級閘門、停用檢查）或不可逆變更時，W 階段不足，須跑完整 WRAP。
 
-**與選項前提檢查的分工**：前提檢查是減法（刪除前提不成立的選項），本檢查是加法（補上框架外的選項）。兩者都執行才構成完整的選項品質把關。
+**與選項前提檢查的分工**：前提檢查是減法（刪除前提不成立的選項），本檢查是加法（補上框架外的選項）。兩者與〈選項說明最低結構〉都執行才構成完整的選項品質把關。
 
 > 本檢查的 Why / Consequence / 升級條件理由 / 實證案例，substance 權威來源見 `.claude/skills/wrap-decision/SKILL.md`「二元處置取捨」節——本節與該節為同一判準的兩處落地，未來修改請以該節為準並同步本節。
+
+## 選項說明最低結構（強制）
+
+**使用者只看對話框，也要能做決定。AUQ 的 question 與每個 option.description 依此撰寫：question 交代背景與要決定的事，description 交代做什麼、會導致什麼、代價或差別。**
+
+**Why**：使用者可能只看得到對話框，對話框外的回覆文字不保證可見。背景若只寫在對話裡，送不到做決定的人；選項若只列名稱，使用者看不出各選項的前因後果。
+
+**Consequence**：使用者在資訊不足下選擇，等於把判斷交回給提問者；或是再追問一輪，問答失去釐清的作用。
+
+**Action**：組 AUQ 參數時依下表逐位置填寫，送出前對照反例欄檢查。
+
+| 位置 | 必含 | 反例 |
+|------|------|------|
+| question | 一句背景（發現了什麼，或為何要決定）＋要決定的事；提到的項目以名稱寫出 | 「要選哪個？」；「上述方案要採用哪個？」（以「上述」「這個」「以上」代替名稱） |
+| 每個 option.description | 做什麼、會導致什麼（結果）、代價或與其他選項的差別 | 只重述 label；只寫優點不寫代價 |
+| 標 (Recommended) 的選項 | description 內寫出推薦理由 | 只有標記沒有理由 |
+
+**背景須在參數內自足**：對話中已寫過的分析、決策表或檔案內容，不能當作使用者已讀。question 與 description 要在不讀對話的前提下成立；欄位放不下完整分析時，寫出結論與決定所需的最少事實，不寫「見上文」。
+
+**與規則 6 的關係**：規則 6 管 Recommended 放在哪個選項、標籤如何分級；本節管 Recommended 選項的 description 要寫出理由。兩者同時適用。
+
+**與選項前提檢查、選項空間檢查的分工**：前提檢查刪除前提不成立的選項，空間檢查補上框架外的選項，本節檢查留下的每一個選項是否說得清楚。三者都執行才構成完整的選項品質把關。
+
+## 送出前檢查清單
+
+- [ ] 每個選項的觸發前提在當前情境成立？（選項前提檢查）
+- [ ] 副作用取捨類選項取自 WRAP W 階段產出？（選項空間檢查）
+- [ ] question 含背景與具體名稱，每個 description 寫出做什麼、結果、代價或差別，Recommended 項寫出理由？（選項說明最低結構）
 
 ## 違規處理
 
@@ -484,6 +512,7 @@ PM 用 AUQ 前的自檢：這是哪種題型？
 | 未載入就使用 AskUserQuestion | ToolSearch 載入後重試 |
 | 假選項（前提不成立仍列出） | 刪除該選項後重新產出 AUQ |
 | 副作用取捨類選項（處置類或設計選型類）未經 WRAP W 階段產出 | 停止，執行 `/wrap-decision` W 階段後重新產出 AUQ |
+| question 缺背景或以指示詞代替名稱、description 缺結果或代價、Recommended 無理由 | 依〈選項說明最低結構〉補齊後重新產出 AUQ |
 
 ---
 
@@ -516,10 +545,12 @@ PM 用 AUQ 前的自檢：這是哪種題型？
 - .claude/error-patterns/process-compliance/PC-064-pm-text-options-without-askuserquestion.md - 列純文字選項無意識疏失模式
 - .claude/error-patterns/process-compliance/PC-066-decision-quality-autopilot.md - 輔助決策系統未主動觸發（規則 6 預設選項規則來源）
 - .claude/skills/wrap-decision/references/anti-paternalism.md - Recommended 標記暗黑模式論述（規則 6 附則的對稱邊界說明）
+- .claude/hooks/askuserquestion-charset-guard-hook.py - AUQ 送出前的 PreToolUse 守衛（字元集）
 
 ---
 
-**Last Updated**: 2026-12-04
+**Last Updated**: 2026-12-21
+**Version**: 3.19.0 — 新增〈選項說明最低結構（強制）〉：question 含背景與具體名稱、每個 description 寫做什麼／結果／代價或差別、Recommended 項寫理由，三位置各附反例；寫明使用者可能只看得到對話框，背景須在參數內自足；新增〈送出前檢查清單〉彙整三項選項品質檢查；違規處理表與選項空間檢查的分工句同步
 **Version**: 3.18.0 — 場景 #17 觸發欄註明選項含「機械式改寫，無教訓，不建票」且不預設推薦建票，與 acceptance-gate-hook 提醒文字一致
 **Version**: 3.17.2 — 場景 #15 的 Hook 提醒欄改為無，Hook 提醒機制表移除 parallel-suggestion-hook 一列：該 hook 只把「批量」當繼續請求關鍵字，不輸出備份確認；Hook 覆蓋狀態由 14/18 更正為 13/18
 **Version**: 3.17.1 — 場景 #11a、#11b、#16 的觸發欄、Phase 1-3 相容性段與 Hook 提醒機制表，觸發 hook 由 `commit-handoff-hook`（已併入、未註冊）改為實際發出提醒的 `post-git-commit-hook`（經 `hook-dispatch-registry.json` 的 `PostToolUse:Bash` 群組執行）

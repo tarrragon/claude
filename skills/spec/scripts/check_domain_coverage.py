@@ -34,8 +34,8 @@ from domain_coverage.attribution import (  # noqa: F401
 from domain_coverage.event_flow import (  # noqa: F401
     ARRIVAL_LEVEL_TABLE_TITLE_RE, CHANNEL_SECTION_TITLE_RE, EVENT_FLOW_SIGNAL_WORDS,
     _extract_section_by_title, check_event_flow_labeling, check_event_flow_labeling_union,
-    extract_arrival_level_table, extract_channel_section, extract_event_signaled_frs,
-    has_channel_section,
+    evaluate_event_flow_labeling, extract_arrival_level_table, extract_channel_section,
+    extract_event_signaled_frs, has_channel_section,
 )
 from domain_coverage.fr_extract import (  # noqa: F401
     DECLARATION_KEY, DECLARATION_LINE_RE, EXPECTED_HEADING_HINT, FENCE_OPEN_RE,
@@ -164,10 +164,14 @@ def _report_event_flow_labeling(spec_text, domain_map_paths, layer_mode=False, s
     """列印事件流標定檢核結果，回傳 exit code。性質為啟發式提醒，有缺口時 exit 1。"""
     domain_map_path = ", ".join(str(p) for p in domain_map_paths)
     map_texts = [t for _, t in _read_maps(domain_map_paths)]
-    missing = check_event_flow_labeling_union(spec_text, map_texts, spec_path=spec_path)
-    if not missing:
-        print("事件流標定檢核通過：命中事件流訊號詞的 FR 皆在通道與協調圖節有到達類別與級別標定")
+    result = evaluate_event_flow_labeling(spec_text, map_texts, spec_path=spec_path)
+    missing = result.missing
+    if not missing and not result.unverified:
+        print("事件流標定檢核通過：命中事件流訊號詞的 FR 皆有到達類別與級別標定（通道與協調圖節或 spec 內的指派表）")
         return 0
+    if not missing:
+        _print_unverified_event_flow(result.unverified, spec_text, spec_path)
+        return 1
     if not has_channel_section(map_texts):
         print(f"事件流標定檢核無法判定：{domain_map_path} 內找不到「通道與協調圖」節（以標題文字定位，"
               f"標題須含「通道與協調圖」），{len(missing)} 個命中訊號詞的 FR 因此無從比對標定（啟發式提醒，exit 1）：")
@@ -181,7 +185,21 @@ def _report_event_flow_labeling(spec_text, domain_map_paths, layer_mode=False, s
         print(f"  FR-{fr:02d}")
     label = "系統層" if layer_mode else "domain map"
     print(f"（{label}：{domain_map_path}）請於「通道與協調圖」節之「到達類別與級別實例」子表補上標定。")
+    print("標定也可寫在本 spec 內標題含「到達類別與級別」的指派表（同一套表格列規則，列內未寫 SPEC id 時歸本 spec）。")
+    if result.unverified:
+        _print_unverified_event_flow(result.unverified, spec_text, spec_path)
     return 1
+
+
+def _print_unverified_event_flow(unverified, spec_text, spec_path):
+    """未驗證段：FR 只出現在列內無 SPEC id 的列、且該 map 服務多個 spec，無從判定屬於受檢 spec。"""
+    spec_id = extract_spec_id(spec_text, spec_path) or "SPEC-NNN"
+    print(f"事件流標定檢核未驗證 {len(unverified)} 個 FR：只出現在列內沒有 SPEC id 的到達級別列，"
+          "而該 map 服務多個 spec，無從判定是否屬於本 spec（啟發式提醒，exit 1）：")
+    for fr in unverified:
+        print(f"  FR-{fr:02d}")
+    example = f"{spec_id} FR-{unverified[0]:02d}"
+    print(f"補法：在該列的「引用來源」欄同列寫出 SPEC id，例如「{example}」。")
 
 
 def main(argv=None):

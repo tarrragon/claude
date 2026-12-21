@@ -2,6 +2,8 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 2.26.0 — 觸發表新增「被閘門或權限擋下」「可行性提問」兩列（兩次事件中本 skill 存在而未被叫用，觸發表無對應情境）；Step 0 的「環境」一項補使用環境數（機器、repo、session）與同步需求；W 階段新增〈先窮舉，再查決策者的紀錄〉：先以窮舉式問法列舉（推薦式問法的回答收斂到推薦項），再查決策者的 blog、事後檢討與實測補取捨，查詢工具不可用時照常進行，附專案落地指標（portability-allow）。為守 5,000 tokens 門檻：A 階段〈10/10/10 規則、核心優先事項對齊、提案系統對接〉逐字移入 `references/detailed-techniques.md`，SKILL.md 留一行路由；〈清單類答案的來源核對〉〈R.2 事實宣稱驗證〉〈悖論識別檢查清單〉三段壓縮，細節原已在 `references/source-verification.md`、`references/pm-checklist.md`、`references/anti-paternalism.md`。
+
 **Version**: 2.25.1 — 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
 
 **Version**: 2.25.0 — `source-verification.md`〈案例：程式內建分類樹的名稱錯誤與核對〉的事實改正：來源之間寫法不同的 6 處，比對的是新樹與維基百科，不是綱目表與維基百科（757–759 在綱目表與維基百科都合列成一條，差異來自新樹取了詳表的逐號類名）。

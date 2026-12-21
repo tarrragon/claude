@@ -1,3 +1,36 @@
+## [3.9.2] - 2026-12-21
+
+3.9.1 修正的殘留（#107 上層標題歸屬、#99 結束碼），加上各專案經驗回饋 blog、可控且資訊完整的用戶問答、先釐清再動手的前置階段與糾正回報判準。後四項屬新能力，依用戶裁定放在 patch（SemVer 的刻意偏離）。
+
+### 對 consumer 的影響
+
+#### 修正
+- **事件流標定檢核以表格列為歸屬載體（#107）**：`check_domain_coverage.py --check-event-flow-labeling` 原本把到達級別子表章節內的任何 FR 字樣都算成標定（含表後散文），列內沒寫 SPEC id 的 FR 一律計給受檢 spec，取不到 spec 識別時默默改為不分 spec 比對。改為只讀子表的表格列：列內有 SPEC id 依列內歸屬，上層標題的 SPEC id 不繼承；列內無 SPEC id 時，map 只服務單一 spec（frontmatter `source_specs` 單值，或未宣告且整檔無任何 SPEC 歸屬）計給該 spec，否則另段輸出「未驗證」並附補法（在「引用來源」欄同列寫 `SPEC-NNN FR-NN`），只有未驗證項時同樣 exit 1；取不到 spec 識別時 stderr 印 WARNING。服務多個 spec、列內未寫 SPEC id 的 map 會新增一批未驗證提醒，原本這些列被計為受檢 spec 的標定。domain-map 範本 §2.5.3 註解寫明同列格式，spec skill `references/layer1-scripts.md` 寫明判定規則與未驗證輸出。spec 1.12.0。
+- **doc validate 全部適用檢查皆略過時改為 exit 3（#99）**：UC／SPEC 的所有適用檢查都因前提不成立而略過時（例如語料沒有 DomainBundle 的非 data-contract SPEC，或語料無 DomainBundle 且沒有結構化 flow 區塊的 UC），輸出「未驗證」並以新結束碼 3 結束，原本為 0。部分通過部分略過（例如有 DomainBundle、無 flow 區塊的 UC）維持 exit 0 並列出略過項，比照 pytest 有 skip 仍為 0、一個測試都沒收集到才回獨立值。以 `rc == 0` 判通過的呼叫端，在建 domain map 之前的階段會看到 3：這是「沒有驗證任何東西」，不是失敗；建好 domain map 後重跑即回到 0。commit 守衛（`.claude/lib/commit_doc_validate.py`）把 3 視同通過、無驗證錯誤，行為不變。doc SKILL.md 的 validate 結束碼約定已補 3 的語意。
+- **規劃波 Step 2.5 Checkpoint 要求重跑 doc validate（#99）**：version-bootstrap Step 2 在 domain map 之前，`doc validate` 的 domain 引用宣告檢查必為略過；Step 2.5 建好 domain map 後原本沒有任何一步回頭驗證，引用未宣告 domain 的 spec 要到偶然重跑才報錯。Step 2.5 Checkpoint 新增：對本版每份 spec 與已存在的 UC 重跑 `doc validate`，結束碼須為 0，非 data-contract 的 spec 與 UC 另須列「通過: domain 引用宣告」；結束碼 3（全部適用檢查皆略過）不算通過。version-bootstrap 1.8.0。
+
+#### 收緊
+- **teaching-sync 移除直接修改 blog repo 的指令（3.0.0，不相容）**：刪除 `backfill`、`schema-change`、`status` 三個子命令，以及 `BLOG_REPO` 設定、mapping 表、跨 Repo 與同步紀律段，刪除 `examples/challenge-record-walkthrough.md`。實作端不再直接寫 blog，只做送件與更正；blog 端的寫作由 blog session 依 issue 處理。依賴舊子命令的流程改用 `submit`。llm-dev 的 `docs/teaching-queue/` 同步停用，發版流程第 8 步改以 `gh issue list -R tarrragon/blog --state open` 偵測未處理材料，gh 不可用時印「未偵測：gh 不可用」。
+
+#### 新增
+- **事件流標定檢核讀取 spec 內的到達類別與級別指派表（#107）**：《事件流負載仲裁方法論》〈執行步驟〉規定標定寫進規格與 domain map 兩處，`check_domain_coverage.py --check-event-flow-labeling` 原本只讀 map，把逐事件指派表寫在 spec 內的專案會被誤報未標定。現在受檢 spec 內標題含「到達類別與級別」的章節也會被讀取（標題字面比對，比對式與 map 子表相同），以同一套表格列規則取標定並與 map 聯集；spec 內的列未寫 SPEC id 時歸受檢 spec，寫他 spec id 的列不計入，表後散文不計。spec 內沒有此表時行為不變。spec 1.13.0。
+- **AskUserQuestion 選項說明最低結構與送出前檢查**：`askuserquestion-rules` 新增〈選項說明最低結構〉：question 含背景與具體名稱，每個選項寫做什麼、結果、代價或差別，推薦項寫理由。新 PreToolUse hook `askuserquestion-option-form-check-hook.py` 在送出前檢查三類形式缺漏（description 空白、與 label 相同、question 以指示詞代替具體名稱），命中時以 additionalContext 提示，不阻擋，解析失敗時放行。
+- **輸出風格插件的 Insight 標題覆寫**：新 SessionStart hook `output-style-plugin-override-hook.py` 偵測 explanatory-output-style 或 learning-output-style 啟用時，注入不含符號的 Insight 標題格式，避免與 language-constraints 規則 3（禁止 emoji）衝突；兩個插件都未啟用時不輸出。實測 5 則含 Insight 的回應，U+2605 出現 0 次。
+- **經驗材料改走公開 blog issue 送件（teaching-sync 3.0.0）**：`/teaching-sync submit` 把去除專案細節的經驗材料發到 `tarrragon/blog` 的 issue（`python3 .claude/skills/teaching-sync/scripts/submit_material.py <材料檔> --dry-run` 先預覽）。送出前有三道關卡：機械掃描（票號、本機路徑、私有 repo 名、主機名、email，含中文緊鄰與後綴變形）、來源專案名偵測（含底線、空白、駝峰、全形與零寬字元變形）、每條主張的身分欄位（實測／讀碼推論／未驗證）與換名測試自檢句。issue 號寫回來源票，多台機器開發時各機的 blog session 都看得到同一份待寫清單。`/teaching-sync correct` 讀自己送出的 issue 下的更正留言，更正一手文件或建票後回覆。`challenge`、`design-gap`、`need-impl` 改為只產材料、一律經 `submit` 送出。
+- **blog 唯讀查詢代理人 dill-blog-researcher**：以 blogmcp 查用戶 blog 的取捨、事後檢討、實測紀錄與自訂定義，回報命中段落、出處 URL、查不到清單三欄；blog 工具不可用時回報「未查 blog：工具不可用」，不當作查無結果。接入三處：version-bootstrap Step 3 教學比對（查不到的列為缺口並走 `submit`）、saas-tech-selection 技術維度確認前、saffron 前置審查在串接外部 API 時。
+- **修 bug 與可行性評估共用的前置階段方法論**：`.claude/methodologies/pre-stage-understand-before-fix-methodology.md`，八個元素：理解擋下者的設計意圖、釐清真實需求與使用環境數、最小觀測先行並把指令與原始輸出存進受版控位置、區分推導形狀與已觀測形狀、列多個根因假設、先窮舉再查 blog、被糾正時重審全計畫。evidence-driven-bugfix、requirement-protocol、incident-response 以第 0 步引用；wrap-decision 觸發表加「被閘門或權限擋下」「可行性提問」，Step 0 加使用環境數；version-bootstrap 提案步驟與 tdd Phase 0／1 對可行性提問先做能力探針並寫進規格。
+- **捕獲時分流加糾正條款**：`pm-quality-baseline` 規則 7：規則存在但強制層沒攔下、由用戶糾正才發現時，「已有規則涵蓋」不是不回報的理由，改問哪一步失效並回報框架。continuous-learning 的 Stop 提示同步加問「本 session 是否被用戶糾正流程或判斷」。
+- **版本檢討與發版後回饋檢查加證據來源欄**：判定承諾未達成前標明「已觀測」或「只有推導」（定義以前置階段方法論為準）。只有推導者不進 patch，改進下一個 minor 的候選池，並在該版規劃期先以真實使用資料查基本率。
+
+### 遷移步驟
+
+- 使用 teaching-sync 舊子命令（`backfill`、`schema-change`、`status`）或 `BLOG_REPO` 設定的 consumer：改以 `/teaching-sync challenge`／`design-gap`／`need-impl` 產出材料，再以 `/teaching-sync submit` 送出。原本直接寫進 blog repo 的流程不再支援。
+- 新增兩支 hook（`askuserquestion-option-form-check-hook.py`、`output-style-plugin-override-hook.py`）由 sync-pull 帶入的 settings.json 註冊，無需手動設定。
+
+### Known issues
+- **blog 送件守衛只在 submit 腳本內**：直接以 `gh issue create -R tarrragon/blog` 或 GitHub MCP 發 issue 不經掃描；對公開 repo 的寫入不能重跑也不能還原（`--force` 改寫既有標籤、回寫失敗後重跑會重開 issue）。送件一律經 `/teaching-sync submit`。已建票，列入下一個 minor 的候選池。
+- **SessionStart 未送 stdin 時注入型 hook 靜默不輸出**：`read_json_from_stdin` 把空 stdin 視為正常並回傳 None，Insight 覆寫 hook 此時不注入也不寫日誌。實測時 runtime 有送 stdin。已建票，列入下一個 minor 的候選池。
+
 ## [3.9.1] - 2026-12-11
 
 3.9.0 發版後回饋中承諾未達成的修補：sync-pull 在 consumer 端的提交、自我升級與 hook 自動登記，ticket CLI 在 Git Bash 的非互動完成，以及 doc、spec 檢核工具的三處誤判。

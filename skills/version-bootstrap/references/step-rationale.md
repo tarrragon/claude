@@ -18,6 +18,8 @@
 
 **產出或更新語意的由來**（自 `SKILL.md` Step 2.5〈產出或更新語意〉逐字搬移，2026-12-04）：此語意消除「domain 規劃綁死 saas 起手」——標準化為所有規劃波的通用步驟。
 
+**為什麼在本步驟重跑 doc validate**：Why——`doc validate` 的 domain 引用宣告檢查（spec 的 `depends_on_domains`、UC flow 的 `traverses`）需要語料中有 domain map 作為宣告來源；Step 2 在 domain map 之前，該檢查必為略過，Step 2.5 是前提首次成立的時點。Consequence——不在此重驗，Step 2 的「通過」會被當成已驗證，引用了未宣告 domain 的 spec 要等到偶然重跑才報錯（實證：某專案 Step 2 六份 spec 全數通過，建好 domain map 後重跑六份全數失敗）。Action——Checkpoint 要求每份 spec 與已存在的 UC 重跑，domain 引用宣告列為通過且結束碼為 0；結束碼 3（全部適用檢查皆略過）不算通過。
+
 ## Step 2.6：資料契約產出
 
 **Why**：spec FR 定義欄位存在，不定義欄位的值域、狀態責任分層、不變式、交易邊界、錯誤語意與恢復模型；domain map §3 Bundle 界定表的 data/infrastructure 列只標「持久化細節屬 data 層」，未展開細節。**Consequence**：跳過本步驟，資料層設計意圖（為何選這個約束、哪些不變式由 DB 保證）無專屬載體，散落於 DDL 註解與 repository 程式碼各處；Step 5 測試設計對資料層契約條目無盤點依據，覆蓋缺口不可審計（見 `.claude/methodologies/data-layer-contract-methodology.md` 第 6 節）。**Action**：spec FR 與 domain map 完成後、紅燈測試設計前，依兩旗標判準決定是否產出資料契約文件。

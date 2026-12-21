@@ -27,6 +27,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from lib import emit_model_reminder
 
+# 糾正問句：Stop 時補上「被用戶糾正當下沒想到回報框架」的情形（判準在規則 7 糾正條款）
+CORRECTION_QUESTION = (
+    "[ContinuousLearning] 本 session 是否被用戶糾正流程或判斷？是則依 "
+    ".claude/pm-rules/pm-quality-baseline.md 規則 7〈糾正條款〉判定是否回報框架"
+    "（「已有規則涵蓋」不是不回報的理由）"
+)
+
 
 def _read_payload() -> dict:
     """讀 stdin payload；空輸入或解析失敗回傳空 dict。"""
@@ -93,7 +100,8 @@ def main():
     emit_model_reminder(
         "Stop",
         f"[ContinuousLearning] Session has {message_count} messages - evaluate for extractable patterns\n"
-        f"[ContinuousLearning] Save learned skills to: {learned_skills_path}",
+        f"[ContinuousLearning] Save learned skills to: {learned_skills_path}\n"
+        f"{CORRECTION_QUESTION}",
     )
 
 

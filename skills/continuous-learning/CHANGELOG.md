@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 4.4.0（2026-12-21）— `evaluate-session.py` 的 Stop 提示（additionalContext）加一行糾正問句：「本 session 是否被用戶糾正流程或判斷」，附 pm-quality-baseline 規則 7〈糾正條款〉路徑；未達訊息門檻時照舊不輸出。測試在 `hooks/tests/test_stop_reminder_hooks.py` 新增正向對照與未達門檻對照。
+
+**Version**: 4.3.0（2026-12-21）— Knowledge Capture 步驟 1 加引用：結論來自用戶糾正時先依 pm-quality-baseline 規則 7〈糾正條款〉判定是否回報框架，條款內容不在本 skill 重寫。
+
 **Version**: 4.2.2（2026-12-04）— 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
 
 **Version**: 4.2.1（2026-11-15）— 移除框架檔內的專案層級票號（規則 8 存量清理），改為自足敘述或佔位符；行為不變

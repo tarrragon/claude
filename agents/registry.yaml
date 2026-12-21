@@ -1034,6 +1034,35 @@ agents:
 
     file_patterns: []
 
+  dill-blog-researcher:
+    name: dill-blog-researcher
+    language: any
+    domain: analysis
+    tier: active
+    description: blog 唯讀查詢代理人。以 blogmcp 查用戶的取捨、事後檢討、實測紀錄與自訂定義，回報命中段落、出處 URL、查不到清單；工具不可用時回報未查。
+    color: green
+    version: "1.0"
+
+    accepts:
+      - artifact_type: "query"
+        description: "查詢目的、領域、查詢項目"
+
+    produces:
+      - artifact_type: "blog-query-report"
+        description: "命中段落／出處 URL／查不到清單三欄，或「未查 blog：工具不可用」"
+
+    requires:
+      - capability: "blog-mcp"
+        description: "mcp__blog__list_topics／search_blog／read_section"
+
+    preconditions: []
+
+    conflict_avoidance: []
+
+    tdd_phases: []
+
+    file_patterns: []
+
 # ===== 索引：（language, domain）→ 代理人 =====
 # PM 依本索引選人，不依名稱。tier: reserve 者不列為預設候選，需要時才派。
 # 與 agents 下各代理人的 language／domain／tier 欄位同步維護。
@@ -1064,7 +1093,7 @@ index:
     agents: [cinnamon-refactor-owl]
   - language: any
     domain: analysis
-    agents: [saffron-system-analyst, incident-responder, ginger-performance-tuner, oregano-data-miner]
+    agents: [saffron-system-analyst, incident-responder, ginger-performance-tuner, oregano-data-miner, dill-blog-researcher]
   - language: any
     domain: review
     agents: [acceptance-auditor, linux, basil-writing-critic, bay-quality-auditor, clove-security-reviewer, project-compliance-agent]

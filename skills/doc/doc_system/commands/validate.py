@@ -73,6 +73,10 @@ EVENT_VALID_CATEGORIES = tuple(sorted(EVT_CATEGORIES))
 # 此 category 的 EVT 允許無 consumer（步驟進行中標記），其餘 category 必有 consumer
 EVENT_CATEGORY_WITHOUT_CONSUMER = "process_event"
 
+# UC／SPEC 的全部適用檢查皆因前提不成立而略過時的結束碼（未驗證）。
+# 比照 pytest：有 skip 仍為 0，一個測試都沒收集到才回獨立值；0／1／2 已有語意。
+EXIT_UNVERIFIED = 3
+
 
 def _extract_headers(text: str) -> list[str]:
     """取出所有 Markdown 標題行（# 開頭），保留原文供錨點比對。"""
@@ -678,17 +682,20 @@ def _fail_on_flow_order(doc_id: str, file_path: str) -> None:
     sys.exit(1)
 
 
-def _report_non_data_contract_pass(project_root: str, doc_id: str, file_path: str, subdomain) -> None:
+def _report_non_data_contract_pass(project_root: str, doc_id: str, file_path: str, subdomain) -> bool:
     """非 data-contract 文件通過時：依文件型別列出實際執行的檢查，再列略過與不適用項。
 
     「通過」只列真正檢查過內容的項目；前提不成立而未檢查的項目列為「略過」。
     只有 SPEC 印 /spec validate 路由提示，UC 與其他型別都不印。
+
+    回傳是否至少有一項適用檢查被執行；UC／SPEC 的適用檢查全部略過時回傳 False，
+    由呼叫端以 EXIT_UNVERIFIED 結束。其他型別本來就沒有適用檢查，回傳 True 維持 exit 0。
     """
     prefix = doc_id.upper()
     is_uc, is_spec = prefix.startswith("UC-"), prefix.startswith("SPEC-")
     if not (is_uc or is_spec):
         print(f"通過: {doc_id} 沒有適用的檢查（doc validate 的內容檢查僅涵蓋 UC／SPEC／EVT／DOMAIN-MAP）")
-        return
+        return True
     field = "flow 的 traverses" if is_uc else "depends_on_domains"
     passed: list[str] = []
     skipped: list[str] = []
@@ -706,11 +713,14 @@ def _report_non_data_contract_pass(project_root: str, doc_id: str, file_path: st
         print(f"通過: {item}")
     for item in skipped:
         print(f"略過: {item}")
+    if not passed:
+        print(f"未驗證: {doc_id} 沒有任何適用檢查被執行（全部略過），exit {EXIT_UNVERIFIED}；前提成立後重跑")
     if is_uc:
         print("不適用: data-contract 章節 schema（僅適用 subdomain 為 data-contract 的 SPEC）")
-        return
+        return bool(passed)
     print(f"不適用: UC flow 檢查（僅適用 UC）；data-contract 章節 schema（subdomain={subdomain!r}）")
     print("SPEC 章節驗證請用 /spec validate")
+    return bool(passed)
 
 
 def execute(args: argparse.Namespace) -> None:
@@ -746,8 +756,8 @@ def execute(args: argparse.Namespace) -> None:
 
     subdomain = frontmatter.get("subdomain")
     if subdomain != "data-contract":
-        _report_non_data_contract_pass(project_root, doc_id, file_path, subdomain)
-        sys.exit(0)
+        verified = _report_non_data_contract_pass(project_root, doc_id, file_path, subdomain)
+        sys.exit(0 if verified else EXIT_UNVERIFIED)
 
     with open(file_path, encoding="utf-8-sig") as f:
         text = f.read()

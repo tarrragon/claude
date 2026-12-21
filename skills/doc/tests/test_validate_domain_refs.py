@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from doc_system.commands.validate import execute
+from doc_system.commands.validate import EXIT_UNVERIFIED, execute
 from doc_system.core.file_locator import FileLocator
 from doc_system.core.tracking_schema import find_undeclared_domain_names
 
@@ -35,6 +35,13 @@ def _uc(root: Path, traverses: str) -> None:
         "---\nid: UC-01\ntitle: sample\nstatus: draft\n---\n# UC\n\n```yaml\nflow:\n"
         '  - id: "s1"\n    name: "step"\n    next: []\n    branch_from: null\n'
         f"    return_to: null\n    emits: []\n    consumes: []\n    traverses: {traverses}\n```\n",
+    )
+
+
+def _uc_without_flow(root: Path) -> None:
+    _write(
+        root, "docs/usecases/UC-01-sample.md",
+        "---\nid: UC-01\ntitle: sample\nstatus: draft\n---\n# UC\n\n沒有結構化 flow 區塊。\n",
     )
 
 
@@ -93,7 +100,7 @@ class TestSpecDependsOnDomains:
 
     def test_no_bundle_corpus_not_checked(self, tmp_path):
         _spec(tmp_path, "[ghost]")
-        assert _run(tmp_path, "SPEC-001") == 0
+        assert _run(tmp_path, "SPEC-001") == EXIT_UNVERIFIED
 
 
 class TestNoDomainMapReportsUnverified:
@@ -101,7 +108,7 @@ class TestNoDomainMapReportsUnverified:
 
     def test_spec_no_map_marks_unverified_not_passed(self, tmp_path, capsys):
         _spec(tmp_path, "[ghost]")
-        assert _run(tmp_path, "SPEC-001") == 0
+        assert _run(tmp_path, "SPEC-001") == EXIT_UNVERIFIED
         out = capsys.readouterr().out
         assert "未驗證" in out and "無 domain map" in out
         assert "通過: domain 引用" not in out
@@ -121,3 +128,34 @@ class TestNoDomainMapReportsUnverified:
         _domain_map(tmp_path, "alpha")
         _spec(tmp_path, "[ghost]")
         assert _run(tmp_path, "SPEC-001") == 1
+
+
+class TestAllApplicableChecksSkippedExitCode:
+    """全部適用檢查皆略過時 exit 3（未驗證）；部分通過部分略過仍 exit 0 並列略過項。"""
+
+    def test_spec_without_bundle_exits_unverified(self, tmp_path, capsys):
+        _spec(tmp_path, "[alpha]")
+        assert _run(tmp_path, "SPEC-001") == EXIT_UNVERIFIED
+        assert "沒有任何適用檢查被執行" in capsys.readouterr().out
+
+    def test_spec_with_bundle_all_declared_exits_zero(self, tmp_path, capsys):
+        _domain_map(tmp_path, "alpha")
+        _spec(tmp_path, "[alpha]")
+        assert _run(tmp_path, "SPEC-001") == 0
+        assert "沒有任何適用檢查被執行" not in capsys.readouterr().out
+
+    def test_uc_with_bundle_without_flow_exits_zero_listing_skip(self, tmp_path, capsys):
+        _domain_map(tmp_path, "alpha")
+        _uc_without_flow(tmp_path)
+        assert _run(tmp_path, "UC-01") == 0
+        out = capsys.readouterr().out
+        assert "通過: domain 引用宣告" in out
+        assert "略過: flow branch_from 結構" in out
+
+    def test_uc_without_bundle_without_flow_exits_unverified(self, tmp_path):
+        _uc_without_flow(tmp_path)
+        assert _run(tmp_path, "UC-01") == EXIT_UNVERIFIED
+
+    def test_uc_with_flow_without_bundle_exits_zero(self, tmp_path):
+        _uc(tmp_path, '["alpha"]')
+        assert _run(tmp_path, "UC-01") == 0

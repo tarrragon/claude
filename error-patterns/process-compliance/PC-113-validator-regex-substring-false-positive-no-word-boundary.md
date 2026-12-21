@@ -4,6 +4,9 @@ title: Validator regex 缺字邊界導致 substring 誤判 placeholder
 category: process-compliance
 severity: medium
 created: 2026-04-30
+related:
+  - id: IMP-LLM-022
+    kind: sibling
 ---
 
 # PC-113: Validator regex 缺字邊界導致 substring 誤判 placeholder

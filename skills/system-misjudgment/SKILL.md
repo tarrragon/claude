@@ -2,7 +2,7 @@
 name: system-misjudgment
 description: "以系統為索引的 AI 誤判檢查庫：記錄除錯、實機驗證時對系統行為的常見錯誤判讀、實際機制與可執行檢查方法。Use when: 除錯、實機驗證、觀測不到事件或 log、懷疑系統行為、否定結果（零事件、沒有 log、分支還在）要當證據前、誤判後要記錄。"
 metadata:
-  version: 1.9.2
+  version: 1.10.0
 ---
 
 # system-misjudgment：依「正在面對的系統」查已知誤判與檢查方法
@@ -28,6 +28,7 @@ error-patterns 依類別分目錄，查不到同一系統上的陷阱。本 skil
 | Riverpod provider 接線 | `references/riverpod-provider-wiring.md` | 測試綠但啟動報 provider 錯誤 |
 | Flutter 測試 binding（幀與時鐘） | `references/flutter-test-binding.md` | integration_test finder 找不到元件、時紅時綠、畫面停在 loading、疑似元件改名 |
 | Python os.path 平台實作（posixpath／ntpath） | `references/python-os-path-platform.md` | 在 macOS／Linux 模擬 Windows 路徑、反斜線、磁碟機代號、Windows 上守衛放行 |
+| Python re 的 Unicode `\w` 與 `\b` | `references/python-re-unicode-boundary.md` | 守衛對中文段落命中 0、詞界樣式放行、豁免名稱加後綴被放行 |
 | pytest rootdir 與 import 來源 | `references/pytest-rootdir-import.md` | 正向對照全綠、跨目錄樹跑測試檔、cwd 與 import 來源不一致 |
 | 子行程執行脈絡（cwd／環境變數）與 runtime 探針 | `references/subprocess-cwd-env-probe.md` | 探針判定符合但落點不同、hook 寫入位置與報告不符、探針產物被偵測器命中 |
 | zsh shell（macOS 預設 shell） | `references/zsh-shell.md` | 驗證命令無錯誤但判斷不成立、`$var:` 值被截斷、`echo` 顯示的反斜線變 tab、手動餵 hook 沒有輸出 |

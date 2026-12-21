@@ -2,6 +2,10 @@
 
 新到舊。版號權威為 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `version`、`doc_system/__init__.py` 的 `__version__`，四處須相等。規則見 `.claude/skills/skill-design-guide/references/writing-the-body.md`〈版號規則：合併時才取號〉。
 
+**Version**: 1.28.1（2026-12-21）— domain-map 範本 §2.5.3 到達類別與級別實例：註解寫明 FR 引用以 `SPEC-NNN FR-NN` 同列格式，事件流標定檢核（spec skill）只讀表格列，多 spec map 中列內無 SPEC id 的 FR 列為未驗證；範例列引用來源欄加 `SPEC-NNN FR-NN`。範本 2.5.2。CLI 行為不變。
+
+**Version**: 1.28.0（2026-12-21）— `doc validate` 新增結束碼 3（未驗證）：UC／SPEC 的全部適用檢查皆因前提不成立而略過時（如語料無 DomainBundle 的非 data-contract SPEC），輸出「未驗證」並 exit 3，原為 0；部分通過部分略過維持 exit 0 並列略過項。常數 `EXIT_UNVERIFIED` 定義於 `commands/validate.py`。框架 commit 守衛的 `doc validate` 結果解析同步把 3 視同通過。
+
 **Version**: 1.27.5（2026-12-05）— `references/external-workspace-spec.md` E2 列加 `skill-residue-exempt` 標記：`lib/command_lifecycle_messages.py` 相對於 ticket skill 的 ticket_system 目錄、檔案存在，推送前殘留檢查以專案根解析而誤判。內容不變。
 
 **Version**: 1.27.4（2026-12-04）— 文件：SKILL.md 由約 5586 tokens 收斂到第 2 層 5000 tokens 預算內。saas-tech-selection 銜接（接手表、前置檢查、domain map 調和、Spec→ticket 三方比對、CLAUDE.md 瘦身）與設計決策備註、審查記錄逐字外移到 `references/command-reference.md`，SKILL.md 留路由。CLI 行為不變。

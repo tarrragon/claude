@@ -2,7 +2,7 @@
 name: version-bootstrap
 description: "版本規劃波 orchestrator：把版本提案展開成可執行的 ticket，中間不漏教學比對。依序走提案清單與依賴檢查、spec、domain map、資料契約、教學比對、UC、地基波（僅 UI 版本）、紅燈測試、匯總建票；每步有 checkpoint，PM 確認才前進。觸發詞：規劃波、版本啟動、bootstrap、提案展開、建票、地基波。Do NOT use for 決定票屬於哪一版（用 version-sequencing）或地基逐維度盤點（用 foundation-design）。"
 metadata:
-  version: 1.7.12
+  version: 1.10.0
   category: engineering-workflow
 ---
 
@@ -24,7 +24,7 @@ metadata:
 | 2 | 建 spec 骨架、填 FR；UI 類提案過三項前置檢查 | spec 檔、UI 前置齊備 | 全部 |
 | 2.5 | Domain 規劃 | 每個 domain 一份 domain map | 全部 |
 | 2.6 | 資料契約產出（兩旗標皆否時合法跳過文件） | 資料契約文件或跳過理由 | 全部 |
-| 3 | 教學比對 | 維度 4 無高嚴重度偏移 | 全部 |
+| 3 | 教學比對 | blog 查詢已執行、查不到清單已送件或用戶決定不送；維度 4 無高嚴重度偏移 | 全部 |
 | 4 | 建 UC + traceability | UC 場景、映射無 TODO | 全部 |
 | 4.5 | 地基波：i18n → design-system → UX 審查 → 元件契約 → 元件庫 | 五塊各自的實作票與依賴 | **僅含 UI 提案的版本** |
 | 5 | 紅燈測試設計（5a 外圈、5b 內圈） | 紅燈測試規格 | 全部 |
@@ -79,7 +79,9 @@ uv run .claude/skills/version-bootstrap/scripts/check_proposal_dependencies.py -
 
 **選 (2) 移版時不得整包搬走**：提案在本版可能已留下 schema／DDL／契約級的殘留耦合，必須先盤點並在本版定形，否則兩個提案沒有真正解耦。六步盤點程序見 `references/version-shift-sop.md`。
 
-**Checkpoint**：PM 確認版本範圍——哪些提案納入本版、哪些延後；依賴檢查腳本無 `[WARNING]` 輸出，或警告已處理（移版且已跑完移版 SOP／補前置）。
+**可行性提案先探針**：提案屬「能不能做」時，進 Step 2 前依 `.claude/methodologies/pre-stage-understand-before-fix-methodology.md` 元素 3、4 做能力探針，結論與探針素材路徑寫進該提案文件（`docs/proposals/`），不展開成量測或建置設計。
+
+**Checkpoint**：PM 確認版本範圍——哪些提案納入本版、哪些延後；依賴檢查腳本無 `[WARNING]` 輸出，或警告已處理（移版且已跑完移版 SOP／補前置）；可行性提案的探針結論已寫進提案。
 
 ---
 
@@ -136,7 +138,16 @@ cp .claude/skills/doc/templates/domain-map-template.md docs/domain-map.md
 
 **被誰消費**：Step 5 測試設計依 domain map 逐 bundle 決定測試層（domain unit / data repository / presentation widget）；Step 6 建票依 domain / data / presentation 分層切分。
 
-**Checkpoint**：每個 domain 有 domain map；依賴方向底線經 import 鏈驗證；spec 全部 FR 在 FR→bundle 覆蓋表有歸屬（含標為非 domain 的 presentation / data FR）。
+**重驗 doc validate**：domain map 建好後，對本版每份 spec 與已存在的 UC 重跑 `doc validate`（本版新建的 UC 在 Step 4 才產出，不在本步驟範圍）。Step 2 時語料還沒有 domain map，domain 引用宣告必為略過；這裡是該檢查首次能執行的時點，理由見 `references/step-rationale.md`〈Step 2.5〉。
+
+```bash
+doc validate SPEC-{NNN}   # 本版每份 spec 各跑一次
+doc validate UC-{NN}      # 本版已存在的 UC 各跑一次
+```
+
+通過判準：結束碼為 0；非 data-contract 的 spec 與 UC 另須在輸出列有「通過: domain 引用宣告」（不是「略過」或「未驗證」）。data-contract spec 的通過輸出只印章節 schema 結果，以結束碼為準。結束碼 3 代表全部適用檢查仍被略過，通常是 domain map 未被語料讀到，修正後重跑；結束碼 1 依輸出列出的檔案與欄位修正 spec 或 domain map。
+
+**Checkpoint**：每個 domain 有 domain map；依賴方向底線經 import 鏈驗證；spec 全部 FR 在 FR→bundle 覆蓋表有歸屬（含標為非 domain 的 presentation / data FR）；本版每份 spec 與已存在的 UC 重跑 `doc validate`，domain 引用宣告列為通過且結束碼為 0。
 
 ---
 
@@ -163,7 +174,18 @@ cp .claude/skills/doc/templates/data-contract-template.md docs/spec/{domain}/{na
 
 ### Step 3：教學比對（需人工填內容）
 
-**動作**：對每份完成的 spec 執行 `/spec validate`（Full 模式，含維度 4 教學一致性）。
+**動作**：
+
+1. 派 `dill-blog-researcher`，以本版 spec 與 UC 涉及的領域名詞與技術名查 blog，確認是否已有對應的定義、取捨或實測紀錄。
+2. 對每份完成的 spec 執行 `/spec validate`（Full 模式，含維度 4 教學一致性）。
+
+**查詢結果去向**：
+
+| 代理人回報 | 處置 |
+|-----------|------|
+| 命中段落 | 段落與出處 URL 寫進對應 spec；與 spec 不一致時照下方「偏移」處理 |
+| 查不到清單 | 每一項都是教學缺口。以 `teaching-sync` skill 的 `submit` 送到 blog issue（材料照該 skill 的 `templates/blog-material.md` 寫）：先跑 `--dry-run`，送出前取得用戶同意（公開 issue 收不回），送件時以 `--source-ticket` 帶本版規劃票，issue 號會回寫到該票 |
+| 「未查 blog：工具不可用」 | 不當成查不到，不送缺口；Checkpoint 記錄「blog 查詢 skipped：工具不可用」，其餘照維度 4 的既有降級條款 |
 
 **前置**：確認 CLAUDE.md 是否含「教學模組對應表」章節。
 - 有此表且列出對應模組 → 依下方 PM 工作處理維度 4 掃描結果
@@ -171,9 +193,9 @@ cp .claude/skills/doc/templates/data-contract-template.md docs/spec/{domain}/{na
 
 **PM 工作**（CLAUDE.md 有教學模組對應表時）：
 - 偏移（高/中）：對齊教學設計或先在 blog 補完
-- 教學缺口：在 blog 對應模組補完後再回來；無法立即補完時登記到 `docs/sync-pending.md`（`teaching-sync` skill 維護的 SOT，見該 skill〈sync-pending 是 SOT〉），標記優先級（P0/P1/P2），不以口頭記憶取代
+- 教學缺口：與上表「查不到清單」同一條路徑，以 `teaching-sync` 的 `submit` 送到 blog issue，不以口頭記憶取代
 
-**Checkpoint**：CLAUDE.md 有教學模組對應表時，維度 4 無高嚴重度偏移，教學缺口已處理或已登記於 `docs/sync-pending.md`；CLAUDE.md 無教學模組對應表時，`/spec validate` 已輸出「維度 4 skipped：無教學模組對應表」。
+**Checkpoint**：blog 查詢已執行，查不到清單已送件或已取得用戶不送的決定；若工具不可用，已記錄「blog 查詢 skipped：工具不可用」。CLAUDE.md 有教學模組對應表時，維度 4 無高嚴重度偏移；無此表時，`/spec validate` 已輸出「維度 4 skipped：無教學模組對應表」。
 
 ---
 

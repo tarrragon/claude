@@ -49,6 +49,8 @@
 - 發生 1 次但影響大（阻擋 > 1 小時）→ 建議寫入規範
 - 純一次性問題 → 記錄在 error-pattern 即可
 
+**證據來源標註**：每項經驗素材標明證據來源為「已觀測」或「只有推導」，已觀測者寫出來源（回報者原文、真實使用資料、以回報者形狀重現的實驗）。兩者的定義以 `.claude/methodologies/pre-stage-understand-before-fix-methodology.md`〈推導形狀與已觀測形狀〉為準，本檔不另寫。標註結果是 Step 4 分流的輸入。
+
 ### Step 2 補充：零派發盤點
 
 **規則**：連續兩個 minor 版本零派發的代理人，在版本回顧列出，並逐名判定 active、reserve 或退役。
@@ -69,7 +71,7 @@
 
 ### Step 3: 多視角審查檢討結論
 
-以 `/parallel-evaluation` 情境 F（結論審查）審查 Step 2 的分類與評估結果，審查三問聚焦：證據是否支撐「重複發生」的判定、是否漏列本版的經驗素材、目標文件的分類是否正確。
+以 `/parallel-evaluation` 情境 F（結論審查）審查 Step 2 的分類與評估結果，審查問題聚焦：證據是否支撐「重複發生」的判定、是否漏列本版的經驗素材、目標文件的分類是否正確、判為承諾未達成者有無回報者原文或真實資料佐證（只有推導者依 Step 4 改列）。
 
 **產出位置**：審查結論寫入版本工作日誌主檔 `docs/work-logs/v{major}/v{major.minor}/v{version}/v{version}-main.md` 的〈版本檢討〉段，連同 Step 2 的分類表。審查發現依 `.claude/rules/core/quality-baseline.md` 規則 5 建票。
 
@@ -84,11 +86,14 @@ ticket create --version {目標版本} \
   --action "更新" --target "{具體規範文件名}" --type DOC
 ```
 
-| 改善項性質 | 目標版本 |
-|-----------|---------|
-| 承諾未達成 | 下一個 patch |
-| 改善、技術債 | 下一個 minor 的候選池 |
-| 框架問題（consumer 專案） | canonical framework issue，不建本地票 |
+| 改善項性質 | 證據來源（Step 2 標註） | 目標版本 |
+|-----------|----------------------|---------|
+| 承諾未達成 | 已觀測 | 下一個 patch |
+| 承諾未達成 | 只有推導 | 下一個 minor 的候選池；該版規劃期先以真實使用資料查基本率，查到已觀測形狀時改列下一個 patch |
+| 改善、技術債 | 不限 | 下一個 minor 的候選池 |
+| 框架問題（consumer 專案） | 不限 | canonical framework issue，不建本地票 |
+
+**Why**：只有推導的「承諾未達成」若取得 patch 優先序，會排在已觀測的同類缺陷之前，而已觀測的傷害反而沒被檢討捕捉。**Consequence**：patch 由推導需求觸發，規劃期查證後修法常需整個改向。**Action**：依證據來源欄分流；推導項進候選池時，在票面寫出待查的真實資料範圍。
 
 ### Step 5: 執行和驗證
 
@@ -138,6 +143,7 @@ ticket create --version {目標版本} \
 
 **Last Updated**: 2026-11-25
 **Version**: 1.2.0 - 新增〈Step 2 補充：零派發盤點〉：連續兩個 minor 零派發的代理人在版本回顧列出並判定 active／reserve／退役，資料來源含本 repo 派發紀錄與 consumer 端觀測；檢查清單同步新增一列（350 S5）。
-**Last Updated**: 2026-11-09
+**Last Updated**: 2026-12-21
+**Version**: 1.2.0 - Step 2 加證據來源標註（已觀測／只有推導，定義引用前置階段方法論〈推導形狀與已觀測形狀〉）；Step 3 審查問題補「承諾未達成有無回報者原文或真實資料佐證」；Step 4 分流表加證據來源欄，只有推導的承諾未達成改進下一個 minor 候選池並先查基本率
 **Version**: 1.1.0 - 觸發時機改以 version-progression〈兩期〉〈版本生命週期〉為正本：條件改為版本契約必要的票（scope_blocker）全部終態、其餘未完成票去向已定，取代「所有功能 Ticket 完成」；流程新增 Step 3 parallel-evaluation 情境 F 審查檢討結論，產出寫入版本工作日誌主檔〈版本檢討〉段；改善 Ticket 改依凍結分流建在目標版本，不在本版完成（讓本版跑不起來者除外）。
 **Version**: 1.0.0 - 初版

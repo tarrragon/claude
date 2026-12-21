@@ -73,7 +73,13 @@ class TestParseValidateOutput:
         assert not result.ok
 
     def test_unknown_rc_is_cli_failure(self):
-        assert not dv.parse_validate_output(3, "").ok
+        assert not dv.parse_validate_output(4, "").ok
+
+    def test_rc3_unverified_is_pass_without_errors(self):
+        """rc=3（全部適用檢查略過）不是 CLI 失敗，也沒有驗證錯誤；與 rc=4 對照。"""
+        result = dv.parse_validate_output(3, "未驗證: SPEC-001 沒有任何適用檢查被執行\n")
+        assert result.ok and result.errors == frozenset()
+        assert not dv.parse_validate_output(4, "").ok
 
     def test_rc2_counts_as_error(self):
         result = dv.parse_validate_output(2, "無法解析 frontmatter: x.md\n")

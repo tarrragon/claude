@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from doc_system.commands.validate import execute
+from doc_system.commands.validate import EXIT_UNVERIFIED, execute
 from doc_system.core.file_locator import FileLocator
 
 
@@ -73,7 +73,8 @@ class TestSpecNonDataContractOutput:
     def test_lists_passed_checks_then_keeps_route_hint(self, tmp_path, capsys):
         self._spec(tmp_path)
         code, out = _run(tmp_path, "SPEC-001", capsys)
-        assert code == 0
+        # 語料無 DomainBundle：唯一適用檢查略過，結束碼為未驗證；輸出結構不變
+        assert code == EXIT_UNVERIFIED
         assert "已執行" in out and "domain 引用" in out
         assert "/spec validate" in out
         assert out.index("已執行") < out.index("/spec validate")
@@ -118,7 +119,8 @@ class TestOutputMatchesWhatRan:
     def test_e2_uc_without_flow_block_flow_checks_not_listed_as_passed(self, tmp_path, capsys):
         _write(tmp_path, "docs/usecases/UC-01-sample.md", "---\nid: UC-01\ntitle: s\nstatus: draft\n---\n# UC\n")
         code, out = _run(tmp_path, "UC-01", capsys)
-        assert code == 0
+        # 無 DomainBundle 且無 flow 區塊：全部適用檢查略過，結束碼為未驗證
+        assert code == EXIT_UNVERIFIED
         passed = _passed_section(out)
         assert "branch_from" not in passed and "next" not in passed
         assert "略過" in out and "flow" in out

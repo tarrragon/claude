@@ -2,6 +2,8 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.10.0 — 新增系統檔 `references/python-re-unicode-boundary.md`（PRE-1：守衛樣式以 `\b` 作詞界，對中文緊鄰的目標字串命中 0 筆，被讀成輸入乾淨），系統索引表補一列。來源 IMP-LLM-022。
+
 **Version**: 1.9.2 — 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
 
 **Version**: 1.9.1 — `references/agent-type-not-found.md` AGT-1 實際機制欄補：清單也可能在 session 執行中途縮小（不需 /clear、/compact 或重開），「剛才還派得出去」不能排除本條

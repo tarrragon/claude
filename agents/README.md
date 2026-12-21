@@ -115,6 +115,7 @@ parallel-evaluation 情境的常駐委員分兩類，詳見 `.claude/skills/para
 | thyme-python-developer | Python 開發 |
 | framework-issue-curator | Framework issue 區段策展 |
 | impeccable-manual-edit-applier | Impeccable live 手動文案編輯套用 |
+| dill-blog-researcher | blog 唯讀查詢（取捨、事後檢討、實測紀錄出處） |
 
 > DEPRECATED 代理人（john-carmack, memory-network-builder）已在各自檔案開頭標注，已自 registry 移除，不列入上表。`language-agent-template` 是範本，不登記。
 

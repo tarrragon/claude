@@ -2,6 +2,8 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 0.10.0 — Core Principles 新增〈0. 先判答案形狀，再展開〉：可行性／量測／建置三種答案形狀分流，可行性只做能力探針；完整元素引用前置階段方法論（portability-allow 專案落地指標），本 skill 不另寫。觸發路由加「能不能做 X」一列。
+
 **Version**: 0.9.1 — 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
 
 **Version**: 0.9.0 — 內文的優化、在線、補丁依所指換成台灣用語（最佳化、強化、改善；線上、在線上、同時執行；修補、修補檔、更新檔）。

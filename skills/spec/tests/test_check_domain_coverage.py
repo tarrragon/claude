@@ -2329,3 +2329,162 @@ def test_event_flow_own_spec_label_clears_hit():
     """正向對照：SPEC-101 的 FR-03 已標定，其命中消失。"""
     domain_map = _EF_TABLE_HEAD + "| toast | 通知 | 推送型 | 不可棄 | SPEC-101 FR-03 |\n"
     assert cdc.check_event_flow_labeling_union(_ef_spec("SPEC-101"), [domain_map]) == []
+
+
+# --- 事件流標定：以表格列為歸屬載體（3.9.2，issue #107 殘留） ---
+
+def _ef_map(rows, frontmatter="", heading=""):
+    """到達級別子表 fixture：標題用範本字面，rows 為表格列（不含表頭）。"""
+    fm = f"---\n{frontmatter}\n---\n" if frontmatter else ""
+    return fm + heading + _EF_TABLE_HEAD + "".join(f"{row}\n" for row in rows)
+
+
+def _ef_eval(spec_id, maps):
+    return cdc.evaluate_event_flow_labeling(_ef_spec(spec_id), maps)
+
+
+def test_event_flow_heading_spec_row_without_id_in_multi_spec_map_is_unverified():
+    """紅輸入：SPEC id 只寫在上層標題、列內只寫 FR-03，map 服務多個 spec；不計給受檢 spec，列為未驗證。"""
+    domain_map = _ef_map(["| toast | 通知 | 推送型 | 不可棄 | FR-03 |"],
+                         frontmatter="source_specs: [SPEC-001, SPEC-002]", heading="# SPEC-002 事件流\n")
+    result = _ef_eval("SPEC-001", [domain_map])
+    assert result.unverified == [3]
+    assert result.missing == []
+
+
+def test_event_flow_unverified_also_when_source_specs_absent_but_file_has_attribution():
+    """檔內已有他 spec 的歸屬、未宣告 source_specs：無 id 的列同樣列為未驗證。"""
+    domain_map = _ef_map(["| toast | 通知 | 推送型 | 不可棄 | SPEC-002 FR-01 |",
+                          "| toast | 通知 | 推送型 | 不可棄 | FR-03 |"])
+    result = _ef_eval("SPEC-001", [domain_map])
+    assert result.unverified == [3] and result.missing == []
+
+
+def test_event_flow_row_with_own_spec_id_clears_hit():
+    """正向對照：列內寫受檢 spec 的 SPEC id，命中消失，不列未驗證。"""
+    domain_map = _ef_map(["| toast | 通知 | 推送型 | 不可棄 | SPEC-001 FR-03 |"],
+                         frontmatter="source_specs: [SPEC-001, SPEC-002]")
+    result = _ef_eval("SPEC-001", [domain_map])
+    assert result.missing == [] and result.unverified == []
+
+
+def test_event_flow_single_spec_map_row_without_id_counts_for_that_spec():
+    """source_specs 單值：列內無 id 的 FR 計給該 spec；換成他 spec 時不計給受檢 spec（對照）。"""
+    row = ["| toast | 通知 | 推送型 | 不可棄 | FR-03 |"]
+    own = _ef_eval("SPEC-001", [_ef_map(row, frontmatter="source_specs: [SPEC-001]")])
+    assert own.missing == [] and own.unverified == []
+    other = _ef_eval("SPEC-001", [_ef_map(row, frontmatter="source_specs: [SPEC-002]")])
+    assert other.missing == [3] and other.unverified == []
+
+
+def test_event_flow_map_without_any_attribution_counts_for_checked_spec():
+    """檔內無任何歸屬、未宣告 source_specs：相容語意，計給受檢 spec。"""
+    result = _ef_eval("SPEC-001", [_ef_map(["| toast | 通知 | 推送型 | 不可棄 | FR-03 |"])])
+    assert result.missing == [] and result.unverified == []
+
+
+_GUITAR_LIKE_MAP = (
+    "---\nsource_specs: [SPEC-005, SPEC-006, SPEC-007]\n---\n"
+    "## 2.5. 通道與協調圖\n"
+    "### 2.5.3 到達類別與級別實例\n\n"
+    "| 通道 | 事件/請求 | 到達類別 | 級別 | 引用來源 |\n"
+    "|---|---|---|---|---|\n"
+    "| 音訊輸出 | 練習播放中的節拍器 click | 自發型（排程器預約） | 可棄 | SPEC-006 FR-06、FR-14 |\n"
+    "| 音訊輸出 | 編輯頁試聽 | 等待型（使用者按鈕） | 可棄 | SPEC-005 FR-23 |\n\n"
+    "**仲裁規則（目標邊界，非現況）**：practice 已由 SPEC-006 FR-11、FR-13 涵蓋；"
+    "editor 試聽由 SPEC-005 FR-23 涵蓋。\n\n"
+    "## 3. Bundle 界定表\n"
+)
+
+
+def test_event_flow_prose_after_table_is_not_labeling():
+    """紅輸入：子表後散文提到的 FR 不算標定（guitar_practice 子表結構）；同列寫 id 的列仍算（對照）。"""
+    spec = ("---\nid: SPEC-006\n---\n"
+            "### FR-06: 節拍器\n排程 click。\n"
+            "### FR-11: 離頁停止\n進背景時停止播放並通知。\n")
+    result = cdc.evaluate_event_flow_labeling(spec, [_GUITAR_LIKE_MAP])
+    assert result.missing == [11]
+    assert result.unverified == []
+
+
+def test_event_flow_missing_spec_id_warns_on_stderr(capsys):
+    """取不到 spec 識別時 stderr 印 WARNING，仍只讀表格列。"""
+    spec = "### FR-03: 掃描完成通知\n發送通知。\n"
+    domain_map = _ef_map(["| toast | 通知 | 推送型 | 不可棄 | SPEC-002 FR-03 |"])
+    assert cdc.evaluate_event_flow_labeling(spec, [domain_map]).missing == []
+    assert "WARNING" in capsys.readouterr().err
+
+
+def test_event_flow_spec_id_present_has_no_warning(capsys):
+    """對照：取得到 spec 識別時不印 WARNING。"""
+    _ef_eval("SPEC-001", [_ef_map(["| toast | 通知 | 推送型 | 不可棄 | SPEC-001 FR-03 |"])])
+    assert "WARNING" not in capsys.readouterr().err
+
+
+def test_main_event_flow_prints_unverified_section_with_remedy(tmp_path, monkeypatch, capsys):
+    """CLI：未驗證另段輸出並附補法（同列寫 SPEC id），不併入未標定清單。"""
+    monkeypatch.chdir(tmp_path)
+    spec = tmp_path / "SPEC-001.md"
+    spec.write_text("---\nid: SPEC-001\n---\n### FR-03: 掃描完成通知\n發送通知。\n", encoding="utf-8")
+    domain_map = tmp_path / "domain-map.md"
+    domain_map.write_text(
+        _ef_map(["| toast | 通知 | 推送型 | 不可棄 | FR-03 |"],
+                frontmatter="source_specs: [SPEC-001, SPEC-002]") + "\n## 7. 覆蓋\n| SPEC-001 FR-03 | x |\n",
+        encoding="utf-8")
+    rc = cdc.main([str(spec), "--domain-map", str(domain_map), "--check-event-flow-labeling"])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "未驗證" in out and "FR-03" in out
+    assert "SPEC-001 FR-03" in out  # 補法示範同列格式
+    assert "事件流標定檢核發現" not in out
+
+
+# --- 事件流標定：spec 內的到達類別與級別指派表（3.9.2-W1-495） ---
+
+_NO_LABEL_MAP = _EF_TABLE_HEAD + "| toast | 其他事件 | 推送型 | 可棄 | SPEC-009 FR-01 |\n"
+
+
+def _spec_with_table(rows):
+    """spec 含 §2.14 形狀的指派表（標題字面含「到達類別與級別」），rows 為表格列。"""
+    return ("---\nid: SPEC-003\n---\n"
+            "### FR-03: 掃描完成通知\n發送通知。\n"
+            "## 2. 設計\n"
+            "### 2.14 注意力通道的到達類別與級別指派表\n"
+            "| # | 提示訊息／事件 | 到達類別 | 級別 | 引用 |\n"
+            "|---|---|---|---|---|\n"
+            + "".join(f"{row}\n" for row in rows)
+            + "### 2.15 讓步規則\n內文提到 FR-05 不算標定。\n")
+
+
+def test_event_flow_spec_table_labels_fr_without_map_labeling():
+    """紅輸入：map 無標定，spec 內指派表的列標定了 FR-03，該 FR 不列為未標定。"""
+    spec = _spec_with_table(["| 1 | 掃描完成 | 自發型 | 可棄 | FR-03 |"])
+    result = cdc.evaluate_event_flow_labeling(spec, [_NO_LABEL_MAP])
+    assert result.missing == [] and result.unverified == []
+
+
+def test_event_flow_spec_table_row_with_own_spec_id_labels_fr():
+    """spec 內的列寫受檢 spec 的 SPEC id 時同樣計入。"""
+    spec = _spec_with_table(["| 1 | 掃描完成 | 自發型 | 可棄 | SPEC-003 FR-03 |"])
+    assert cdc.evaluate_event_flow_labeling(spec, [_NO_LABEL_MAP]).missing == []
+
+
+def test_event_flow_spec_table_row_for_other_spec_not_counted():
+    """正向對照：spec 內的列寫他 spec 的 FR 時不計給受檢 spec。"""
+    spec = _spec_with_table(["| 1 | 掃描完成 | 自發型 | 可棄 | SPEC-001 FR-03 |"])
+    assert cdc.evaluate_event_flow_labeling(spec, [_NO_LABEL_MAP]).missing == [3]
+
+
+def test_event_flow_spec_without_table_unchanged():
+    """spec 內無到達類別與級別表時，行為與只讀 map 相同。"""
+    spec = _ef_spec("SPEC-003")
+    assert cdc.evaluate_event_flow_labeling(spec, [_NO_LABEL_MAP]).missing == [3]
+    labeled_map = _EF_TABLE_HEAD + "| toast | 通知 | 推送型 | 不可棄 | SPEC-003 FR-03 |\n"
+    assert cdc.evaluate_event_flow_labeling(spec, [labeled_map]).missing == []
+
+
+def test_event_flow_spec_table_prose_not_labeling():
+    """spec 內指派表所在章節的散文不算標定（與 map 子表同一規則）。"""
+    spec = _spec_with_table(["| 1 | 掃描完成 | 自發型 | 可棄 | SPEC-001 §5 |"]).replace(
+        "### 2.15 讓步規則\n", "表後說明：FR-03 已由本表涵蓋。\n### 2.15 讓步規則\n")
+    assert cdc.evaluate_event_flow_labeling(spec, [_NO_LABEL_MAP]).missing == [3]

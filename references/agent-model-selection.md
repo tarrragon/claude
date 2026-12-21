@@ -67,6 +67,7 @@ claude -p "派發 subagent_type=<agent>，prompt：『唯讀探針，不呼叫�
 | basil-hook-architect | Hook 腳本實作 |
 | thyme-documentation-integrator | 文件整合與衝突修正 |
 | impeccable-manual-edit-applier | 套用手動文字修改批次 |
+| dill-blog-researcher | blog 唯讀查詢與原文摘錄 |
 | sumac-system-engineer | 環境建置與編譯除錯 |
 | mint-format-specialist | 格式與 Lint 批量修正 |
 | language-agent-template | 範本：實例化的語言代理人為實作角色，預設值隨範本傳遞 |
