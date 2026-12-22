@@ -127,6 +127,8 @@ git branch -d {branch-name}
 
 **目的**：任務切換（切換到下一個 ticket）
 
+**下一張票**：由 PM 依 `.claude/pm-rules/work-selection-priority.md`〈選票：只讀欄位排序〉選定。提問只問 session 怎麼接續，不問先做哪一張。
+
 → **AskUserQuestion #11b**（選項與 CLI 命令詳見 `.claude/references/askuserquestion-scene-details.md` 場景 11）
 
 ---
@@ -317,5 +319,6 @@ ticket handoff --gc --execute
 
 ---
 
-**Last Updated**: 2026-03-23
+**Last Updated**: 2026-12-22
+**Version**: 1.7.0 - 情境 B 寫明下一張票由 PM 依 `work-selection-priority.md` 選定，提問只問 session 怎麼接續
 **Version**: 1.6.0 - 情境 C 重構為三步驟流程（先審查→建立 Ticket→後路由），明確禁止跳過審查

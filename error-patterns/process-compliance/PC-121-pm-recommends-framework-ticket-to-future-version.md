@@ -23,7 +23,7 @@ related:
 - **框架問題的合法收件方已改變**：本 PC 撰寫時，框架 ticket 只能落在本地版本（active 或 planned 二選一）。現行規則下，抽象可攜、根源在 `.claude/` 通用資產的框架問題改路由至 canonical framework issue（見 `framework-issue` skill〈決策入口〉），不再是「該放 active 還是 planned」的二選一問題；只有該問題在本 consumer 的落地實作票才回頭建本地票。
 - **防護目的由新機制滿足**：本 PC 意圖避免「重要框架改善被延後執行」。此目的現由「執行資格與版本狀態解耦」直接滿足——票一旦建立（無論掛哪個版本），即可立即 claim 執行，不需要靠「禁止放 planned 版本」這條規則來保證不被延後。
 
-新規則見 `.claude/pm-rules/version-progression.md`〈版本生命週期〉與〈強制規則〉；`.claude/pm-rules/pm-quality-baseline.md` 規則 6.1 已同步補「已由 scope 凍結模型部分取代」註記。
+新規則見 `.claude/pm-rules/version-progression.md`〈版本生命週期〉與〈強制規則〉；`.claude/pm-rules/pm-quality-baseline.md` 規則 6 與 6.1 已改寫（2026-12-22）：框架問題發現當下建票，版本與先後和其他票相同，依版本生命週期與 `.claude/pm-rules/work-selection-priority.md` 決定，不再要求一律建在 active 版本。下文引用的規則 6「框架修改優先於專案進度」是舊條文。
 
 ---
 

@@ -2439,7 +2439,7 @@ def test_main_event_flow_prints_unverified_section_with_remedy(tmp_path, monkeyp
     assert "事件流標定檢核發現" not in out
 
 
-# --- 事件流標定：spec 內的到達類別與級別指派表（3.9.2-W1-495） ---
+# --- 事件流標定：spec 內的到達類別與級別指派表 ---
 
 _NO_LABEL_MAP = _EF_TABLE_HEAD + "| toast | 其他事件 | 推送型 | 可棄 | SPEC-009 FR-01 |\n"
 

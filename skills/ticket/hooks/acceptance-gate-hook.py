@@ -71,6 +71,7 @@ from lib import (
 from lib.hook_base import get_shared_state_root
 from lib.hook_messages import GateMessages, CoreMessages, AskUserQuestionMessages, format_message
 from lib.git_command_parse import parse_command_statements
+from lib.work_selection_order import DISPLAY_LIMIT
 from lib.ticket_id_pattern import SEARCH_WITH_SUFFIX_RE
 from lib.ticket_command_parse import (
     COMPLETE_VERBS,
@@ -95,6 +96,7 @@ from acceptance_checkers import (
     check_execution_log_filled,
     check_ana_has_spawned_tickets,
     find_pending_sibling_tickets,
+    rank_sibling_tickets,
     check_multi_view_status,
     filter_error_patterns_by_ticket_scope,
     check_custom_h2_sections,
@@ -988,6 +990,31 @@ def build_unevaluated_checklist(task_type: str, should_block: bool) -> List[str]
     return items
 
 
+def _build_handoff_reminder(
+    ticket_id: str,
+    siblings: List[str],
+    project_dir: Path,
+    logger,
+) -> Optional[str]:
+    """場景 #9 提醒文字；讀票或排序失敗時回 None（fail-open，不影響放行結果）。"""
+    try:
+        ranked = rank_sibling_tickets(ticket_id, siblings, project_dir, logger)
+    except Exception as exc:
+        logger.warning(f"選票排序失敗，略過場景 #9 提醒: {exc}", exc_info=True)
+        sys.stderr.write(f"[acceptance-gate] 選票排序失敗，略過場景 #9 提醒: {exc}\n")
+        return None
+
+    if not ranked:
+        return AskUserQuestionMessages.HANDOFF_ALL_BLOCKED_REMINDER.format(
+            sibling_count=len(siblings)
+        )
+    return AskUserQuestionMessages.HANDOFF_DIRECTION_REMINDER.format(
+        sibling_count=len(siblings),
+        sibling_list="\n".join(f"  - {sid}" for sid in ranked[:DISPLAY_LIMIT]),
+        next_ticket_id=ranked[0],
+    )
+
+
 def generate_hook_output(
     ticket_id: str,
     check_result: AcceptanceCheckResult,
@@ -1237,19 +1264,12 @@ def generate_hook_output(
         and len(check_result.pending_sibling_tickets) >= 2
         and not is_subagent
     ):
-        sibling_list_formatted = "\n".join(
-            f"  - {sibling_id}"
-            for sibling_id in check_result.pending_sibling_tickets
+        reminder_msg = _build_handoff_reminder(
+            ticket_id, check_result.pending_sibling_tickets, project_dir, logger
         )
-        reminder_msg = AskUserQuestionMessages.HANDOFF_DIRECTION_REMINDER.format(
-            sibling_count=len(check_result.pending_sibling_tickets),
-            sibling_list=sibling_list_formatted,
-            # 模板範例指令需要一個具體建議票號；本分支已保證
-            # len(pending_sibling_tickets) >= 2，取第一個作為建議的下一張票
-            next_ticket_id=check_result.pending_sibling_tickets[0],
-        )
-        context_parts.append(reminder_msg)
-        logger.info(f"新增場景 #9 (Handoff 方向) 提醒，sibling 數量: {len(check_result.pending_sibling_tickets)}")
+        if reminder_msg:
+            context_parts.append(reminder_msg)
+            logger.info(f"新增場景 #9 (Handoff 方向) 提醒，sibling 數量: {len(check_result.pending_sibling_tickets)}")
 
     # 優先級 4：complete 流程提醒（驗收方式，場景 #1）
     # subagent 環境略過理由同上。

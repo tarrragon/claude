@@ -2,6 +2,15 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`、`ticket_system/__init__.py` 的 `__version__`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 2.55.7（2026-12-22）— 行為變更（tarrragon/claude#192）：
+- complete 前後的下一張票建議改依 `.claude/pm-rules/work-selection-priority.md`〈選票：只讀欄位排序〉：先排除仍有未完成前置的票，再依 P0、`scope_blocker`、priority、擋住的未完成票數、票號排序。acceptance-gate 場景 #9 與 CLI 同 Wave 建議共用 `.claude/lib/work_selection_order.py`（`hooks/acceptance-gate-hook.py`、`ticket_system/commands/lifecycle.py`）。
+- 場景 #9 提示只列前幾張並附 pending 總數；complete 相關提示不再要求用 AskUserQuestion 讓用戶選票。complete 的放行與阻擋結果不變；排序失敗時略過該建議並寫 stderr 與日誌。
+- CLI 印「任務鏈全部完成」時，仍有建議即一併印出。原本提早返回，沒有 `chain` 欄位的票看不到建議。
+- 自動 handoff 取同 Wave 建議時，對象改為排序第一張；同 Wave 票全部被擋時不建 handoff。
+- 文件：`SKILL.md` 無參數啟動流程改由 PM 依同一判準選票，不列選項問用戶；`references/track-command-query.md` 註明 runqueue 的輸出順序不等於選票順序，並移除衍生票優先的說法。
+
+測試：新增 `tests/test_complete_next_step_order.py`（含 P0、`scope_blocker`、被擋票與跨版本前置的對照）。
+
 **Version**: 2.55.6（2026-12-22）— 修正（tarrragon/claude#55）：
 - `ticket show` 以完整 ID 內的版本查票。原本一律用活躍版本，非活躍版本的票回報找不到；版本來源改為依序取 `--version`、ID 內版本、活躍版本，與 `ticket track` 一致（`ticket_system/commands/show.py`）。
 - 提交後的共用 index 同步改用 NUL 分隔輸入。原本以換行分隔，Windows 將換行寫成 CRLF，git 略過該路徑卻回報成功；`update-index` 印出 `Ignoring path` 而結束碼為 0 時改視為同步失敗並輸出既有警告（`ticket_system/lib/git_ops.py`）。Windows 行為只在 macOS 以替身模擬驗證。

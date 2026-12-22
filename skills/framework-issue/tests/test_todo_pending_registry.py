@@ -5,6 +5,7 @@ registry_path() 皆以 project_root 引數顯式指定 tmp_path，避免真實 g
 subprocess 呼叫或觸碰開發者本機的 .claude/state/。
 """
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -16,6 +17,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import todo_pending_registry as registry  # noqa: E402
+from lib import state_write_ledger as ledger  # noqa: E402
 from lib.hook_base import get_shared_state_root  # noqa: E402
 
 
@@ -166,6 +168,28 @@ def test_sync_section_rows_swallows_oserror_without_raising(tmp_path, monkeypatc
 
 
 # --- 回歸：cwd 在 linked worktree 時，傳入根優先（不被改寫到主 repo） ---
+
+
+# --- 寫入登記：合併閘門以此判定變動來自哪個行程 ---
+
+
+def test_sync_registers_linked_hashes(tmp_path):
+    path = registry.registry_path(tmp_path)
+    registry.sync_section_rows(33, "owner-1", [_row()], "t1", tmp_path)
+    registry.sync_section_rows(34, "owner-1", [_row()], "t2", tmp_path)
+    _, entries = ledger.read_entries(tmp_path, 0)
+    assert [e["file"] for e in entries] == [path.name, path.name]
+    assert entries[0]["before"] is None
+    assert entries[1]["before"] == entries[0]["after"]
+    assert entries[1]["after"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_register_failure_does_not_block_sync(tmp_path, capsys):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "logs").write_text("不是目錄", encoding="utf-8")
+    assert registry.sync_section_rows(33, "owner-1", [_row()], "t1", tmp_path) == (1, 0)
+    assert len(registry.pending_entries(tmp_path)) == 1
+    assert "狀態檔寫入登記失敗" in capsys.readouterr().err
 
 
 def _git(repo: Path, *args: str) -> None:

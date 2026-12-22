@@ -543,45 +543,17 @@ ANA 結論要求的落地，不可建立為無血緣的兄弟票；血緣怎麼�
 
 ---
 
-## ANA 衍生 Ticket Priority 繼承（強制）
+## ANA 衍生 Ticket 的 Priority 判定（強制）
 
-> **來源**：PC-075 下游傳播路徑軸 B — 無 priority 繼承規則時，P1 ANA 衍生 P2 IMP 造成「P1 分析結論的落地執行卻被排在其他 P1 後面」的語意矛盾。
+**衍生 Ticket（children 或 spawned）依自己的條件判定 priority，不繼承 source ANA**。條件與寫回欄位見 `.claude/pm-rules/work-selection-priority.md`〈兩軸條件〉與〈分診：判象限並寫回〉，本節不重寫。
 
-**預設繼承規則**：
+**Why**：分析急不急，與它的每一項落地急不急，是兩件事。**Consequence**：一律繼承時，衍生鏈的每一層都取得來源的 priority，擋住發版的票反而排在後面；但不繼承又不寫去向，分析結論會無人落地（PC-075）。
 
-| ANA 類型 | 衍生 Ticket（children 或 spawned）預設 priority |
-|---------|----------------------------------------|
-| 防護性 ANA（結論需要 IMP 落地才算解決） | **繼承 source ANA 的 priority** |
-| 純研究性 ANA（結論是知識產出，無需落地） | 衍生 Ticket 視實際需求獨立指定 |
+**Action**（PM 建立 ANA 衍生 Ticket 時）：
 
-**Why**：防護性 ANA 的衍生 Ticket 承載「分析結論的落地責任」，若 priority 降級，runqueue 排序會將結論落地推遲至其他同 priority 任務之後，違反「分析急迫性 → 落地急迫性」的邏輯延續。
-
-**降級條件**：
-
-衍生 Ticket 僅在以下情境可降級 priority：
-
-| 降級情境 | 範例 | 必要條件 |
-|---------|------|---------|
-| 非阻塞性優化 | 補強性 hook、增量提示、nice-to-have 功能 | ticket body 明示「降級理由」段落 |
-| 已有替代防護 | 其他 spawned Ticket 已覆蓋主要風險，本項為補強 | 引用替代防護的 Ticket ID |
-| 跨版本延後 | 本版本 scope 外，但保留追蹤 | 明示目標版本 |
-
-**降級明示要求**：
-
-降級 priority 的衍生 Ticket 必須在 ticket body（Problem Analysis 章節或建立備註）明示降級理由。禁止：
-
-- 無理由降級（PM 預設 P2 而非繼承）
-- 以「看起來不急」為由降級
-- 未引用替代防護就降級「非阻塞性」類別
-
-**檢查清單**（PM 建立 ANA 衍生 Ticket 時）：
-
-- [ ] source ANA 是否為防護性 ANA？（結論需 IMP 落地才算解決）
-- [ ] 若是，衍生 Ticket priority 是否預設繼承 source？
-- [ ] 若降級，ticket body 是否含明示降級理由段落？
-- [ ] 降級理由是否屬上表三種情境之一？
-
-> **CLI 行為**：`ticket create --source-ticket <ID>` 目前不自動繼承 priority（PM 需手動指定 `--priority`）。未來 CLI 可能實作自動繼承 + 降級需 `--priority-override-reason` 強制，屆時本規則作為實作依據。
+- [ ] 以 `--priority` 指定依判準得出的值，並在 `decision_tree_path.rationale` 或 Problem Analysis 寫一句依據
+- [ ] 每張落地票都有去向：本版、後續版本或放棄（附理由）
+- [ ] 本版範圍內、ANA complete 所需的 children 帶 `scope_blocker`（source ANA 帶 `scope_blocker` 時）
 
 ---
 
@@ -589,24 +561,26 @@ ANA 結論要求的落地，不可建立為無血緣的兄弟票；血緣怎麼�
 
 > **來源**：ANA Ticket 完成時未強制確認分析結論是否需要建立衍生 Ticket，導致建議被遺忘需事後人工補建。
 
-`ticket track complete` 對 ANA 類型 Ticket 執行前，acceptance-gate-hook 自動檢查 `spawned_tickets` 和 `children` 欄位。
+`ticket track complete` 對 ANA 類型 Ticket 執行時，`children` 由 acceptance-gate-hook 檢查，`spawned_tickets` 由 CLI 檢查，兩者的處理不同：
 
 | 情況 | 處理方式 |
 |------|---------|
-| spawned_tickets/children 不為空 **且全 completed/closed** | 通過，可 complete |
-| spawned_tickets/children 不為空 **但有未完成** | **阻止 complete**（適用父 complete 前置規則） |
+| children 與 spawned_tickets 全 completed/closed | 通過，可 complete |
+| children 有未完成 | **阻止 complete**（適用父 complete 前置規則） |
+| spawned_tickets 有未完成，屬同版本或較早版本 | CLI 要求確認；非互動環境未帶 `--yes-spawned` 時阻止。帶旗標前先確認每張都有去向 |
+| spawned_tickets 有未完成，全在後續版本 | 印出資訊，不阻止 |
 | 兩者皆為空 | 輸出 WARNING，提醒 PM 確認是否需要建立衍生 Ticket |
 
 **PM 在看到 WARNING 後必須二選一**：
 
 | 選擇 | 動作 |
 |------|------|
-| 需要衍生 Ticket | 先建立 Ticket 並**等待其 completed/closed**後才 complete 父（非「建立後即可 complete」） |
+| 需要衍生 Ticket | 屬本版範圍：以 `--parent` 建立，並**等待其 completed/closed** 後才 complete 父。排入後續版本：以 `--source-ticket` 建立後即可 complete |
 | 不需要 | 在 Ticket 執行日誌中記錄理由（如「分析結論為維持現狀，無需修改」）|
 
-> **重要澄清**：「建立衍生 Ticket」不等於「父責任已履行」。衍生 Ticket 須 completed/closed，父才可 complete。見本文件上方「父 Ticket complete 前置檢查」章節。
+> **重要澄清**：對 children，「建立」不等於「父責任已履行」，children 須 completed/closed，父才可 complete，見本文件上方「父 Ticket complete 前置檢查」章節。建立時點與血緣選擇見〈ANA Ticket 落地下游血緣選擇〉。
 
-> acceptance-gate-hook 實作：步驟 2.5（check_ana_has_spawned_tickets），獨立於步驟 2 驗收記錄檢查。
+> 實作：hook 的步驟 2.5（`check_ana_has_spawned_tickets`）只輸出缺少後續票的 WARNING；spawned 的確認在 `lifecycle.py` 的 `_handle_ana_spawned_confirmation`。分層說明見 `.claude/skills/ticket/references/field-semantics.md`。
 
 ---
 
@@ -729,7 +703,8 @@ how:
 
 ---
 
-**Last Updated**: 2026-12-04
+**Last Updated**: 2026-12-22
+**Version**: 7.0.0 — 〈ANA 衍生 Ticket Priority 繼承〉改為〈ANA 衍生 Ticket 的 Priority 判定〉：不繼承來源，依 `work-selection-priority.md` 判定；〈ANA Ticket 完成階段衍生 Ticket 檢查〉分開寫 children（hook 阻擋）與 spawned（CLI 依版本確認或放行）。來源：用戶裁定（2026-12-22）。
 **Version**: 6.8.0 — 〈ANA Ticket 落地下游血緣選擇〉第 1 列寫明「屬本版範圍」含規劃期票面寫明本版實作的決策點 ANA（凍結前已選入範圍且票面寫明本版落地，落地票不論何時建立）；第 3 列補分界：來源是規劃票才照該列，來源是規劃期完成分析的 ANA 照第 1 列。判準與 version-progression〈兩期〉〈規劃票與 ANA 落地的版本歸屬〉一致。來源：一次 minor 凍結時第 1 列與第 3 列在同一情境都讀得通，執行線停手等裁定。
 **Version**: 6.7.1 — 〈ANA Solution Spawn 規劃落地〉強制層段與兩處步驟 2.5.2 引用對齊 checker 現行判定：適用 ANA 與 DOC、落地確認區段不計入規劃數、回指本票的票計入落地、部分落地亦阻擋、豁免逐項扣抵。
 **Version**: 6.7.0 — 〈ANA Ticket 落地下游血緣選擇〉加版本維度：本版範圍的落地用 `--parent`（children 全部終態才 complete）；依〈兩期〉排入後續版本的落地在目標版本以 `--source-ticket` 建根票（建好即可 complete，目標版本未登記先登記）；規劃波建的本版執行期票為本版根票，規劃票於凍結時結案；後續版本落地票被放棄時，關票理由寫明對來源 ANA 結論的處置並回寫來源 ANA。〈ANA 子分類〉兩表與 Action、〈建立後審核流程〉觸發條件同步。來源：用戶裁定（2026-11-09）。

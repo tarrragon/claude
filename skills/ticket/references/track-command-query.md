@@ -107,7 +107,7 @@
 
 **`blockedBy=` 語意提醒（2026-08-24）**：輸出中的 `blockedBy=[...]` 與 ticket frontmatter 的 `blockedBy` 欄位同名，但值不同——輸出只列**尚未解除**的 blocker，blocker 一旦 completed/closed 就從清單移除；frontmatter 原值則保留宣告時的完整清單，不隨 blocker 狀態變動而改寫（見 `track_runqueue.py` 的 `_unresolved_blockers()`）。此為刻意設計：scheduler 只回答「此票現在能否接手」，混入已解除的 blocker 會誤導可執行性判斷。**做血緣或狀態對帳時（例如查證某票是否曾被阻擋、比對兩份資料是否一致）必須以 frontmatter 的 `blockedBy` 原值為準**——直接拿 `blockedBy=[]` 當作「此票從未被阻擋」會誤判血緣關係，或誤以為其中一份資料是壞資料。
 
-### 排序規則（priority + spawned 加權）
+### 排序規則
 
 **第一層：Priority tier 排序**
 
@@ -118,7 +118,7 @@
 | L2   | priority=P2          | 再次之   |
 | L3   | priority=P3 或未指定 | 最低     |
 
-**第二層：CLI 未實作，PM 手動判斷**：同 tier 內若有 `source_ticket` 存在且該 source ANA 已 `completed` 的衍生票，建議手動優先接手——`track_runqueue.py` 未實作此排序（`spawned` 關鍵字零命中），`track runqueue` 實際輸出僅套用第一層 Priority tier 排序。規則面設計細節見下方〈實作現況〉表。
+**第二層：同 tier 內依 type、票號排序**。CLI 不讀 `scope_blocker`，也不計算擋住幾張票，所以輸出順序不等於選票順序；選票先後以 `.claude/pm-rules/work-selection-priority.md`〈選票：只讀欄位排序〉為準。衍生票不因來源 ANA 已完成而優先。
 
 **第三層：依存關係過濾**
 
@@ -129,7 +129,7 @@
 Wave 完成判定規則（Checkpoint 2 情境 C 前置條件）：
 
 1. 當前 Wave 無 `pending` / `in_progress` ticket
-2. **本 Wave 已 completed ANA 的 `spawned_tickets` 皆非 `pending`**
+2. **本 Wave 已 completed ANA 的 `spawned_tickets` 皆有去向，其中屬本 Wave 者皆非 `pending`**
 
 兩條件均滿足才算 Wave 完成。詳見 `.claude/pm-rules/completion-checkpoint-rules.md` 第八層 Checkpoint 2 情境 C。
 
@@ -204,9 +204,9 @@ Live in_progress 票（非 stale，`staleness.is_live_occupied` 判準）以 see
 | ------------------------------ | -------------------------------------------- | ---------------------------------------------------------------- |
 | 規則面（本章節）               | 已落地                                       | `.claude/skills/ticket/references/track-command.md`   |
 | Wave 完成判定                  | 已落地                                       | `.claude/pm-rules/completion-checkpoint-rules.md` | 
-| CLI 排序邏輯（第二層加權實作） | 未實作（若未來發現序列差異造成問題再建 IMP） | `.claude/skills/ticket/ticket_system/commands/track_runqueue.py` |
+| CLI 排序邏輯 | priority、type、票號；不含 `scope_blocker` 與擋住票數 | `.claude/skills/ticket/ticket_system/commands/track_runqueue.py` |
 
-第二層加權項 `spawned_from_completed_ana`（`source_ticket` 存在且該 source ANA status=completed → 排在同 tier 其他 ticket 前面）來源為一次 runqueue 排序分析的軸 C。**Why**: ANA 結論已產出的衍生 IMP 推進急迫性高於一般 pending —— source ANA 已結案代表分析完成、結論等待落地；若與其他同 priority pending 同等對待會造成結論擱置（PC-075 下游傳播防護；詳見 `.claude/error-patterns/process-compliance/PC-075-spawned-children-status-check-asymmetric.md`）。實作沿革（基礎 runqueue、三視角審查收斂結論、軸 C 補強）見 `CHANGELOG.md`。
+曾規劃的加權項 `spawned_from_completed_ana`（來源 ANA 已完成的衍生票排在同 tier 前面）不採用。**Why**：它只看來源關係，不看這張票是否重要、是否擋住發版。結論擱置的防護改由「每張衍生票都要有去向」承擔，見 `.claude/pm-rules/work-selection-priority.md`〈衍生票〉。實作沿革（基礎 runqueue、三視角審查收斂結論、軸 C 補強）見 `CHANGELOG.md`。
 
 ## track deps / depth 子命令
 

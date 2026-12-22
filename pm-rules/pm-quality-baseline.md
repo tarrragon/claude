@@ -10,41 +10,28 @@
 
 ## 強制規則
 
-### 規則 6：框架修改優先於專案進度
+### 規則 6：框架問題發現當下就建票
 
-**`.claude/` 框架改善的優先級永遠高於個別專案的功能進度**
+**發現 `.claude/` 框架問題時，當下就建票（consumer 是回報 issue），不延後記錄。什麼時候做，依 `.claude/pm-rules/work-selection-priority.md` 的判準與 `.claude/pm-rules/version-progression.md`〈兩期：規劃期與執行期〉決定，不因為是框架票而優先**
 
 **適用角色**（判定見 `.claude/skills/framework-issue/references/escalation-flow.md`〈角色：主控方與 consumer〉）：
 
 | 角色 | 規則 6 的落地方式 |
 |------|----------------|
-| 主控方 | 本規則全文：優先修改 `.claude/`，當前 Wave 內建票並執行 |
-| consumer | 優先的是回報，不是修改：發現當下建 issue 或以 `observe` 附加既有 issue，回報不延後。不在 consumer 修改 `.claude/`，也不建修改 `.claude/` 的本地票（例外：本專案 `CLAUDE.md` 宣告為開發上游的 skill，改走 `skill-sync push`，見同一節〈例外：skill 開發上游〉）。下方判斷標準、禁止行為、執行原則中的「修改」「執行」都只適用主控方 |
+| 主控方 | 本規則全文：發現當下建票，版本與先後依上述兩份規則 |
+| consumer | 做的是回報，不是修改：發現當下建 issue 或以 `observe` 附加既有 issue，回報不延後。不在 consumer 修改 `.claude/`，也不建修改 `.claude/` 的本地票（例外：本專案 `CLAUDE.md` 宣告為開發上游的 skill，改走 `skill-sync push`，見同一節〈例外：skill 開發上游〉）。下方禁止行為中的建票只適用主控方 |
 
-> **來源**：PM 多次在 WRAP 分析中將框架改善延後到下版本，理由為「專案進度優先」。但框架是跨專案共用基礎設施，一次改善惠及所有後續工作，回報永遠最高。
-
-**判斷標準**：
-
-| 問題 | 若答「是」 | 行動 |
-|------|-----------|------|
-| 改善 `.claude/` 下的規則/方法論/代理人/Hook？ | 是 | 框架修改，優先處理 |
-| 修復的問題會在其他 Ticket/版本重複出現？ | 是 | 框架修改，優先處理 |
-| 改善僅影響當前 Ticket 的產品功能？ | 是 | 專案進度，正常排序 |
+> **來源**：PM 多次在 WRAP 分析中以「專案進度優先」為由不記錄框架問題，問題因此遺失。原條文另要求框架票優先執行、priority 至少 P1；主控方的票幾乎都是框架票，全部 P1 等於沒有先後，該部分已由用戶裁定移除。
 
 **禁止行為**：
 
-| 禁止 | 原因 |
-|------|------|
-| 以「專案進度緊迫」為由延後框架修改 | 框架債務會在每個後續 Ticket 重複支付成本 |
-| 建票時將框架改善排入「下個版本」 | 延後 = 累積，每延後一次就多 N 個 Ticket 受影響；本禁令只管建票時點，finish 時的前移見下方〈finish 時的框架票處置〉 |
-| 框架問題只記錄不立即處理 | 記錄不等於解決，必須當前 Wave 內建票並優先執行 |
+| 禁止 | 原因 | 正確做法 |
+|------|------|---------|
+| 以「專案進度緊迫」為由不建票 | 框架問題會在每個後續 Ticket 重複出現，沒有票就沒有人追蹤 | 當下建票，再依版本歸屬與判準排先後 |
+| 只在對話或日誌提到框架問題 | 下一個 session 讀不到 | 同上 |
+| 因為是框架票就提高 priority 或插隊 | 擋住發版的票會被排到後面 | priority 依 `work-selection-priority.md`〈分診：判象限並寫回〉寫入 |
 
-**執行原則**：
-- 發現框架可改善時，**當前 Wave 內**建立 Ticket 並執行
-- 框架修改 Ticket 的優先級自動提升為 P1（至少）
-- 唯一允許延後的情況：框架修改依賴尚未完成的前置工作（技術阻塞，非時間阻塞）
-
-**延後禁令的射程（收窄為建票時）**：規則 6 的延後禁令管「發現當下的建票時點與排序」，不管版本 finish 時未完成票的去向。**Why**：禁令若延伸到 finish，框架票無法前移，會無上限地滯留在當期版本並阻擋其 finish；阻擋的根源是本規則而非 `version-release` 工具，該工具本來就只擋帶 `scope_blocker` 的票。**Consequence**：禁令不收窄，所有 consumer 的版本收尾都會被未完成的框架票卡住，只能以 `--force` 或關票繞過，規則失去可信度。**Action**：依下方〈finish 時的框架票處置〉執行。
+**本規則的射程**：只管發現當下的建票時點，不管先後，也不管版本 finish 時未完成票的去向。**Why**：先後與去向各有判準，本規則若一併規定，同一張票會得到兩種答案。**Consequence**：框架票無上限地留在當期版本並阻擋其 finish，只能以 `--force` 或關票繞過。**Action**：先後依 `work-selection-priority.md`；finish 時依下方〈finish 時的框架票處置〉。
 
 **finish 時的框架票處置**：
 
@@ -60,59 +47,38 @@
 
 ### 規則 6.1：框架 ticket 版本歸屬補強
 
-**scope 開放的 active 版本內，框架 ticket 應建在當前版本，禁止以主題不符為由改建在 planned 狀態的未來版本**
+**框架 ticket 的版本歸屬與其他票相同：依 `version-progression.md`〈兩期：規劃期與執行期〉與〈版本生命週期〉決定，寫明理由；「主題不符」本身不是延後的理由**
 
 > **適用角色**：本條款只適用主控方。consumer 不建修改 `.claude/` 的本地票（見規則 6〈適用角色〉）。
 >
-> **已由 scope 凍結模型部分取代**：本條款原以「.claude 工件一律歸活躍版本、免除判斷」為前提。`.claude/pm-rules/version-progression.md`〈版本生命週期〉已改為：active 版本 scope 開放時，本條款「禁止改建未來 planned 版本」的核心主張仍成立；active 版本 scope **凍結**時，框架問題不再進入本地任一版本的判斷，改路由至 canonical framework issue（見 `framework-issue` skill），只有落地實作票才回頭建本地票。以下情境表與 Action 步驟針對 scope 開放情境撰寫，scope 凍結時改依 `version-progression.md` 分流。本條款同受規則 6〈延後禁令的射程〉約束：「禁止改建未來 planned 版本」管建票時點，不管 finish 時的前移。
+> **已由 scope 凍結模型與選票判準取代**：本條款原以「.claude 工件一律歸活躍版本、免除判斷」為前提，要求框架票一律建在 active 版本。現行做法：scope 開放時，選不選入本版依 `.claude/pm-rules/work-selection-priority.md` 判定；scope **凍結**時，框架問題依 `.claude/pm-rules/version-progression.md`〈版本生命週期〉分流，可攜的框架問題路由至 canonical framework issue（見 `framework-issue` skill），只有落地實作票才回頭建本地票。
 >
-> **來源**：規則 6 原條款規定「當前 Wave 內建立」但未明示「Wave 必須屬於 active 版本」。當 active 版本主題與框架 ticket 不符時，PM 易傾向放主題吻合的 planned 版本（如一次框架 ticket 設計時 PM 內心傾向未來版本），實質延後框架改善並違反規則 6 本意。`version-progression.md` 舊制曾強制框架工件免判斷收入 active 版本，但規則 6 未交叉引用，造成 PM 漏看。
+> **來源**：PM 曾只憑主題吻合度把框架票放到 planned 版本，沒有判斷它是否擋住目前的工作。
 
 **「當前 active 版本」定義**：
 
 | 來源 | 說明 |
 |------|------|
 | `docs/todolist.yaml` 中 `status: active` 的版本 | 與 `version-progression.md` 強制規則「活躍版本由 todolist.yaml 決定」「版本邊界以 active 為準」一致；scope 是否凍結另見該檔〈版本生命週期〉 |
-| 多個 active 版本（monorepo） | 建在最早完成的 active 版本 |
-| 無 active 版本（罕見） | 先依 `version-progression.md` 啟用 planned 版本為 active，再建立 |
+| 多個 active 版本（monorepo） | 最早完成的 active 版本（L1 monorepo 版本） |
+| 無 active 版本 | 屬版本空窗，以 `--version` 明示目標版本 |
 
-**情境處置表**：
+**Action**：
 
-| 情境 | 處置 |
-|------|------|
-| active 版本主題與框架 ticket 吻合 | 直接建在 active 版本對應 Wave |
-| active 版本主題與框架 ticket 不符 | **仍建在 active 版本**，新建專屬「框架雜項」Wave 或借用最新 Wave |
-| 多個 active 版本（monorepo） | 建在最早完成的 active 版本（L1 monorepo 版本） |
-| 框架 ticket 跨多版本適用 | 仍建在當前 active 版本，於 ticket 中說明跨版本適用性 |
+1. 建框架 ticket 前先讀 `docs/todolist.yaml`，確認 active 版本與其 scope 狀態。
+2. scope 開放：依 `work-selection-priority.md` 判定是否選入本版，理由寫進票面。
+3. scope 凍結：依 `version-progression.md`〈版本生命週期〉的凍結分流。
+4. 啟用版本是版本規劃決策，不為單一框架 ticket 變更。
 
-**禁止行為補強**：
-
-| 禁止 | 原因 |
-|------|------|
-| 以「主題吻合度」為由放 planned 版本 | 「主題吻合」是次要考量；「立即執行」才是規則 6 本意 |
-| 為避免「干擾現有版本規劃」放未來版本 | 框架 ticket 本質是「非版本主題的雜項」，不會干擾主題 |
-| 在 AskUserQuestion 用 (Recommended) 暗示用戶選未來版本 | 違反規則 5 機制 4「反討好設計」（`ai-communication-rules.md`）；規則 6 同樣禁止 |
-| 用「啟用未來版本」當建議選項規避 active 版本 | 啟用版本是版本規劃決策，不該為單一框架 ticket 變更 |
-
-**Why**: 規則 6 與 `version-progression.md` 之間缺乏交叉引用，導致 PM 設計框架 ticket 時走「規則 6 → 主題吻合度判斷」路徑，跳過「version-progression.md → active 版本強制」路徑。一次框架 ticket 設計即為實證案例。
-
-**Consequence**: 框架改善若放 planned 版本，需等 planned 版本啟用才能執行，框架債務累積；其他相關 ticket 在等待期間重複支付成本（違反規則 6 上位原則）。
-
-**Action**:
-
-1. 建立框架 ticket 前先讀 `docs/todolist.yaml` 確認 active 版本。
-2. 若 active 版本主題與框架 ticket 不符，仍建在 active 版本（新增「框架雜項」Wave 或借用最新 Wave）。
-3. AskUserQuestion 提供版本選項時，禁止把 planned 版本標 (Recommended)（規則 5 機制 4）。
-4. 若實在需要啟用 planned 版本（例如 active 版本即將完結），先走 `/version-release check` + 啟用流程，再建框架 ticket。
+**Why**：框架票與其他票競爭同一份版本容量。**Consequence**：只憑主題吻合度決定版本，正擋住工作的框架票會被放到後面；反過來一律收進當前版本，版本範圍會不斷膨脹。
 
 **與其他規則邊界**：
 
 | 規則 | 關係 |
 |------|------|
-| `version-progression.md`〈版本生命週期〉 | 本條款是規則 6 對「scope 開放時本版本處理」路徑的明文引用 + 補強執行細節；scope 凍結時的框架問題路由以該檔為準 |
-| `monorepo-version-strategy.md` L1 權威來源 | 完全一致——L1 即 active 版本，Ticket 版本基於 L1 |
-| `ai-communication-rules.md` 規則 5 機制 4 反討好設計 | 互相引用——本 session PM 違反規則 5 才暴露規則 6 漏洞 |
-| `PC-121-pm-recommends-framework-ticket-to-future-version.md` | 本條款的反模式案例 + 防護記錄 |
+| `version-progression.md`〈版本生命週期〉 | 版本歸屬的權威 |
+| `monorepo-version-strategy.md` L1 權威來源 | 一致：L1 即 active 版本，Ticket 版本基於 L1 |
+| `PC-121-pm-recommends-framework-ticket-to-future-version.md` | 只憑主題吻合度判斷的案例（已 superseded） |
 
 ---
 
@@ -210,7 +176,7 @@
 
 以下兩項為 PM 專屬檢查（規則 1-5 的通用清單見 `quality-baseline.md`）：
 
-- [ ] 發現框架可改善時，是否已在當前 Wave 建立 Ticket？finish 時框架票是否已依〈finish 時的框架票處置〉前移或阻擋？（規則 6）
+- [ ] 發現框架問題時，是否當下就建票（consumer 回報 issue）？先後是否依 `work-selection-priority.md` 判定？finish 時框架票是否已依〈finish 時的框架票處置〉前移或阻擋？（規則 6）
 - [ ] 記錄經驗教訓前已執行捕獲時分流判準？（規則 7，PC-061 / PC-160）
 
 > **Auto-load 鏡像**：規則 7 的分流檢查項已鏡像至 `.claude/rules/core/quality-baseline.md` 通用檢查清單末端，確保 PM auto-load context 含此檢查項。本檔為完整分流判準定義的權威來源；auto-load 層僅含指向本檔的提醒項。修改本規則時必須同步檢查 quality-baseline.md 鏡像項是否需更新。
@@ -221,7 +187,7 @@
 
 | 要求 | 說明 | 可協商 |
 |------|------|--------|
-| 框架修改優先於專案進度 | `.claude/` 改善不可因專案進度延後 | 否 |
+| 框架問題發現當下就建票 | 不可因專案進度而不記錄；先後依選票判準 | 否 |
 | 知識捕獲時分流 | 記錄前先分流：框架相關進 error-patterns／規則／方法論／references；專案相關進 docs／CLAUDE.md；兩者皆非不記錄，memory 不在目的地內 | 否 |
 
 ---
@@ -236,7 +202,8 @@
 
 ---
 
-**Last Updated**: 2026-12-21
+**Last Updated**: 2026-12-22
+**Version**: 3.0.0 — 規則 6 改為「框架問題發現當下就建票」：移除框架票永遠優先、自動至少 P1、禁止排入後續版本；先後依 `work-selection-priority.md`，版本歸屬依 `version-progression.md`。規則 6.1 同步改寫，移除「一律建在 active 版本」的情境表。來源：用戶裁定（2026-12-22）。
 **Version**: 2.7.0 — 規則 7 新增〈糾正條款〉：被用戶糾正時「已有規則涵蓋」不是不回報理由；依是否被強制層攔下分流，未攔下者判送達／觸發／條文／強制層失效步驟並以 framework-issue 回報；附強制層攔下與用戶糾正兩個對照實例；禁止行為表加一列。
 **Version**: 2.6.0 — 規則 6 新增〈適用角色〉：優先修改只適用主控方；consumer 優先的是回報（issue 或 observe），不修改 `.claude/`、不建修改 `.claude/` 的本地票；宣告為開發上游的 skill 例外，改走 `skill-sync push`（用戶裁定 2026-11-09）。規則 6.1 標明只適用主控方。角色判定路由 `framework-issue` 的 escalation-flow〈角色：主控方與 consumer〉。來源：v3.0.0 主控方轉移（用戶裁定 2026-11-09）。
 **Version**: 2.5.1 — 〈finish 時的框架票處置〉絆腳索的判定依據改為具體欄位 `previous_ids`（ticket skill 2.44.16 起 migrate 每次遷移追加舊 ID，長度即前移次數）；欄位出現前已遷移的票以 `git log --follow` 人工比對。

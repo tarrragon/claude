@@ -126,7 +126,7 @@ minor 完成後分診一次，依 topic 定下其後 patch 的數量與各自主
 | 步驟 2（範圍歸屬三問） | 執行期新發現的票先問 topic 契合度：契合尚未開工的 patch 者進該 patch 並於票面寫判定依據；例外閥（限契約行為或資料錯誤）可插進進行中的 patch，同樣寫判定依據 |
 | 步驟 4（溢出分流） | 溢出票的前移目標由分診指定；分診未指定者退回最近的開放後繼 |
 | 發版（finish） | 後續版本的票池於其規劃波逐張裁決（留、改派 topic、關閉、收束進 canonical issue），此裁決取代獨立停放文件 |
-| 框架票 | 發現當期建票並優先執行；finish 時與其他票同樣前移，僅版本契約依賴者加 `scope_blocker` 阻擋；同一張票前移第 2 次即收束進 canonical issue 後關票（規則見 `.claude/pm-rules/pm-quality-baseline.md` 規則 6） |
+| 框架票 | 發現當下建票，先後依 `.claude/pm-rules/work-selection-priority.md`；finish 時與其他票同樣前移，僅版本契約依賴者加 `scope_blocker` 阻擋；同一張票前移第 2 次即收束進 canonical issue 後關票（規則見 `.claude/pm-rules/pm-quality-baseline.md` 規則 6） |
 
 **Why 例外閥要限縮且記錄比例**：例外閥放寬會把「依 topic 契合收件」旁路成插隊通道，分診的 topic 切分因此失效。**Consequence**：例外閥使用比例上升時，代表 topic 切得不對或收件判定偏鬆，進行中的 patch 範圍持續膨脹。**Action**：例外閥票面必寫判定依據（為何屬契約行為或資料錯誤）；發版前統計本版例外閥使用數，持續上升時回頭檢討分診。
 
@@ -212,7 +212,8 @@ Patch 的收件窗口 = 自登記起，到 patch 自身凍結為止。上層 min
 
 ---
 
-**Last Updated**: 2026-11-11
+**Last Updated**: 2026-12-22
+**Version**: 1.4.0 — 〈分診與前移路由〉框架票列移除「優先執行」，先後依 `work-selection-priority.md`
 **Version**: 1.3.0 — 「凍結兩步」改稱「凍結」：凍結步驟只列在 version-progression〈版本生命週期〉「凍結程序」（該處補入登記下一個 minor），本檔五步程序第 5 步、runbook 入口 A 第 7 步與入口 B 第 2 步、發版判準、分工表、檢查清單與 Reference 改為指向該處，不各自列步驟。
 **Last Updated**: 2026-11-09
 **Version**: 1.2.0 — 〈Patch 生命週期〉開頭加一段優先序：patch 的准入（只收承諾未達成）與終點（後繼 minor 發版即關閉）以 version-progression〈收斂：patch 線與 minor 推進〉為準；「品質修正」改為「承諾未達成修正」。

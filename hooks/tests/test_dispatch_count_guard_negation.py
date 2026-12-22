@@ -6,7 +6,7 @@ Test: dispatch-count-guard 否定句不計入期望派發數，警告附命中�
 2. 正向對照（E2）：肯定句仍計入；逗號後的肯定句不受前一分句的否定影響；
    頓號列舉在同一否定下皆不計入
 3. 同 prompt 有否定與肯定兩次出現時，肯定那次仍計入
-4. 端到端：PostToolUse 只含否定句不建狀態檔；含肯定句建狀態檔，
+4. 端到端：PostToolUse 只含否定句時狀態檔期望數為 0；含肯定句時記期望數，
    UserPromptSubmit 警告附命中原句
 
 狀態檔以 monkeypatch 指到 tmp_path（function scope）；不觸及 /tmp 真實狀態檔。
@@ -89,9 +89,10 @@ def _post(guard, monkeypatch, tmp_path, prompt):
     return state
 
 
-def test_post_tool_use_negated_prompt_creates_no_state(guard, monkeypatch, tmp_path, capsys):
+def test_post_tool_use_negated_prompt_sets_no_expectation(guard, monkeypatch, tmp_path, capsys):
     state = _post(guard, monkeypatch, tmp_path, "不需要三人組，直接派 thyme")
-    assert not state.exists()
+    batch = json.loads(state.read_text(encoding="utf-8"))
+    assert (batch["expected"], batch["keywords"], batch["actual"]) == (0, [], 1)
 
 
 def test_submit_warning_includes_matched_clause(guard, monkeypatch, tmp_path, capsys):

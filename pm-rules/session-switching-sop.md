@@ -182,7 +182,8 @@ git status --short                   # 列出未提交變更
 |------|------|
 | Source ANA ID | 衍生這些 IMP 的 ANA Ticket ID |
 | Spawned Ticket ID | 各未完成 spawned ticket（pending / in_progress） |
-| Priority | 該 spawned ticket 的 priority（依 `ticket-lifecycle.md` 繼承規則） |
+| Priority | 該 spawned ticket 的 priority（依 `.claude/pm-rules/work-selection-priority.md` 判定，不繼承來源） |
+| 去向 | 本版、後續版本（寫版本號）或放棄（附理由） |
 | 狀態 | pending / in_progress |
 | 預期責任人 | 下次推進建議派給誰（PM 前台 / 代理人類型） |
 
@@ -191,8 +192,7 @@ git status --short                   # 列出未提交變更
 | 狀態 | 處理 |
 |------|------|
 | 所有 spawned 皆 completed / closed | 豁免，handoff 無需列出本章節 |
-| 任一 spawned 為 pending / in_progress | **強制**列出清單 |
-| 僅 P2 以下 spawned 未完成（且 P1 全 completed） | 可於 Wave 結尾集中清點，不強制每次 handoff 都列；但 worklog 需至少一行備註 |
+| 任一 spawned 為 pending / in_progress | **強制**列出清單，不論 priority。清單用來確認去向，不表示接手後要先做這些票 |
 
 ### 查詢 CLI
 
@@ -206,11 +206,11 @@ ticket track query <spawned-id>          # 單一 spawned 詳情（標題、prio
 ```markdown
 ### Spawned 推進清單
 
-| Source ANA | Spawned Ticket | Priority | 狀態 | 預期責任人 |
-|------------|----------------|----------|------|------------|
-| {parent_id} | {child_id_1} | P1 | in_progress | rosemary（PM 前台） |
-| {parent_id} | {child_id_2} | P1 | pending | rosemary（PM 前台） |
-| {parent_id} | {child_id_3} | P2 | pending | basil-hook-architect |
+| Source ANA | Spawned Ticket | Priority | 去向 | 狀態 | 預期責任人 |
+|------------|----------------|----------|------|------|------------|
+| {parent_id} | {child_id_1} | P1 | 本版 | in_progress | rosemary（PM 前台） |
+| {parent_id} | {child_id_2} | P2 | 本版 | pending | rosemary（PM 前台） |
+| {parent_id} | {child_id_3} | P3 | {後續版本號} | pending | basil-hook-architect |
 ```
 
 ### 來源
@@ -240,7 +240,7 @@ ticket track runqueue --wave N --format=dag        # 完整依賴 DAG + 關鍵�
 
 **自動引導**：`session-start-scheduler-hint-hook.py` 在 SessionStart 時自動呼叫 `runqueue --context=resume`，結果顯示於 hook additionalContext，作為歷史入口的提示。`ticket track runqueue --context=resume --top 3` 本身保留作除錯／腳本用途，**PM 接手流程不再以此為主路徑呼叫**；若需更多資訊（如 DAG 或其他 wave）再手動執行。
 
-然後依 dashboard 結果（`[LIVE]`／`[RECLAIMABLE]`／fallback 清單）決定從哪個 Ticket 繼續，worklog 與 runqueue 提示作輔助脈絡參考。
+然後由 PM 依 `.claude/pm-rules/work-selection-priority.md`〈選票：只讀欄位排序〉決定從哪個 Ticket 繼續，不問用戶先做哪一張。dashboard 結果（`[LIVE]`／`[RECLAIMABLE]`／fallback 清單）是候選來源，worklog 與 runqueue 提示作輔助脈絡參考。
 
 **派發自訂代理人之前**：先比對 Agent 工具的可派清單與 `.claude/agents/` 的定義，每次啟動（含 `/resume` 與重開）都做；不完整時請用戶重開，最多 3 次。步驟見 `.claude/references/pm-role-details.md`〈代理人可派清單比對（每次啟動都做）〉。
 
@@ -379,7 +379,8 @@ find docs/work-logs -name "v{version}-main.md" -exec grep "Session Focus Topic" 
 
 ---
 
-**Last Updated**: 2026-11-25
+**Last Updated**: 2026-12-22
+**Version**: 1.10.0 — 〈Spawned 推進清單〉加「去向」欄、取消 P2 以下豁免；接手時由 PM 依 `work-selection-priority.md` 選票，不問用戶。來源：用戶裁定（2026-12-22）。
 **Version**: 1.9.0 — 〈新 session 開始時：重建全局視野〉補一段路由：派發自訂代理人前先比對可派清單，每次啟動都做，步驟見 `pm-role-details.md`〈代理人可派清單比對（每次啟動都做）〉
 **Version**: 1.8.0 — 修正「查詢方式」的可執行 grep：`docs/work-logs/v{version}/v{version}-main.md` 代入版本號後在本專案巢狀 worklog 目錄（`v0/v0.2/v0.2.1/`）下無法解析（實測 `No such file or directory`），改為 `find -name` 先定位檔案再 `grep`，不依賴目錄層數；散文引用段（宣告載體與格式）維持 `v{version}` 記法不變，並補一段說明兩者處置差異的理由（2026-08-24 巢狀結構實測發現）
 **Version**: 1.7.0 — 新增「Session 起始：宣告 Focus Topic」小節（宣告時機/載體/格式/查詢方式），實例化既有「Context 隔離」主張，並使其可被 `parallel-dispatch.md`「主題聚焦維度」查詢鏈步驟 1 消費；「/clear 前的強制確認」表新增一列 + 新增「收尾主題審視（建議）」小節，收尾時以 `ticket track board --group-by topic` 核對本 session 觸碰票的主題並視需要用 `topic-backfill-assign` 改派

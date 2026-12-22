@@ -4,7 +4,7 @@ description: 'Use whenever the user wants to create, track, query, or manage tic
 argument-hint: '<subcommand> [args]'
 allowed-tools: Bash(ticket *), Read, Write, Edit, Grep, Glob
 metadata:
-  version: 2.55.6
+  version: 2.55.7
 ---
 
 # Ticket System
@@ -51,28 +51,21 @@ worktree 不隔離票務寫入，票務 CLI 實驗須用獨立 clone：見 `refe
 
    [In Progress] 條目帶 lease 狀態標記（術語見 `references/architecture.md`〈術語〉）：`[LIVE]`＝FRESH session 處理中；`[RECLAIMABLE]`＝無 FRESH session 佐證持有（含 STALE／registry 未追蹤，須 reclaim）；無標記＝registry 不可用。
 
-   - **dashboard 有 in_progress 或 ready 任務** → 使用 AskUserQuestion 依 dashboard 順序列出選項：
-     - `[LIVE]` 的 in_progress 票**不列入選項**（issue tarrragon/claude#78），僅在 AUQ 前的回覆文字中資訊性提及（「N 張由其他 session 處理中」）
-     - 非 `[LIVE]` 的 in_progress 任務優先列出（label: `[ip] {ticket_id} - {title}`；`[RECLAIMABLE]` 者 description: `無 FRESH session 佐證持有（走 reclaim 鑑識，非直接 resume）`；無標記者 description: `registry 無法判定（resume 接手）`）
-     - Ready 任務依 dashboard `[1] [2] [N]` 編號順序列出（label: `[{N}] {ticket_id} - {title}`, description: `[{priority}]`）
-     - 額外選項：「建立新 Ticket」（description: `執行 /ticket create`）
-     - 用戶選擇：
+   - **dashboard 有 in_progress 或 ready 任務** → 由 PM 選定一張，不問用戶先做哪一張：
+     - 選法：先接手非 `[LIVE]` 的 in_progress 票，其餘依 `.claude/pm-rules/work-selection-priority.md`〈選票：只讀欄位排序〉；dashboard 的編號只是候選清單
+     - `[LIVE]` 的 in_progress 票**不列入候選**（issue tarrragon/claude#78），只在回覆文字中提及（「N 張由其他 session 處理中」）
+     - 回覆寫明選了哪張與依據，然後接手：
        - 無標記 in_progress 任務 → `resume --list` 有列才 `ticket resume <selected_id>`；未列則 `ticket track full <selected_id>` 接手（票已 in_progress 無需 claim；收尾身份見 `track-command.md`「接手者收尾身份」）
        - `[RECLAIMABLE]` 任務 → `ticket track reclaim <selected_id>`（dry-run 通過再 `--confirm`，見 `track-command.md`〈track reclaim 子命令〉）。拒絕：即停手回報 PM；持續拒絕非 bug
        - Ready 任務 → `ticket track claim <selected_id>`
-       - 建立新 Ticket → 引導進入 `/ticket create` 流程
+     - 用戶指定了票，或要建立新 Ticket 時，照用戶的指示
      - 流程結束
-   - **dashboard 只有 `[LIVE]` in_progress、無其他任務** → 回覆文字告知處理中清單後進入步驟 2 fallback（fallback 清單同樣不把 `[LIVE]` 票列為選項）
+   - **dashboard 只有 `[LIVE]` in_progress、無其他任務** → 回覆文字告知處理中清單後進入步驟 2 fallback（fallback 清單同樣不把 `[LIVE]` 票列為候選）
    - **dashboard 無 in_progress 也無 ready** → 進入步驟 2 fallback
 
-2. **Fallback：完整 pending/in_progress 清單**（步驟 1 無可列入選項的任務時觸發，含「只有 `[LIVE]`」與「全空」） — 執行 `ticket track list --status pending in_progress`
+2. **Fallback：完整 pending/in_progress 清單**（步驟 1 沒有候選任務時觸發，含「只有 `[LIVE]`」與「全空」） — 執行 `ticket track list --status pending in_progress`
 
-   - **有待辦任務** → 使用 AskUserQuestion 列出選項：
-     - 各待辦任務作為選項（label: `{ticket_id} - {title}`, description: `狀態: {status}`）
-     - 額外選項：「建立新 Ticket」（description: `執行 /ticket create`）
-     - 用戶選擇既有任務 → 依狀態處理：pending → claim；in_progress `[RECLAIMABLE]` → reclaim（同步驟 1 流程）；in_progress 無標記 → resume
-     - 用戶選擇「建立新 Ticket」→ 引導進入 `/ticket create` 流程
-     - 流程結束
+   - **有待辦任務** → 選法與步驟 1 相同，選定後依狀態處理：pending → claim；in_progress `[RECLAIMABLE]` → reclaim（同步驟 1 流程）；in_progress 無標記 → resume。流程結束
 
 3. **無任何待辦** → 顯示本檔〈子命令路由表〉
 

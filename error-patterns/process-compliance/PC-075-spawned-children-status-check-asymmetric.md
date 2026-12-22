@@ -97,6 +97,8 @@ PC-075 的核心缺口（spawned 只檢存在性不檢狀態）不僅影響 acce
 | 實作（下游軸 C） | Runqueue 排序加權 spawned_from_completed_ana + Wave 完成判定納入 spawned 清點 | 待實作 |
 | 實作（下游軸 D 補強） | Session-start hook 新增 spawned pending 提醒 | 待實作 |
 
+> **現況（2026-12-22）**：軸 A、B、C 中「spawned 優先推進」「priority 繼承」「runqueue 為 spawned 加權」不再採用。它們只看來源關係，會讓衍生鏈越長越優先，擋住發版的票排不到。防護改為「每張 spawned 都要有去向」，先後依 `.claude/pm-rules/work-selection-priority.md`。上表 Hook Phase 1 與下方補記描述的 hook 阻擋也已退場，現由 CLI 對同版本或較早版本的未終態 spawned 要求確認，分層說明見 `.claude/skills/ticket/references/field-semantics.md`。上表與下文保留為歷史記錄。
+
 ### Hook 行為現況修正（2026-04-21 補記）
 
 上述「症狀」描述（L19）及「根本原因」L33 記載 `ana_spawned_checker.py` 僅檢查 spawned_tickets 存在性不檢狀態。**此描述已過時**——acceptance-gate-hook 目前已實作 ANA spawned 狀態強制檢查，會阻擋 spawned 未達 terminal status 時的 complete 操作。

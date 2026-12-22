@@ -50,22 +50,24 @@ complete 前必須使用 AskUserQuestion 確認驗收方式：
 - 簡化驗收 - DOC 類型或任務範圍單純
 - 先完成後補驗收 - P0 緊急任務
 
-complete 後必須使用 AskUserQuestion 選擇下一步。
+complete 後的下一張票依 .claude/pm-rules/work-selection-priority.md 排序選定，
+不問用戶先做哪一張。
 
 提示: ToolSearch("select:AskUserQuestion") 載入後使用。
 詳見: .claude/pm-rules/decision-tree.md
 ============================================================"""
 
     COMPLETE_NEXT_STEP_REMINDER = """============================================================
-[AskUserQuestion 強制提醒] 完成後下一步（場景 #2）
+[完成後下一步（場景 #2）]
 ============================================================
 
 Ticket 完成後的下一步決策（完成驗收後執行）。
 
-選項指南（必須使用 AskUserQuestion）：
+下一步依實際狀態判定：
 1. 繼續執行下一個 Ticket
    - 條件：當前 Wave 有其他 pending Ticket
-   - 操作：/ticket track list --wave {n} → 選擇下一個 Ticket
+   - 操作：依 .claude/pm-rules/work-selection-priority.md 排序取第一張，
+     不問用戶先做哪一張
 
 2. Wave 收尾確認
    - 條件：當前 Wave 無其他 pending Ticket
@@ -79,10 +81,9 @@ Ticket 完成後的下一步決策（完成驗收後執行）。
    - 條件：任何時候都可選
    - 操作：/clear（保護 context 資源）
 
-規則（來源: askuserquestion-rules.md 場景 #2）：
-- 禁止用純文字提問（如「要繼續嗎？」）
-- 必須使用 AskUserQuestion tool 呈現選項
-- 選項應基於當前 Wave/版本的實際狀態
+詢問 session 怎麼接續（規則來源: askuserquestion-rules.md 場景 #2）：
+- 詢問 handoff、續做、清除時使用 AskUserQuestion，禁止用純文字提問
+- 問題中直接寫明依判準選出的下一張票
 
 提示: ToolSearch("select:AskUserQuestion") 載入後使用。
 詳見: .claude/pm-rules/askuserquestion-rules.md（場景 #2）
@@ -392,29 +393,30 @@ PM 必須使用 AskUserQuestion 選擇下一步（依本票內容判斷，不預
     # next_ticket_id（範例指令 `/ticket track claim {next_ticket_id}` 所需，
     # 曾因缺此參數導致呼叫端 KeyError，被外層 try/except 吞成 EXIT_ERROR）
     HANDOFF_DIRECTION_REMINDER = """============================================================
-[AskUserQuestion 強制提醒] Handoff 方向選擇（場景 #9）
+[Handoff 方向選擇（場景 #9）]
 ============================================================
 
-偵測到同 Wave 中有 {sibling_count} 個 pending sibling tickets：
+偵測到同 Wave 中有 {sibling_count} 個 pending sibling tickets。
+可開始的前幾張（依選票判準排序）：
 
 {sibling_list}
 
-完成此 ticket 後，PM 必須使用 AskUserQuestion 確認 Handoff 方向：
+建議下一張: /ticket track claim {next_ticket_id}
 
-選項指南（必須使用 AskUserQuestion）：
-1. 繼續執行特定 sibling ticket
-   - 選擇同 Wave 中的下一個 pending ticket
-   - 執行: /ticket track claim {next_ticket_id}
+先後依 .claude/pm-rules/work-selection-priority.md 決定，不問用戶先做哪一張。
+session 怎麼接續（handoff、續做、清除）仍照
+.claude/pm-rules/askuserquestion-rules.md（場景 #9）。
+============================================================"""
 
-2. 等待依賴完成
-   - 當前 ticket 完成後，檢查是否有依賴項
-   - 完成依賴後再執行下一個 sibling
+    # 呼叫端 .format() 必須提供 sibling_count
+    HANDOFF_ALL_BLOCKED_REMINDER = """============================================================
+[Handoff 方向選擇（場景 #9）]
+============================================================
 
-3. 讓用戶決定下一步
-   - 由用戶通過 AskUserQuestion 選擇下一個 ticket
+同 Wave 中有 {sibling_count} 個 pending sibling tickets，都還有未完成前置，
+本次不建議票號。
 
-提示: ToolSearch("select:AskUserQuestion") 載入後使用。
-詳見: .claude/pm-rules/askuserquestion-rules.md（場景 #9）
+先後依 .claude/pm-rules/work-selection-priority.md 決定。
 ============================================================"""
 
     POST_TICKET_COMPLETE_CHECKPOINT_REMINDER = """============================================================

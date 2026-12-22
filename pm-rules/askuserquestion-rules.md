@@ -28,7 +28,7 @@
 **「必須問」硬性類別**（防止維度 A 淪為 PC-014 合理化跳過藉口）：
 
 1. 不可逆 / 高成本後果（刪除、發布、覆寫、外部副作用）
-2. 用戶價值觀 / 偏好（風格、優先序、無客觀對錯的取捨）
+2. 用戶價值觀 / 偏好（風格、目標之間的取捨、無客觀對錯的選擇）。票的先後不屬此類：由規劃方依 `.claude/pm-rules/work-selection-priority.md` 決定，不問用戶
 3. 需用戶授權（規則 / 流程 / 架構的方向性改動）
 4. 規格缺口（需求不明確，無合理預設可覆蓋）
 
@@ -380,11 +380,11 @@ PM 用 AUQ 前的自檢：這是哪種題型？
 | 2 | Complete 後下一步 | ticket track complete 後 | ticket-lifecycle 完成階段 | acceptance-gate-hook |
 | 3 | Wave/任務收尾確認 | 當前 Wave 無 pending Ticket（**前置步驟**：強制執行 `/parallel-evaluation` Wave 多視角審查，審查完成並建立發現 Ticket 後才進入 #3 選項；情境 C1：有其他 Wave → #3a；情境 C2：全完成 → 技術債整理 + /version-release check） | ticket-lifecycle 收尾 | post-git-commit-hook |
 | 4 | 方案選擇 | 多個技術方案 | 決策樹第負一層 | prompt-submit-hook |
-| 5 | 優先級確認 | 多任務排序 | 決策樹第負一層 | prompt-submit-hook |
+| 5 | 優先級確認 | 多任務排序。票的先後不提問，依 `work-selection-priority.md` 決定並說明依據 | 決策樹第負一層 | prompt-submit-hook |
 | 6 | 任務拆分確認 | 認知負擔 > 10 | 決策樹第負一層 | prompt-submit-hook |
 | 7 | 派發方式選擇 | Task subagent / Agent Teams / 序列 | 決策樹第負一層 | askuserquestion-reminder-hook |
-| 8 | 執行方向確認 | 並行/序列、先後順序 | 決策樹第負一層 | prompt-submit-hook |
-| 9 | Handoff 方向選擇 | 多個兄弟/子任務可選 | ticket-lifecycle 完成階段 | - |
+| 8 | 執行方向確認 | 並行/序列無法由既有判準得出（票的先後不提問） | 決策樹第負一層 | prompt-submit-hook |
+| 9 | Handoff 方向選擇 | 多個兄弟/子任務可選時，由 PM 依 `work-selection-priority.md` 選定，再以 11b 詢問 session 接續 | ticket-lifecycle 完成階段 | - |
 | 10 | 開始/收尾確認 | 確認是否開始執行 | 決策樹第負一層 | - |
 | 11a | Commit 後 Context 刷新 Handoff（情境 A） | ticket 仍 in_progress；**前置：main 必須 clean**（見下方「#11 /clear 前置條件」） | 決策樹第八層 Checkpoint 2 | post-git-commit-hook |
 | 11b | Commit 後任務切換 Handoff（情境 B） | ticket completed + 同 Wave 有 pending；**前置：main 必須 clean** | 決策樹第八層 Checkpoint 2 | post-git-commit-hook |
@@ -549,7 +549,8 @@ PM 用 AUQ 前的自檢：這是哪種題型？
 
 ---
 
-**Last Updated**: 2026-12-21
+**Last Updated**: 2026-12-22
+**Version**: 3.20.0 — 票的先後不屬「必須問」：硬性類別 2 加註，場景 5、8、9 改由 PM 依 `work-selection-priority.md` 決定。來源：用戶裁定（2026-12-22）
 **Version**: 3.19.0 — 新增〈選項說明最低結構（強制）〉：question 含背景與具體名稱、每個 description 寫做什麼／結果／代價或差別、Recommended 項寫理由，三位置各附反例；寫明使用者可能只看得到對話框，背景須在參數內自足；新增〈送出前檢查清單〉彙整三項選項品質檢查；違規處理表與選項空間檢查的分工句同步
 **Version**: 3.18.0 — 場景 #17 觸發欄註明選項含「機械式改寫，無教訓，不建票」且不預設推薦建票，與 acceptance-gate-hook 提醒文字一致
 **Version**: 3.17.2 — 場景 #15 的 Hook 提醒欄改為無，Hook 提醒機制表移除 parallel-suggestion-hook 一列：該 hook 只把「批量」當繼續請求關鍵字，不輸出備份確認；Hook 覆蓋狀態由 14/18 更正為 13/18

@@ -66,7 +66,7 @@ class TestHandoffReminderNoLongerKeyErrors:
         )
 
         context = output["hookSpecificOutput"].get("additionalContext", "")
-        assert "AskUserQuestion" in context
+        assert ".claude/pm-rules/work-selection-priority.md" in context
         assert "Handoff 方向選擇" in context
 
     def test_more_than_two_pending_siblings_uses_first_as_next_ticket_id(self, tmp_path):

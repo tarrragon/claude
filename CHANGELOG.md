@@ -1,3 +1,27 @@
+## [3.9.4] - 2026-12-22
+
+3.9.3 發版後回饋中承諾未達成的兩項修補（合併閘門 `.claude/state` 比對誤紅、派發數守衛漏計），另收入 tarrragon/claude#192 的艾森豪矩陣實驗經驗，新增選票判準供下一版規劃使用。選票判準屬新能力，放在 patch 是刻意偏離 SemVer。
+
+### 對 consumer 的影響
+
+#### 新增
+- **選票判準 `.claude/pm-rules/work-selection-priority.md`**（tarrragon/claude#192）：PM 決定下一張票時依此檔排序（P0、`scope_blocker`、priority、擋住的未完成票數），自行選票，不再以 AskUserQuestion 請用戶選先做哪一張。各選票入口改為引用此檔。框架票不再一律視為 P1；`pm-quality-baseline` 規則 6 收窄為只管「發現當下建票」，處理先後改依此判準。
+
+#### 修正
+- **合併閘門不再把並行 session 的狀態檔寫入當成測試污染**（tarrragon/claude#54）：framework-issue 的兩個登記檔模組在寫入 `.claude/state` 前，先把檔名、寫入前後雜湊與是否在閘門套件內記到 `.claude/logs/state-writes.jsonl`。閘門發現狀態檔有變動時依登記判定：能證明全由並行 session 寫入才放行並印出檔名；測試寫入、沒有登記、雜湊接不上、檔案被刪除或登記檔不可用一律判紅。無法判定來源時，訊息寫「來源未定」並提示先檢查檔案內容再重跑，不再斷言是測試寫入。已知殘留：測試若清掉環境變數 `CLAUDE_MERGE_GATE_SUITE` 再呼叫寫入函式，會被當成並行 session 放行。
+- **派發數守衛漏計**：`dispatch-count-guard` 原本只計入 prompt 含派發關鍵字的 Agent，且並行派發會遺失計數。改為每次 Agent 呼叫都計入、期望數取批次內最大值，狀態檔讀改寫加檔案鎖（取鎖失敗時寫日誌後繼續，不阻擋）。代價是可能少警告：同一使用者回合內，在含關鍵字的 Agent 之前或之後派出的無關 Agent 都會計入同批；批次在最後一次派發後 5 分鐘才過期，間隔不到 5 分鐘的連續派發會一直屬於同一批。
+- **complete 提示依選票判準排序**：下一張票建議改依 P0、`scope_blocker`、priority、擋住的未完成票數、票號排序，排除仍有未完成前置的票；acceptance-gate 場景 #9 與 CLI 同 Wave 建議共用 `.claude/lib/work_selection_order.py`。提示只列前幾張並附 pending 總數，不再要求用 AskUserQuestion 讓用戶選票。CLI 任務鏈顯示「全部完成」時，仍有建議即一併印出。自動 handoff 取同 Wave 建議時，對象改為排序第一張；同 Wave 票全部被擋時不建 handoff（tarrragon/claude#192）。
+
+### 遷移步驟
+
+- 合併閘門改依 `.claude/logs/state-writes.jsonl` 的寫入登記判定狀態檔變動來源。從 3.9.4 之前開出的分支或 session 寫入 `.claude/state` 的程序不會登記，期間遇閘門會判「來源未定」：檢查訊息列出的檔案內容，確認不是測試寫入後重跑。舊分支合入 main 或 session 重開後即不再發生。
+
+### Known issues
+
+- 合併閘門寫入登記仍有競態殘留：測試直寫後在登記前還原、測試備份還原蓋掉 session 較晚的寫入、檔案不存在時直寫與最後一筆登記相同的內容，三種情況會被放行。已建票，列入下一個 minor 的候選池。
+- 合併閘門狀態比對判紅後，該套件仍記為已驗證，批次對半時可能沿用。3.9.4 之前即存在。已建票，列入下一個 minor 的候選池。
+- 同版本任一票的 `blockedBy` 為空值或整數時，`ticket track complete` 已把票存為 completed 後才拋 TypeError 並以 rc=1 結束。3.9.4 之前即存在。已建票，列入下一個 minor 的候選池。
+
 ## [3.9.3] - 2026-12-22
 
 3.9.2 發版後回饋中承諾未達成的修補：consumer 端 sync-pull 誤報與 consumer 必紅測試、Windows 上的合併閘門與 index 同步、兩則 hook 小修。Windows 相關修正（#137、#55 的 index 同步）只在 macOS 以替身模擬驗證，實測結果請回報到對應 issue。

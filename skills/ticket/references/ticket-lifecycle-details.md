@@ -21,8 +21,10 @@
 | 1 | 有子 Ticket 可開始 | 「子 Ticket {id} 現在可以開始」 |
 | 2 | 有被解除阻塞的 Ticket | 「{id} 的阻塞已解除」 |
 | 3 | 有同層兄弟 Ticket | 「同層還有 {id} 待處理」 |
-| 4 | 同 Wave 有其他 pending | 「同 Wave 還有 N 個待處理」 |
-| 5 | 任務鏈全部完成 | 「任務鏈 {root} 全部完成」 |
+| 4 | 同 Wave 有其他 pending | 「同 Wave 還有 N 個待處理」，列依 `.claude/pm-rules/work-selection-priority.md` 排序的第一張；都有未完成前置時只印總數、不給票號 |
+| 5 | 任務鏈全部完成 | 「任務鏈 {root} 全部完成」；仍有上列建議時一併印出 |
+
+同 Wave 排序與 acceptance-gate 場景 #9 共用 `.claude/lib/work_selection_order.py`。鏈關係建議最多 3 個，同 Wave 項不受此上限截斷；排序失敗時略過該項（寫 stderr 與日誌），不影響 complete 結果。
 
 ### 輸出範例
 
@@ -323,7 +325,8 @@ Step 4 之後、`/ticket track complete` 前，hook 依序判定「是否有驗�
 | priority 為 `P0` 且 type 不是 `DOC`／`ANA`，呼叫者非 subagent | `AskUserQuestionReminders.COMPLETE_REMINDER` | 提醒 PM 於 complete 前用 AskUserQuestion 選擇驗收方式（標準驗收／簡化驗收／先完成後補驗收），不阻擋 complete 本身 |
 | priority 非 `P0`，或 type 為 `DOC`／`ANA` | 無（略過） | 記 log「自動簡化驗收」，視為已豁免 |
 | 呼叫者為 subagent（任何 priority／type） | 無（略過） | subagent 無法自行使用 AskUserQuestion；驗收改由 PM 於 complete 後視情況補派，見 `.claude/pm-rules/ticket-lifecycle.md`〈驗收流程〉 |
-| 無其他訊息且流程走到最後 | `AskUserQuestionReminders.COMPLETE_NEXT_STEP_REMINDER` | complete 後選擇下一步（繼續下個 Ticket／Wave 收尾／版本發布檢查／清空 Session），同樣僅提醒不阻擋，subagent 呼叫時略過 |
+| 無其他訊息且流程走到最後 | `AskUserQuestionReminders.COMPLETE_NEXT_STEP_REMINDER` | complete 後的下一步（繼續下個 Ticket／Wave 收尾／版本發布檢查／清空 Session），下一張票依 `.claude/pm-rules/work-selection-priority.md` 選定，不問用戶；同樣僅提醒不阻擋，subagent 呼叫時略過 |
+| 同 Wave pending 達 2 張，呼叫者非 subagent | `AskUserQuestionReminders.HANDOFF_DIRECTION_REMINDER`（全部被擋時為 `HANDOFF_ALL_BLOCKED_REMINDER`） | 依選票判準列出可開始的前幾張、建議第一張並附 pending 總數；讀票或排序失敗時略過（fail-open） |
 
 > 舊三段固定文字模板（暗示「驗收必須在 complete 之前完成」為前置關卡）與實作不符，已移除；`/ticket track complete` 本身是否阻擋見上方〈acceptance-gate-hook 技術細節〉檢查邏輯表（驗收記錄缺失僅警告，不阻擋）。
 

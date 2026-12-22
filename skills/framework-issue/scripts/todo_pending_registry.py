@@ -74,6 +74,7 @@ if str(_CLAUDE_ROOT) not in sys.path:
     sys.path.insert(0, str(_CLAUDE_ROOT))
 
 from lib.hook_base import get_shared_state_root  # noqa: E402
+from lib.state_write_ledger import record_state_write  # noqa: E402
 
 SCHEMA_VERSION = 1
 REGISTRY_RELATIVE_PARTS = (".claude", "state", "framework-issue-todo-pending.json")
@@ -136,6 +137,7 @@ def _write_atomic(data: Dict, project_root: Optional[Path]) -> None:
     path = registry_path(project_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    record_state_write(path, payload)  # 先登記再寫入，供合併閘門判定變動來源
     tmp_path = path.with_name(path.name + ".tmp")
     tmp_path.write_text(payload, encoding="utf-8")
     os.replace(tmp_path, path)

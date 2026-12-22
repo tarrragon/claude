@@ -4,6 +4,7 @@ registry_path() 皆以 project_root 引數顯式指定 tmp_path，避免真實 g
 subprocess 呼叫或觸碰開發者本機的 .claude/state/。
 """
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -15,6 +16,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import owned_issues_registry as registry  # noqa: E402
+from lib import state_write_ledger as ledger  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -209,6 +211,29 @@ def test_isolation_keeps_registry_in_given_root(linked_worktree, monkeypatch):
 
     assert (worktree / ".claude" / "state" / "framework-issue-owned.json").exists()
     assert not (main / ".claude" / "state" / "framework-issue-owned.json").exists()
+
+
+# --- 寫入登記：合併閘門以此判定變動來自哪個行程 ---
+
+
+def test_both_writers_register_linked_hashes(tmp_path):
+    """兩個寫入函式都先登記，寫入前後雜湊逐筆相接，最後一筆等於實際檔案內容。"""
+    path = registry.registry_path(tmp_path)
+    registry.write_registry([], tmp_path)
+    registry.record_owned_issue(81, "llm-dev", "t1", tmp_path)
+    _, entries = ledger.read_entries(tmp_path, 0)
+    assert [e["file"] for e in entries] == [path.name, path.name]
+    assert entries[0]["before"] is None
+    assert entries[1]["before"] == entries[0]["after"]
+    assert entries[1]["after"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_register_failure_does_not_block_write(tmp_path, capsys):
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "logs").write_text("不是目錄", encoding="utf-8")
+    registry.record_owned_issue(81, "llm-dev", "t1", tmp_path)
+    assert registry.owned_issue_numbers(tmp_path) == [81]
+    assert "狀態檔寫入登記失敗" in capsys.readouterr().err
 
 
 def test_module_has_no_own_root_resolver():

@@ -18,7 +18,40 @@ from lib import (
     scan_ticket_files_by_version,
     extract_version_from_ticket_id,
     extract_wave_from_ticket_id,
+    find_ticket_file,
 )
+from lib import work_selection_order
+
+
+def rank_sibling_tickets(
+    ticket_id: str,
+    siblings: List[str],
+    project_dir: Path,
+    logger,
+) -> List[str]:
+    """依選票判準排序 pending sibling，排除仍有未完成前置者。
+
+    本函式在 complete 之前執行，故本票視為已完成。失敗時拋例外，由呼叫端
+    決定 fail-open。
+    """
+    version = extract_version_from_ticket_id(ticket_id)
+    tickets = {
+        path.stem: parse_ticket_frontmatter(path, logger)
+        for path in scan_ticket_files_by_version(project_dir, version, logger)
+    }
+
+    def resolve(blocker_id: str):
+        path = find_ticket_file(blocker_id, project_dir, logger)
+        return parse_ticket_frontmatter(path, logger) if path else None
+
+    ranked = work_selection_order.order_candidates(
+        siblings, tickets, resolve=resolve, treat_done=[ticket_id]
+    )
+    logger.info(
+        f"選票排序: pending={len(siblings)}, 可開始={len(ranked)}, "
+        f"建議={ranked[0] if ranked else '無'}"
+    )
+    return ranked
 
 
 def find_pending_sibling_tickets(

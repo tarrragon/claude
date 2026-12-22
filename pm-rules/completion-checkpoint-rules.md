@@ -37,7 +37,8 @@ Ticket type == ANA?
 | children 非空 | ANA Ticket 已建立子任務（修復/防護等） |
 | spawned_tickets 非空 | ANA Ticket 已衍生獨立 Ticket |
 | 任一（children 或 spawned）存在性通過 | 至少有一個後續 Ticket 追蹤分析結論 |
-| **spawned 狀態全非 pending** | **阻塞完成**：ANA 的 spawned_tickets 必須全部 complete/closed 才能 complete（PC-075 擴充，防止結論未落地即宣告完成） |
+| **children 全部終態** | **阻塞完成**：由 acceptance-gate-hook 阻擋 |
+| **spawned 有未終態** | 依版本而定：屬同版本或較早版本者，CLI 要求確認，非互動環境須帶 `--yes-spawned` 才能 complete；全在後續版本者放行。hook 不擋 spawned。帶旗標前先確認每張都有去向（PC-075） |
 | 均為空 | **阻塞完成**：必須先建立後續 Ticket（修復+防護）再繼續 |
 | **AC 覆蓋率 100%** | **後續 Ticket AC 合集必須 1:1 覆蓋 ANA Solution 所有修改項（PC-041）** |
 
@@ -71,28 +72,26 @@ Ticket type == ANA?
 | 情境 | 條件 | 路由 |
 |------|------|------|
 | D（優先） | ticket 含 tdd_phase 欄位 | → **tdd-completion-routing.md**（7 個子場景獨立展開） |
-| A（#11a） | ticket 仍 in_progress | Context 刷新 Handoff；**若為 ANA 類，額外執行 `ticket track deps <id>` 掃描 spawned_tickets 狀態；spawned 有 pending/in_progress 時應優先推進 spawned 而非單純 handoff（詳見下方「ANA Spawned 推進提醒」）** |
-| B（#11b） | ticket completed + 同 Wave 有 pending | 任務切換 Handoff |
-| C | ticket completed + 同 Wave 無 pending **且本 Wave 已 completed ANA 的 spawned_tickets 皆非 pending** | [強制] /parallel-evaluation Wave 審查（含 linux 常駐委員）→ C1: 有其他 Wave → #3a；C2: 全完成 → 版本收尾 → /version-release check + #13 |
+| A（#11a） | ticket 仍 in_progress | Context 刷新 Handoff；**若為 ANA 類，額外執行 `ticket track deps <id>` 掃描 spawned_tickets 狀態，確認每張都有去向（詳見下方「ANA Spawned 去向確認」）** |
+| B（#11b） | ticket completed + 同 Wave 有 pending | 任務切換 Handoff；下一張票由 PM 依 `.claude/pm-rules/work-selection-priority.md`〈選票：只讀欄位排序〉選定，不問用戶先做哪一張 |
+| C | ticket completed + 同 Wave 無 pending **且本 Wave 已 completed ANA 的 spawned_tickets 皆有去向，其中屬本 Wave 者皆非 pending** | [強制] /parallel-evaluation Wave 審查（含 linux 常駐委員）→ C1: 有其他 Wave → #3a；C2: 全完成 → 版本收尾 → /version-release check + #13 |
 
-**ANA Spawned 推進提醒（PC-075 下游傳播防護）**：
+**ANA Spawned 去向確認（PC-075 下游傳播防護）**：
 
 ANA 類型 Ticket 處於 in_progress 時，每次進入 Checkpoint 2 路由必須：
 
 1. 執行 `ticket track deps <ana-id>` 列出 spawned_tickets 狀態（pending/in_progress/completed 分類）
-2. spawned 有 pending/in_progress 時：
-   - 若 PM 可在本 session 推進 → **優先 claim spawned 而非切換其他 pending**
-   - 若需跨 session 推進 → 進入 handoff 時必須在「Spawned 推進清單」章節列出（Handoff 模板落地後強制）
-3. Wave 完成判定（情境 C）前置條件已追加「本 Wave 已 completed ANA 的 spawned_tickets 皆非 pending」，兩條件均滿足才算 Wave 完成
+2. 未終態的 spawned 逐張確認去向：本版、後續版本或放棄（附理由）。先後與其他 pending 票一起依 `work-selection-priority.md` 排，不因來源是 ANA 而優先
+3. 進入 handoff 時，在「Spawned 推進清單」章節列出未終態的 spawned 與去向
 
-**Priority 繼承原則**：spawned Ticket 預設繼承 source ANA 的 priority；若需降級必須在 ticket body 明示理由（防止「P1 分析結論被排在其他 P1 後面」語意矛盾）。
+**Priority**：spawned Ticket 依自己的條件判定，不繼承 source ANA 的 priority（`work-selection-priority.md`〈衍生票〉、`ticket-lifecycle.md`〈ANA 衍生 Ticket 的 Priority 判定〉）。
 
 | 情況 | 行動 |
 |------|------|
-| ANA in_progress + spawned 全 pending | 檢查 priority 繼承是否合理，優先推進 spawned |
-| ANA in_progress + spawned 部分 completed | 繼續推進未完成項 |
-| ANA 嘗試 complete + spawned 非 terminal | acceptance-gate-hook 會阻擋，先清 spawned |
-| Wave 無 pending + 有 completed ANA 的 spawned pending | 阻塞 Wave 完成判定，先清 spawned |
+| ANA in_progress + 有未終態 spawned | 確認每張的去向與 priority 依據，再依選票判準排先後 |
+| ANA 嘗試 complete + 同版本或較早版本的 spawned 未終態 | CLI 要求確認：去向都已寫明才帶 `--yes-spawned`，否則先補去向 |
+| ANA 嘗試 complete + spawned 全在後續版本 | 放行 |
+| Wave 無 pending + completed ANA 有屬本 Wave 的 spawned pending | 阻塞 Wave 完成判定；屬後續 Wave 或版本者不阻塞 |
 
 > 來源：PC-075 下游傳播路徑四軸（decision-tree/priority/Wave/handoff）
 
@@ -139,7 +138,9 @@ PM 在 4 個時機必須 `ticket track append-log`：認領後（確認範圍）
 
 ---
 
-**Last Updated**: 2026-04-21
+**Last Updated**: 2026-12-22
+**Version**: 3.0.0 — Checkpoint 2 的選票改引用 `work-selection-priority.md`：移除「優先 claim spawned」與 Priority 繼承原則，改為確認 spawned 去向；spawned 與 ANA complete 的關係改寫為與 CLI 行為一致；情境 C 只要求屬本 Wave 的 spawned 完成。來源：用戶裁定（2026-12-22）
+
 **Version**: 2.1.0 — 新增 ANA spawned 狀態強制檢查、Checkpoint 2 情境 A ANA 推進提醒、情境 C 前置條件追加 spawned 清點、Priority 繼承原則（PC-075 下游傳播防護落地）
 
 **Version**: 2.0.0 - 情境 D 拆分至 tdd-completion-routing.md + Worktree/ANA 流程精簡

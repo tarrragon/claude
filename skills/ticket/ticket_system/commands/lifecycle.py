@@ -1480,41 +1480,86 @@ def _check_siblings(
     return suggestions
 
 
+_WORK_SELECTION_RULE = ".claude/pm-rules/work-selection-priority.md"
+
+
+def _rank_same_wave(
+    ticket_id: str,
+    candidate_ids: List[str],
+    ticket_map: Dict[str, Any],
+) -> List[str]:
+    """經共用模組排序同 Wave 候選票（與 acceptance-gate hook 同一份判準）。"""
+    order = load_claude_lib("work_selection_order")
+    if order is None:
+        raise RuntimeError("找不到 .claude/lib/work_selection_order.py")
+
+    def resolve(blocker_id: str) -> Optional[Dict[str, Any]]:
+        version = extract_version_from_ticket_id(blocker_id)
+        return load_ticket(version, blocker_id) if version else None
+
+    return order.order_candidates(
+        candidate_ids, ticket_map, resolve=resolve, treat_done=[ticket_id]
+    )
+
+
+def _log_ranking_failure(exc: Exception) -> None:
+    """排序失敗只略過同 Wave 建議（fail-open），寫 stderr 與 hook-logs。"""
+    message = f"選票排序失敗，略過同 Wave 建議: {exc}"
+    sys.stderr.write(f"[ticket complete] {message}\n")
+    try:
+        hook_logging = load_claude_lib("hook_logging")
+        if hook_logging is not None:
+            hook_logging.setup_hook_logging("work-selection-order").warning(message)
+    except Exception as log_exc:
+        # 例外不得穿出：此時票已存為 completed，後續解鎖與 auto-commit 仍須執行
+        sys.stderr.write(f"[ticket complete] 排序失敗日誌寫入失敗: {log_exc}\n")
+
+
 def _check_same_wave(
     ticket: Dict[str, Any],
     all_tickets: List[Dict[str, Any]],
-    existing_suggestions: List[Dict[str, Any]],
-) -> List[Dict[str, Any]]:
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """
-    優先級 4：檢查同 Wave 的其他 pending Ticket
+    優先級 4：同 Wave 的 pending Ticket，依選票判準取第一張
+
+    Returns:
+        (建議清單, 無可建議時的說明)
     """
-    suggestions = []
     ticket_id = ticket.get("id", "")
     current_wave = ticket.get("wave")
 
     if not current_wave:
-        return suggestions
+        return [], None
 
-    existing_ids = {s["ticket_id"] for s in existing_suggestions}
-    same_wave_pending = [
-        t for t in all_tickets
+    ticket_map = {t.get("id"): t for t in all_tickets}
+    pending_ids = [
+        t.get("id") for t in all_tickets
         if t.get("wave") == current_wave
         and t.get("status") == "pending"
         and t.get("id") != ticket_id
-        and t.get("id") not in existing_ids
     ]
+    if not pending_ids:
+        return [], None
 
-    if same_wave_pending:
-        # 取第一個作為建議
-        next_ticket = same_wave_pending[0]
-        suggestions.append({
-            "priority": 4,
-            "ticket_id": next_ticket.get("id"),
-            "title": next_ticket.get("title", ""),
-            "reason": f"同 Wave 還有 {len(same_wave_pending)} 個待處理",
-            "status_change": "pending",
-        })
-    return suggestions
+    try:
+        ranked = _rank_same_wave(ticket_id, pending_ids, ticket_map)
+    except Exception as exc:
+        _log_ranking_failure(exc)
+        return [], None
+
+    total = len(pending_ids)
+    if not ranked:
+        return [], f"同 Wave 還有 {total} 個待處理，都還有未完成前置，不建議票號"
+
+    next_ticket = ticket_map[ranked[0]]
+    return [{
+        "priority": 4,
+        "ticket_id": ranked[0],
+        "title": next_ticket.get("title", ""),
+        "reason": f"同 Wave 還有 {total} 個待處理，依 {_WORK_SELECTION_RULE} 排序第一張",
+        "status_change": "pending",
+        "same_wave": True,
+    }], None
 
 
 def _calc_chain_progress(
@@ -1581,7 +1626,7 @@ def _analyze_next_steps(ticket: Dict[str, Any], all_tickets: List[Dict[str, Any]
     result["suggestions"].extend(suggestions)
 
     # 優先級 4：檢查同 Wave 的其他 pending Ticket
-    suggestions = _check_same_wave(ticket, all_tickets, result["suggestions"])
+    suggestions, result["same_wave_note"] = _check_same_wave(ticket, all_tickets)
     result["suggestions"].extend(suggestions)
 
     # 優先級 5：計算任務鏈進度
@@ -1596,6 +1641,19 @@ def _analyze_next_steps(ticket: Dict[str, Any], all_tickets: List[Dict[str, Any]
     result["suggestions"].sort(key=lambda x: x["priority"])
 
     return result
+
+
+def _merge_same_wave(suggestions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """鏈關係建議取前 3 個，再加同 Wave 項；同一張票併為一項。"""
+    shown = [s for s in suggestions if not s.get("same_wave")][:3]
+    for same_wave in (s for s in suggestions if s.get("same_wave")):
+        for index, item in enumerate(shown):
+            if item["ticket_id"] == same_wave["ticket_id"]:
+                shown[index] = {**item, "reason": f"{item['reason']}；{same_wave['reason']}"}
+                break
+        else:
+            shown.append(same_wave)
+    return shown
 
 
 def _print_next_steps(analysis: Dict[str, Any]) -> None:
@@ -1616,25 +1674,32 @@ def _print_next_steps(analysis: Dict[str, Any]) -> None:
         print(f"   Root: {progress.get('root_id', 'N/A')}")
         print()
 
-    # 任務鏈全部完成
+    suggestions = analysis["suggestions"]
+    note = analysis.get("same_wave_note")
+
+    # 任務鏈全部完成（仍可能有同 Wave 等建議，不提早返回）
     if analysis["chain_complete"]:
         print("任務鏈全部完成!")
         print()
-        return
+        if not suggestions and not note:
+            return
 
-    # 建議
-    suggestions = analysis["suggestions"]
-    if suggestions:
+    # 建議：鏈關係最多 3 個，同 Wave 項不受此上限截斷
+    shown = _merge_same_wave(suggestions)
+    if shown:
         print("建議下一步:")
-        for i, s in enumerate(suggestions[:3], 1):  # 最多顯示 3 個建議
+        for i, s in enumerate(shown, 1):
             print(f"   {i}. {s['ticket_id']}")
             print(f"      [{s['title']}]")
             print(f"      原因: {s['reason']}")
             print(f"      狀態: {s['status_change']}")
             print()
-    else:
+    elif not note:
         print("無建議的下一步 Ticket")
         print("   可能原因：同 Wave 無待處理 Ticket，或需要開始新 Wave")
+        print()
+    if note:
+        print(note)
         print()
 
 

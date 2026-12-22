@@ -55,16 +55,12 @@
 ```json
 {
   "questions": [{
-    "question": "{ticket_id} 已完成。選擇下一步行動？",
+    "question": "{ticket_id} 已完成。下一張是 {next_id}（{選定依據}）。選擇下一步行動？",
     "header": "下一步",
     "options": [
       {
-        "label": "開始 {next_id_1}",
-        "description": "{next_title_1}（阻塞已解除）"
-      },
-      {
-        "label": "開始 {next_id_2}",
-        "description": "{next_title_2}（同 Wave pending）"
+        "label": "開始 {next_id}（Recommended）",
+        "description": "{next_title}"
       },
       {
         "label": "結束當前 Wave",
@@ -77,9 +73,8 @@
 ```
 
 **選項生成規則**：
-- 從待處理任務清單中取前 2-3 個（阻塞已解除優先）
+- 下一張票只列一張，由 PM 依 `.claude/pm-rules/work-selection-priority.md` 選定；不列多張讓用戶挑
 - 加上「結束當前 Wave」或「Handoff 到父任務」作為結束選項
-- 若只有 1 個建議，仍使用 AskUserQuestion（提供確認機會）
 
 ---
 
@@ -158,38 +153,9 @@
 
 ## 場景 #5：優先級確認
 
-**觸發條件**：多任務排序，需要用戶決定優先處理順序
+**不提問**：票的先後由 PM 依 `.claude/pm-rules/work-selection-priority.md` 決定，在回覆中寫明選了哪張與依據。用戶主動指定先後時照用戶的指示。
 
-**AskUserQuestion 配置**：
-
-```json
-{
-  "questions": [{
-    "question": "有多個待處理任務。優先處理哪個？",
-    "header": "優先級",
-    "options": [
-      {
-        "label": "{task_id_1} (Recommended)",
-        "description": "{task_title_1}（阻塞已解除 / 優先級 P0）"
-      },
-      {
-        "label": "{task_id_2}",
-        "description": "{task_title_2}（優先級 P1）"
-      },
-      {
-        "label": "{task_id_3}",
-        "description": "{task_title_3}（優先級 P2）"
-      }
-    ],
-    "multiSelect": false
-  }]
-}
-```
-
-**選項生成規則**：
-- 阻塞已解除的任務優先推薦
-- 按優先級（P0 > P1 > P2）排序
-- 最多展示 3-4 個選項
+要交用戶的情形（例如改規格、推翻既有用戶裁定）見該檔〈決策權〉，提問內容是那個決定本身，不是票的排序。
 
 ---
 
@@ -296,37 +262,7 @@
 
 **觸發條件**：Ticket 完成後有多個兄弟/子任務可選
 
-**AskUserQuestion 配置**：
-
-```json
-{
-  "questions": [{
-    "question": "Ticket {current_id} 已完成。接下來要處理哪個任務？",
-    "header": "Handoff",
-    "options": [
-      {
-        "label": "{sibling_id_1} (Recommended)",
-        "description": "{sibling_title_1}（阻塞已解除）"
-      },
-      {
-        "label": "{sibling_id_2}",
-        "description": "{sibling_title_2}（同 Wave pending）"
-      },
-      {
-        "label": "返回父任務",
-        "description": "Handoff 到 {parent_id} - {parent_title}"
-      }
-    ],
-    "multiSelect": false
-  }]
-}
-```
-
-**選項生成規則**：
-- 優先放「阻塞已解除」的 Ticket（加 Recommended）
-- 其次放同 Wave 的 pending Ticket
-- 最後放「返回父任務」選項
-- 最多 3 個選項（超過時選前 2 個 + 父任務）
+**不提問**：PM 依 `.claude/pm-rules/work-selection-priority.md`〈選票：只讀欄位排序〉選定下一張（兄弟票、子任務與父任務一起排），再以場景 #11b 詢問 session 怎麼接續。
 
 ---
 
@@ -424,7 +360,7 @@
 ```json
 {
   "questions": [{
-    "question": "本次 session 已完成：\n- {已完成項目}\n- commit: {hash} {message}\n\nTicket 已完成。切換到下一個任務嗎？",
+    "question": "本次 session 已完成：\n- {已完成項目}\n- commit: {hash} {message}\n\nTicket 已完成。下一張是 {next_ticket_id}（{選定依據}）。這個 session 怎麼接續？",
     "header": "Handoff",
     "options": [
       {
@@ -434,10 +370,6 @@
       {
         "label": "在此 session 繼續 {next_ticket_id}",
         "description": "直接 claim，留在當前 context"
-      },
-      {
-        "label": "查看所有待處理任務後決定",
-        "description": "列出後讓用戶選擇"
       },
       {
         "label": "/clear 結束 session",
@@ -673,7 +605,8 @@
 
 ---
 
-**Last Updated**: 2026-12-04
+**Last Updated**: 2026-12-22
+**Version**: 3.2.0 - 場景 #5、#9 改為不提問；#2、#11b 只列 PM 選定的一張，問 session 怎麼接續
 **Version**: 3.1.0 - 場景 #17 新增「機械式改寫，不建票」選項，「建立改進 Ticket」移除 Recommended
 **Version**: 3.0.1 - 場景 #15 觸發條件更正：parallel-suggestion-hook 不輸出備份確認，改寫為無 hook 提醒
 **Version**: 3.0.0 - 修復場景編號系統：統一使用規則 #1-#17 編號，補充缺失場景 #4/#5/#7/#8/#10/#16/#17

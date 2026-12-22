@@ -11,50 +11,55 @@
       防止 PC-020 錯誤模式（派發計數不一致）。
 
 觸發時機:
-  1. PostToolUse（Agent tool call）：偵測關鍵字，初始化/更新派發計數
+  1. PostToolUse（Agent tool call）：每次呼叫都計入本批次，偵測關鍵字
   2. UserPromptSubmit（用戶下一次輸入）：驗證派發計數，輸出警告
 
 計數器存放: /tmp/claude-dispatch-batch-{session_id}.json（session_id 取自 hook 輸入）
-失敗語意: fail-open——取不到 session_id 時略過計數與驗證，不阻擋
+併發控制: 狀態檔的讀改寫與讀取加刪除以同目錄的 LOCK_FILE_NAME 互斥
+失敗語意: fail-open——取不到 session_id 時略過計數與驗證；取鎖失敗時寫 stderr
+          與日誌後以無鎖方式繼續；皆不阻擋
 格式:
   {
-    "expected": 3,
+    "expected": 3,          # 尚未出現關鍵字時為 0（不警告）
     "actual": 1,
     "keywords": ["三人組"],
+    "matched_clauses": ["派三人組審查"],
     "batch_started_at": "ISO timestamp",
-    "PostToolUse_call_count": 0
+    "PostToolUse_call_count": 1
   }
 
 工作流程:
   1. Agent tool call（POST）
-     ├─ 偵測關鍵字？
-     ├─ 是 → 解析期望派發數量 → 建立/更新狀態檔
-     └─ 遞增 actual 計數
+     ├─ 取鎖 → 讀取狀態檔（不存在則建立，expected 為 0）
+     ├─ 遞增 actual 計數
+     └─ 偵測到關鍵字 → expected 取較大值，合併 keywords 與 matched_clauses
 
   2. 用戶下一次輸入（SUBMIT）
-     ├─ 讀取狀態檔
+     ├─ 取鎖 → 讀取並清理狀態檔
      ├─ actual < expected？
-     ├─ 是 → 輸出 WARNING 到 stderr + 日誌
-     └─ 清理狀態檔
+     └─ 是 → 輸出 WARNING 到 stderr + 日誌
 
 行為: 不阻擋（exit 0），僅在不一致時輸出警告
 
 相關錯誤模式：PC-020 — 派發計數敘述-執行不一致
 """
 
+import contextlib
 import sys
 import json
 import os
 import re
+import time
 from pathlib import Path
 from datetime import datetime, timedelta
-from typing import Dict, Optional, Any
+from typing import Dict, Iterator, Optional, Any
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from lib import setup_hook_logging, run_hook_safely, read_json_from_stdin, emit_hook_output
 from lib.session_state_key import session_state_path
+from lib.slot_gate import close_locked, try_lock
 from lib.constants import (
     DISPATCH_MULTI_KEYWORDS,
     DISPATCH_BATCH_STATE_TEMPLATE,
@@ -67,6 +72,13 @@ from lib.constants import (
 # ============================================================================
 
 HOOK_NAME = "dispatch-count-guard"
+
+# 批次狀態鎖：單一固定檔名，放在狀態檔同目錄。刻意不刪除——刪除鎖檔後，
+# 持有舊檔鎖與持有新檔鎖的兩個行程會同時進入臨界區
+LOCK_FILE_NAME = "claude-dispatch-batch.lock"
+# 臨界區只有一次小檔讀寫（毫秒級）；超過此值寧可不加鎖也不拖慢派發
+LOCK_WAIT_LIMIT_SECONDS = 1.0
+LOCK_POLL_SECONDS = 0.01
 
 # 關鍵字到期望派發數量的映射
 KEYWORD_TO_COUNT = {
@@ -142,10 +154,15 @@ def read_batch_state(file_path: Path, logger) -> Optional[Dict[str, Any]]:
 
     try:
         with open(file_path, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except (json.JSONDecodeError, IOError) as e:
+            state = json.load(f)
+    except (ValueError, OSError) as e:
+        # ValueError 涵蓋 JSON 解析與 UTF-8 解碼失敗
         logger.warning(f"讀取狀態檔失敗: {e}")
         return None
+    if not isinstance(state, dict) or "actual" not in state or "expected" not in state:
+        logger.warning(f"狀態檔格式不符，視為無批次: {file_path}")
+        return None
+    return state
 
 
 def write_batch_state(file_path: Path, state: Dict[str, Any], logger) -> bool:
@@ -159,6 +176,82 @@ def write_batch_state(file_path: Path, state: Dict[str, Any], logger) -> bool:
     except IOError as e:
         logger.warning(f"寫入狀態檔失敗: {e}")
         return False
+
+
+def _acquire_lock(lock_path: Path, logger) -> Optional[int]:
+    """限時重試取得獨占鎖，回傳持鎖 fd；失敗時寫 stderr 與日誌並回傳 None。"""
+    fd = None
+    try:
+        flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(lock_path), flags, 0o600)
+        deadline = time.monotonic() + LOCK_WAIT_LIMIT_SECONDS
+        while not try_lock(fd):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"超過 {LOCK_WAIT_LIMIT_SECONDS} 秒未取得")
+            time.sleep(LOCK_POLL_SECONDS)
+        return fd
+    except OSError as e:
+        if fd is not None:
+            close_locked(fd)
+        message = f"取鎖失敗，改以無鎖方式繼續（計數可能遺失）: {lock_path}: {e}"
+        logger.warning(message)
+        sys.stderr.write(f"[{HOOK_NAME}] {message}\n")
+        return None
+
+
+@contextlib.contextmanager
+def batch_state_lock(state_file: Path, logger) -> Iterator[None]:
+    """讓批次狀態檔的讀改寫互斥；取鎖失敗仍執行區塊（fail-open）。"""
+    fd = _acquire_lock(state_file.parent / LOCK_FILE_NAME, logger)
+    try:
+        yield
+    finally:
+        if fd is not None:
+            close_locked(fd)
+
+
+def _merge_unique(existing: list, new: list) -> list:
+    """保序合併兩個清單並去重。"""
+    return list(dict.fromkeys([*existing, *new]))
+
+
+def record_dispatch(
+    state_file: Path, detection: Optional[tuple[list[str], int, list[str]]], logger
+) -> Dict[str, Any]:
+    """將一次 Agent 呼叫計入批次（持鎖讀改寫），回傳更新後的狀態。"""
+    with batch_state_lock(state_file, logger):
+        state = read_batch_state(state_file, logger) or {
+            "expected": 0,
+            "keywords": [],
+            "matched_clauses": [],
+            "actual": 0,
+            "batch_started_at": datetime.now().isoformat(),
+            "PostToolUse_call_count": 0,
+        }
+        state["actual"] += 1
+        state["PostToolUse_call_count"] = state.get("PostToolUse_call_count", 0) + 1
+        if detection:
+            keywords, expected_count, matched_clauses = detection
+            state["expected"] = max(state["expected"], expected_count)
+            state["keywords"] = _merge_unique(state.get("keywords", []), keywords)
+            state["matched_clauses"] = _merge_unique(
+                state.get("matched_clauses", []), matched_clauses
+            )
+        write_batch_state(state_file, state, logger)
+    return state
+
+
+def take_batch_state(state_file: Path, logger) -> Optional[Dict[str, Any]]:
+    """持鎖讀取並清除批次狀態；無有效批次回傳 None。"""
+    with batch_state_lock(state_file, logger):
+        state = read_batch_state(state_file, logger)
+        if state:
+            try:
+                state_file.unlink()
+                logger.debug(f"清理狀態檔: {state_file}")
+            except OSError as e:
+                logger.warning(f"清理狀態檔失敗: {e}")
+    return state
 
 
 # ============================================================================
@@ -221,7 +314,7 @@ def detect_dispatch_keywords(
 
 def handle_post_tool_use(input_data: Dict[str, Any], logger) -> int:
     """
-    PostToolUse Hook：偵測 Agent dispatch 關鍵字，初始化或遞增計數
+    PostToolUse Hook：每次 Agent 呼叫都計入批次，關鍵字只決定期望數
 
     [Background 模式語意備註]
     本 Hook 計數的語意是「PM 已派發的 Agent 數」，而非「已完成的 Agent 數」。
@@ -244,37 +337,18 @@ def handle_post_tool_use(input_data: Dict[str, Any], logger) -> int:
     # 換行接合：prompt 與 description 各自成句，否定判定不跨欄位
     combined_text = f"{prompt}\n{description}"
 
-    # 偵測關鍵字
     detection = detect_dispatch_keywords(combined_text, logger)
-    if not detection:
-        logger.debug("未偵測到派發關鍵字")
-        print(json.dumps(DEFAULT_OUTPUT, ensure_ascii=False))
-        return EXIT_SUCCESS
 
-    keywords, expected_count, matched_clauses = detection
-
-    # 初始化或更新狀態檔
     state_file = get_batch_state_file(input_data, logger)
     if state_file is None:
         # fail-open：取不到 session_id 就略過計數（警告型 hook，不阻擋）
         print(json.dumps(DEFAULT_OUTPUT, ensure_ascii=False))
         return EXIT_SUCCESS
-    state = read_batch_state(state_file, logger) or {
-        "expected": expected_count,
-        "keywords": keywords,
-        "matched_clauses": matched_clauses,
-        "actual": 0,
-        "batch_started_at": datetime.now().isoformat(),
-        "PostToolUse_call_count": 0,
-    }
 
-    # 遞增計數（表示派發了一個 Agent）
-    state["actual"] += 1
-    state["PostToolUse_call_count"] = state.get("PostToolUse_call_count", 0) + 1
-
-    write_batch_state(state_file, state, logger)
-
-    logger.info(f"派發計數: {state['actual']}/{state['expected']} (關鍵字: {keywords})")
+    state = record_dispatch(state_file, detection, logger)
+    logger.info(
+        f"派發計數: {state['actual']}/{state['expected']} (關鍵字: {state.get('keywords', [])})"
+    )
 
     print(json.dumps(DEFAULT_OUTPUT, ensure_ascii=False))
     return EXIT_SUCCESS
@@ -331,7 +405,7 @@ def handle_user_prompt_submit(input_data: Dict[str, Any], logger) -> int:
     if state_file is None:
         # fail-open：取不到 session_id 就略過驗證
         return EXIT_SUCCESS
-    state = read_batch_state(state_file, logger)
+    state = take_batch_state(state_file, logger)
 
     if not state:
         logger.debug("無派發計數狀態檔，跳過驗證")
@@ -340,13 +414,6 @@ def handle_user_prompt_submit(input_data: Dict[str, Any], logger) -> int:
     expected = state.get("expected", 0)
     actual = state.get("actual", 0)
     keywords = state.get("keywords", [])
-
-    # 清理狀態檔
-    try:
-        state_file.unlink()
-        logger.debug(f"清理狀態檔: {state_file}")
-    except Exception as e:
-        logger.debug(f"清理狀態檔失敗: {e}")
 
     # 驗證計數
     if actual < expected:

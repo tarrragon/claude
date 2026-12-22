@@ -2,6 +2,8 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.12.3（2026-12-22）— 修正：合併閘門發現主 checkout 的 `.claude/state` 有變動時，依寫入登記（框架 lib 的 `state_write_ledger`）判定來源（tarrragon/claude#54）。能證明全由並行 session 寫入才放行並印出檔名；測試寫入、沒有登記、雜湊接不上、檔案被刪除或登記檔不可用一律判紅，無法判定時訊息寫「來源未定」。套件子行程帶環境變數 `CLAUDE_MERGE_GATE_SUITE`。需要同版框架 lib。測試：`tests/test_merge_gate_state_guard.py`。
+
 **Version**: 1.12.2（2026-12-22）— 修正：
 - `worktree merge`、`worktree cleanup` 在 Windows 啟動即失敗（tarrragon/claude#137）。合併閘門的檔案鎖在 Windows 改用 msvcrt，程序存活查詢改用 OpenProcess（原本的 `os.kill(pid, 0)` 在 Windows 會送出 Ctrl+C），定期全套件在背景啟動時帶 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`（`scripts/merge_gate.py`、`scripts/cleanup_command.py`、`scripts/worktree_manager.py`）。Windows 行為只在 macOS 以替身模擬驗證。
 - `worktree merge` 讀不到票或 git diff 失敗而無法比對 where.files 時，在提示輸出寫明未比對與原因，不再只留一行日誌（tarrragon/claude#55；`scripts/messages.py`）。

@@ -1,7 +1,7 @@
 # 品質基線規則
 
 本文件定義專案的品質底線要求（所有角色通用，不可協商）。
-> **範圍**：規則 1-6 為通用品質底線（PM 和代理人皆 auto-load）。PM 情境專屬規則（框架修改優先、Memory 升級評估）見 `.claude/pm-rules/pm-quality-baseline.md` 按需讀取。
+> **範圍**：規則 1-6 為通用品質底線（PM 和代理人皆 auto-load）。PM 情境專屬規則（框架問題當下建票、Memory 升級評估）見 `.claude/pm-rules/pm-quality-baseline.md` 按需讀取。
 
 ## 第一原則：誤差預算（框架所有品質機制的前提）
 
