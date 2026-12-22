@@ -224,6 +224,31 @@ def _collect_registered_hook_script_paths(settings_data: dict) -> set[str]:
     return paths
 
 
+# 一筆註冊的身分：(事件, matcher, 腳本路徑)；matcher 缺席與空字串相同
+HookRegistration = tuple[str, str, str]
+
+
+def _registration_of(event: str, entry: dict, command: str) -> HookRegistration | None:
+    script = _script_of(command)
+    return (event, entry.get("matcher") or "", script) if script else None
+
+
+def _collect_hook_registrations(settings_data: dict) -> set[HookRegistration]:
+    """從 settings.json 形狀的 dict 收集註冊三元組。
+
+    重複執行的判定用此函式：同一腳本掛在不同事件或 matcher 是各自獨立的觸發點。
+    只需判斷腳本是否已註冊時用 _collect_registered_hook_script_paths。
+    """
+    registrations = {
+        _registration_of(event, entry, hook.get("command", ""))
+        for event, entries in settings_data.get("hooks", {}).items()
+        for entry in entries
+        for hook in entry.get("hooks", [])
+    }
+    registrations.discard(None)
+    return registrations
+
+
 def _warn_missing_optional_dependency(  # i18n-exempt
     project_root: Path, func_name: str, module_name: str
 ) -> None:
@@ -295,16 +320,15 @@ def auto_register_hooks(project_root: Path) -> int:  # i18n-exempt
             return 0
 
     listed_scripts = _listed_registry_scripts(registry_data, claude_dir, excluded)
-    dispatch_scripts = _collect_registered_hook_script_paths(
+    dispatch_registrations = _collect_hook_registrations(
         merge_dispatch_registry({}, project_root)
     )
     recorded = _load_auto_registered(claude_dir)
 
     # 收回在新增之前做：上游改名時舊註冊先移除，新路徑才不會與舊路徑並存。
     reclaimed = _reclaim_auto_registered(
-        settings_data, recorded, listed_scripts, dispatch_scripts
+        settings_data, recorded, listed_scripts, dispatch_registrations
     )
-    kept_recorded = recorded - set(reclaimed)
 
     # 已登記 = settings.json 的註冊 + hook-dispatch-registry 的成員。
     # dispatch registry 的 hook 由 hook-dispatcher 以 --group 執行；再以獨立項目寫進
@@ -375,16 +399,20 @@ def auto_register_hooks(project_root: Path) -> int:  # i18n-exempt
     elif not reclaimed:
         print_color("   all hooks already registered", "green")  # i18n-exempt
 
-    # 紀錄只留仍在 settings.json 的項目：使用者手動刪掉的 command 不再追蹤
+    # 紀錄只留仍在 settings.json 的項目：使用者手動刪掉的 command 不再追蹤。
+    # 以 command 是否仍存在判定，不扣除 reclaimed：同一 command 掛兩處而只收回
+    # 一處時，另一處的紀錄要保留
     present = {
         hook.get("command", "")
         for entries in settings_data.get("hooks", {}).values()
         for entry in entries
         for hook in entry.get("hooks", [])
     }
-    final_recorded = (kept_recorded | set(added_commands)) & present
+    final_recorded = (recorded | set(added_commands)) & present
     _save_auto_registered(claude_dir, final_recorded)
-    _warn_unrecorded_dispatch_duplicates(settings_data, final_recorded, dispatch_scripts)
+    _warn_unrecorded_dispatch_duplicates(
+        settings_data, final_recorded, dispatch_registrations
+    )
 
     return added
 
@@ -455,12 +483,13 @@ def _reclaim_auto_registered(
     settings_data: dict,
     recorded: set[str],
     listed_scripts: set[str],
-    dispatch_scripts: set[str],
+    dispatch_registrations: set[HookRegistration],
 ) -> list[str]:
     """從 settings_data 移除該收回的紀錄項，回傳被移除的 command（就地修改）。
 
-    該收回：腳本已不在清冊（上游改名或移除），或已由 dispatch registry 執行，
-    或 settings.json 另有不在紀錄內的項目註冊同一腳本（再留著會跑兩次）。
+    該收回：腳本已不在清冊（上游改名或移除），或 dispatch registry 以相同事件與
+    matcher 執行同一腳本，或 settings.json 另有不在紀錄內的項目註冊同一腳本
+    （上游正式註冊後以上游的事件為準）。
     """
     if not recorded:
         return []
@@ -474,13 +503,14 @@ def _reclaim_auto_registered(
                     if script:
                         others.add(script)
 
-    def should_reclaim(command: str) -> bool:
-        script = _script_of(command)
-        if script is None:
+    def should_reclaim(event: str, entry: dict, command: str) -> bool:
+        registration = _registration_of(event, entry, command)
+        if registration is None:
             return False
+        script = registration[2]
         return (
             script not in listed_scripts
-            or script in dispatch_scripts
+            or registration in dispatch_registrations
             or script in others
         )
 
@@ -492,7 +522,7 @@ def _reclaim_auto_registered(
             kept_hooks = []
             for hook in entry.get("hooks", []):
                 command = hook.get("command", "")
-                if command in recorded and should_reclaim(command):
+                if command in recorded and should_reclaim(event, entry, command):
                     reclaimed.append(command)
                 else:
                     kept_hooks.append(hook)
@@ -507,9 +537,11 @@ def _reclaim_auto_registered(
 
 
 def _warn_unrecorded_dispatch_duplicates(
-    settings_data: dict, recorded: set[str], dispatch_scripts: set[str]
+    settings_data: dict,
+    recorded: set[str],
+    dispatch_registrations: set[HookRegistration],
 ) -> None:
-    """沒有紀錄、但腳本已由 dispatch registry 執行的 settings.json 項目：只警告不移除。
+    """沒有紀錄、但與 dispatch registry 註冊三元組相同的 settings.json 項目：只警告不移除。
 
     典型來源是 dispatch registry 成員在去重修正前被自動登記進 settings.json，
     當時沒有寫入紀錄，無法證明是本工具產生，故列出移除方法交 consumer 自行處理。
@@ -521,7 +553,7 @@ def _warn_unrecorded_dispatch_duplicates(
                 command = hook.get("command", "")
                 if command in recorded:
                     continue
-                if _script_of(command) in dispatch_scripts:
+                if _registration_of(event, entry, command) in dispatch_registrations:
                     duplicates.append((event, entry.get("matcher", ""), command))
     if not duplicates:
         return

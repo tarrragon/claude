@@ -2,6 +2,8 @@
 
 新到舊。版號權威為 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `version`、`doc_system/__init__.py` 的 `__version__`，四處須相等。規則見 `.claude/skills/skill-design-guide/references/writing-the-body.md`〈版號規則：合併時才取號〉。
 
+**Version**: 1.28.2（2026-12-22）— 測試：doc 測試不再讀宿主 docs（tarrragon/claude#181、#98）。`tests/test_tracking_schema_conformance.py` 的 UC flow 與 EVT 檢查改用測試內 fixture 語料，UC ID 依建立端規則由檔名取得（`UC-01.md` 與 `UC-01-<slug>.md` 皆可）；`tests/test_uc_registry.py` 移除三條讀宿主 `app-use-cases.md` 的回歸測試。沒有 `docs/` 或 UC 佈局不同的 consumer 不再因此紅燈。程式行為不變。
+
 **Version**: 1.28.1（2026-12-21）— domain-map 範本 §2.5.3 到達類別與級別實例：註解寫明 FR 引用以 `SPEC-NNN FR-NN` 同列格式，事件流標定檢核（spec skill）只讀表格列，多 spec map 中列內無 SPEC id 的 FR 列為未驗證；範例列引用來源欄加 `SPEC-NNN FR-NN`。範本 2.5.2。CLI 行為不變。
 
 **Version**: 1.28.0（2026-12-21）— `doc validate` 新增結束碼 3（未驗證）：UC／SPEC 的全部適用檢查皆因前提不成立而略過時（如語料無 DomainBundle 的非 data-contract SPEC），輸出「未驗證」並 exit 3，原為 0；部分通過部分略過維持 exit 0 並列略過項。常數 `EXIT_UNVERIFIED` 定義於 `commands/validate.py`。框架 commit 守衛的 `doc validate` 結果解析同步把 3 視同通過。

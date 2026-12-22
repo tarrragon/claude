@@ -24,7 +24,6 @@ merge_branch_cas 產生合併 commit 之前取得、update-ref 完成或中止�
 套件執行器可注入（SuiteRunner），單元測試不真的跑 hooks 或 flutter 全套件。
 """
 
-import fcntl
 import hashlib
 import json
 import os
@@ -714,13 +713,7 @@ def _snapshot_warning(repo: str, message: str) -> None:
 
 def _pid_is_dead(pid: int) -> bool:
     """pid 確定不存在才回傳 True；存活、無權限或無法判定一律視為存活。"""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    except (PermissionError, OSError):
-        return False
-    return False
+    return slot_gate._pid_gone(pid)
 
 
 def _sweep_dead_snapshots(repo: str) -> None:
@@ -767,7 +760,9 @@ def _sigterm_as_interrupt() -> Iterator[None]:
     def _raise(signum, _frame):
         raise KeyboardInterrupt(f"收到 {signal.Signals(signum).name}")
 
-    previous = {sig: signal.signal(sig, _raise) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    # Windows 沒有 SIGHUP
+    signals = [getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
+    previous = {sig: signal.signal(sig, _raise) for sig in signals}
     try:
         yield
     finally:
@@ -1649,10 +1644,12 @@ def launch_detached(repo: str) -> None:
     out = Path(repo) / PERIODIC_OUT_FILE
     out.parent.mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if k != slot_gate.HELD_ENV}
+    # start_new_session 只在 POSIX 有效；Windows 以建立旗標脫離主控台（旗標在 POSIX 不存在，取 0）
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     with open(out, "a", encoding="utf-8") as fh:
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "periodic-run", "--repo", repo],
                          cwd=repo, stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, env=env,
-                         start_new_session=True)
+                         start_new_session=True, creationflags=flags)
 
 
 def _pid_alive(pid) -> bool:
@@ -1680,10 +1677,10 @@ class PeriodicSuite:
         lock.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            slot_gate.lock_blocking(fd)
             yield
         finally:
-            os.close(fd)  # 關閉即釋放 flock
+            slot_gate.close_locked(fd)
 
     def _read(self) -> dict:
         if not self.state_path.exists():

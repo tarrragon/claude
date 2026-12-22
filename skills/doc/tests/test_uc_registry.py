@@ -1,7 +1,6 @@
 """uc_registry 模組測試 — SSOT 解析、豁免判定、self-test、fingerprint。"""
 
 import json
-import os
 
 import pytest
 
@@ -260,17 +259,6 @@ class TestSelfTest:
 
         assert ok is False
         assert "UC-XYZ" in message
-
-    def test_real_project_spec_has_at_least_one_valid_uc(self):
-        """回歸驗證：本專案現行 docs/app-use-cases.md 應解析出至少一個合法 UC。"""
-        from doc_system.core.file_locator import FileLocator
-
-        project_root = FileLocator.get_project_root()
-        spec_path = f"{project_root}/docs/app-use-cases.md"
-        if not os.path.exists(spec_path):
-            pytest.skip(f"宿主缺 {spec_path}（框架上游無此需求文件）")
-        ok, message = uc_registry.self_test(project_root)
-        assert ok is True, message
 
 
 class TestNormalizeToken:
@@ -558,41 +546,22 @@ class TestGetUcSummary:
         ]
         assert summary["is_section_summary"] is False
 
-    def test_real_project_uc01_has_main_flow(self):
-        """回歸驗證：本專案 UC-01 應能解析出至少一個主流程步驟。"""
-        from doc_system.core.file_locator import FileLocator
+    def test_standard_single_section_ucs_have_unprefixed_steps(self, tmp_path):
+        """標準單段結構：各 UC 只取自身主流程步驟，且無子場景前綴。"""
+        _write_spec_with_content(
+            tmp_path,
+            [
+                (uc_id, "標題", f"### 主要成功場景\n\n1. **{uc_id} 步驟**\n")
+                for uc_id in ("UC-01", "UC-02")
+            ],
+        )
 
-        project_root = FileLocator.get_project_root()
-        spec_path = f"{project_root}/docs/app-use-cases.md"
-        if not os.path.exists(spec_path):
-            pytest.skip(f"宿主缺 {spec_path}（框架上游無此需求文件）")
-        summary = uc_registry.get_uc_summary("UC-01", project_root)
-        assert summary is not None
-        assert len(summary["main_flow"]) > 0
+        for uc_id in ("UC-01", "UC-02"):
+            summary = uc_registry.get_uc_summary(uc_id, str(tmp_path))
 
-    def test_real_project_standard_ucs_do_not_regress(self):
-        """回歸驗證：UC-01~04/07/10（標準單段結構）解析結果不受本次修復影響。
-
-        本專案 docs/app-use-cases.md 目前僅有 UC-01，
-        UC-02~10 屬其他參考專案的既有假設（0.2.1-W1-009 分流判定：測試對
-        專案資料過強假設，非 src 缺陷）。專案內不存在的 UC id 一律 skip，
-        僅對實際存在者做回歸斷言，避免因專案資料規模而長期紅燈。
-        """
-        from doc_system.core.file_locator import FileLocator
-
-        project_root = FileLocator.get_project_root()
-        ssot = uc_registry.parse_ssot(project_root)
-        candidates = ("UC-01", "UC-02", "UC-03", "UC-04", "UC-07", "UC-10")
-        present = [uc_id for uc_id in candidates if uc_id in ssot]
-        if not present:
-            pytest.skip("本專案 spec 未包含任何候選 UC id，略過回歸驗證")
-        for uc_id in present:
-            summary = uc_registry.get_uc_summary(uc_id, project_root)
-            assert summary is not None, uc_id
-            assert len(summary["main_flow"]) > 0, uc_id
-            assert summary["is_section_summary"] is False, uc_id
-            # 標準單段結構無子場景前綴
-            assert all(not step.startswith("[") for step in summary["main_flow"]), uc_id
+            assert summary["main_flow"] == [f"1. **{uc_id} 步驟**"]
+            assert summary["is_section_summary"] is False
+            assert all(not step.startswith("[") for step in summary["main_flow"])
 
     def test_uc05_style_no_main_flow_returns_section_summary(self, tmp_path):
         """回歸驗證：UC-05（無主要成功場景）fallback 回傳非空章節標題摘要（W1-076 acceptance 1）。

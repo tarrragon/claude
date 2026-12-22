@@ -25,6 +25,7 @@ import yaml
 from ticket_system.lib.claude_lib_loader import load_claude_lib
 from ticket_system.lib.ticket_loader import resolve_version
 from ticket_system.lib.ticket_ops import load_and_validate_ticket
+from ticket_system.lib.ticket_validator import extract_version_from_ticket_id
 
 # 渲染器偵測優先序（首個 shutil.which 命中者為 auto 結果）
 RENDERER_PRIORITY: List[str] = ["glow", "mdcat", "bat"]
@@ -241,8 +242,9 @@ def run_renderer(content: str, cmd: List[str]) -> int:
 
 def execute_show(args: argparse.Namespace) -> int:
     """執行 show 命令主邏輯。"""
-    # 版本解析（短 ID 展開需要）
-    version = resolve_version(getattr(args, "version", None))
+    # 版本來源依序：--version、完整 ID 內的版本、活躍版本（與 track 子命令一致）
+    version = resolve_version(
+        getattr(args, "version", None) or extract_version_from_ticket_id(args.ticket_id))
 
     # 短 ID 自動補版本
     full_id = expand_short_id(args.ticket_id, version)

@@ -1224,7 +1224,7 @@ def collect_upstream_status_summary(temp_dir: Path, project_root: Path) -> None:
         spec.loader.exec_module(module)
         status = module.classify(
             project_root / ".claude/error-patterns",
-            temp_dir / ".claude/error-patterns",
+            temp_dir / "error-patterns",  # clone 根即 .claude 內容根
         )
         _UPSTREAM_STATUS_LINES.extend(module.format_summary_lines(status))
     except Exception as exc:  # 摘要為輔助資訊，失敗不阻擋同步，但必須可見

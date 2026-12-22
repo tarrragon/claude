@@ -271,6 +271,21 @@ class TestExecuteShow:
             args, _ = mock_load.call_args
             assert args[1] == "0.18.0-W17-015"
 
+    @pytest.mark.parametrize("ticket_id, explicit, expected", [
+        ("0.17.0-W1-001", None, "0.17.0"),      # 完整 ID：以 ID 內版本為準，不看活躍版本
+        ("W1-001", None, "0.18.0"),             # 短 ID：沒有版本可取，用活躍版本
+        ("0.17.0-W1-001", "0.16.0", "0.16.0"),  # 明確指定 --version 優先（與 track 一致）
+    ])
+    def test_version_source_precedence(self, ticket_id, explicit, expected, capsys):
+        with patch(
+            "ticket_system.lib.version.get_current_version", return_value="0.18.0"
+        ), patch(
+            "ticket_system.commands.show.load_and_validate_ticket",
+            return_value=(SAMPLE_TICKET, None),
+        ) as mock_load:
+            assert execute_show(_make_args(ticket_id=ticket_id, version=explicit, raw=True)) == 0
+        assert mock_load.call_args.args[0] == expected
+
 
 # ---------- W17-015.2：渲染器 UX（安裝狀態 + 安裝指令） ----------
 

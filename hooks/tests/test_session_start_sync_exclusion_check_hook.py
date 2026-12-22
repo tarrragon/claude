@@ -175,6 +175,24 @@ def test_nested_root_only_still_drift(tmp_path):
     assert hook.find_gitignore_drift(gi) == [".skill-sync-base"]
 
 
+def test_scan_skips_per_project_files_but_reports_unknown(tmp_path):
+    """per-project 排除檔不報；正向對照（E2）：不在任何清單的 .json 仍須報出。"""
+    import logging
+    from lib.sync_exclude_manifest import PER_PROJECT_PATTERNS
+
+    hook = load_hook_module()
+    per_project = sorted(
+        n for n in PER_PROJECT_PATTERNS if Path(n).suffix in hook.SCAN_SUFFIXES
+    )
+    assert per_project, "fixture 需至少一個可被掃描的 per-project 檔"
+    for name in per_project + ["unknown-state.json"]:
+        (tmp_path / name).write_text("{}", encoding="utf-8")
+
+    result = hook.scan_unexcluded_files(tmp_path, logging.getLogger("test"))
+
+    assert result == ["unknown-state.json"]
+
+
 def test_drift_suggestion_for_nested_name_from_lib():
     from lib.sync_exclude_manifest import required_gitignore_entry
     section = load_hook_module().build_gitignore_drift_section([".skill-sync-base"])

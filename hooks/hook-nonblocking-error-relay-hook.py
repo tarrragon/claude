@@ -48,6 +48,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -185,10 +186,21 @@ def load_state(path: Path) -> dict:
 
 
 def save_state(path: Path, state: dict) -> None:
+    """原子寫入 state。
+
+    同一 session 的 hook 呼叫會重疊（主線程與 subagent 並行）；暫存檔名每次唯一，
+    先完成的一方才不會把另一方的暫存檔改名走。並行時以後寫入者為準。
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f"{path.stem}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(state, ensure_ascii=False))
+        os.replace(tmp, path)
+    except BaseException:
+        # 名稱唯一，殘檔不會被下次寫入覆蓋，須自行清除；例外由 main 寫 stderr 與日誌
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _to_record(entry: dict, session_id: str) -> dict:

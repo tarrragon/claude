@@ -84,7 +84,16 @@ DEFAULT_TOKENS: dict[str, str | None] = {
 }
 DEFAULT_I18N_ACCESSOR: str | None = None
 DEFAULT_I18N_COMPLIANCE_PATTERN = r"AppLocalizations\.of\(|context\.l10n"
-DEFAULT_EXEMPT_MARKERS = ["magic-exempt", "i18n-exempt"]
+# 與 .claude/config/presence_profiles.py 的 dart profile override_markers 同一集合：
+# presence-detection-hook 會建議作者加這些標記，本檢查器不認就會互相矛盾。
+# 一致性由 .claude/hooks/tests/test_dart_style_guardian_hook.py 比對。
+DEFAULT_EXEMPT_MARKERS = [
+    "presence-exempt",
+    "i18n-exempt",
+    "color-exempt",
+    "magic-exempt",
+    "style-exempt",
+]
 
 
 @dataclass
@@ -255,6 +264,25 @@ def build_exempt_pattern(config: StyleConfig) -> str | None:
     return "|".join(markers) if markers else None
 
 
+COMMENT_ONLY_LINE = re.compile(r'^\s*//')
+
+
+def is_line_exempt(lines: list[str], index: int, exempt_pattern: str | None) -> bool:
+    """標記寫在同一行，或寫在緊鄰上方的整行註解，即豁免。
+
+    上一行是程式碼加行尾標記時不算：該標記豁免的是它自己那一行，
+    連帶放行下一行會讓未標記的違規無聲通過。
+    """
+    if not exempt_pattern:
+        return False
+    if re.search(exempt_pattern, lines[index]):
+        return True
+    if index == 0:
+        return False
+    previous = lines[index - 1]
+    return bool(COMMENT_ONLY_LINE.match(previous) and re.search(exempt_pattern, previous))
+
+
 def should_skip_file(file_path: str) -> bool:
     """Check if file should be skipped."""
     for pattern in EXCLUDE_PATTERNS:
@@ -292,7 +320,7 @@ def check_patterns(
         if should_skip_line(line, exception_patterns):
             continue
 
-        is_exempt = bool(exempt_pattern and re.search(exempt_pattern, line))
+        is_exempt = is_line_exempt(lines, line_num - 1, exempt_pattern)
 
         for pattern, suggestion in patterns:
             for match in re.finditer(pattern, line):

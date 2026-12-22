@@ -1,7 +1,8 @@
 """sync-claude-push.py 推送者角色檢查測試（3.8.1-W1-008）。
 
 涵蓋：consumer 被拒且不進入 commit/tag 流程（正向對照）、主控方通過、
-CLAUDE.md 缺檔／非 UTF-8 fail-closed、dry-run 輸出角色判定、本 repo 判為主控方。
+CLAUDE.md 缺檔／非 UTF-8 fail-closed、dry-run 輸出角色判定、完整形狀 CLAUDE.md 的
+主控方與 consumer 對照。判定輸入一律為 fixture，不讀測試所在 repo。
 """
 from __future__ import annotations
 
@@ -17,8 +18,6 @@ assert _spec and _spec.loader
 mod = importlib.util.module_from_spec(_spec)
 sys.modules["sync_claude_push_role"] = mod
 _spec.loader.exec_module(mod)  # type: ignore[union-attr]
-
-_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _project(tmp_path: Path, claude_md: str | bytes | None) -> Path:
@@ -125,6 +124,38 @@ def test_dry_run_master_prints_role(tmp_path, monkeypatch, capsys) -> None:
     assert "推送者角色判定: master" in capsys.readouterr().out
 
 
-def test_this_repo_is_master() -> None:
-    role, _ = mod.detect_pusher_role(_REPO_ROOT)
-    assert role == "master"
+# 完整形狀的 CLAUDE.md（標題、表格、多段文字），僅角色宣告行不同。
+# 主控方宣告行沿用框架上游 CLAUDE.md〈專案身份〉的「**角色**：」實際句式。
+_CLAUDE_MD_TEMPLATE = """# CLAUDE.md
+
+本文件為 Claude Code 在此專案中的開發指導規範。
+
+## 1. 專案身份
+
+| 項目 | 值 |
+|------|------|
+| **版本規則** | SemVer |
+| **版本索引** | `docs/todolist.yaml` |
+
+{role_line}
+consumer 專案只開 framework issue，不改框架內容。
+
+## 2. 核心價值
+
+測試通過率維持 100%。
+"""
+_MASTER_ROLE_LINE = "**角色**：本 repo 是框架的主控方（用戶裁定）。"
+_CONSUMER_ROLE_LINE = "**角色**：本專案是框架的 consumer，框架主控方是上游 repo。"
+
+
+def test_full_claude_md_role_depends_on_declaration_line(tmp_path: Path) -> None:
+    roles = {}
+    for name, role_line in (
+        ("master", _MASTER_ROLE_LINE),
+        ("consumer", _CONSUMER_ROLE_LINE),
+    ):
+        root = tmp_path / name
+        root.mkdir()
+        claude_md = _CLAUDE_MD_TEMPLATE.format(role_line=role_line)
+        roles[name] = mod.detect_pusher_role(_project(root, claude_md))[0]
+    assert roles == {"master": "master", "consumer": "consumer"}

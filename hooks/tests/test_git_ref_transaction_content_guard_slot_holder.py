@@ -161,3 +161,26 @@ def test_unreadable_holder_allows_with_stderr(scratch_repo, slot_dir):
     result = _run(scratch_repo, slot_dir, NON_EXEMPT_PATH)
     assert result.returncode == 0, result.stderr
     assert "holder" in result.stderr
+
+
+@pytest.fixture()
+def no_fcntl_env(tmp_path):
+    """讓 hook 子程序無法 import fcntl（如 Windows）：以 sitecustomize 在啟動時擋下該模組。"""
+    site = tmp_path / "no-fcntl"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text("import sys\nsys.modules['fcntl'] = None\n", encoding="utf-8")
+    return {"PYTHONPATH": str(site)}
+
+
+def test_without_fcntl_no_holder_is_silent(scratch_repo, slot_dir, no_fcntl_env):
+    """每次 commit 都會走到的情境：沒有持有者時放行，且不印檢查失敗。"""
+    result = _run(scratch_repo, slot_dir, NON_EXEMPT_PATH, no_fcntl_env)
+    assert result.returncode == 0, result.stderr
+    assert "閘門持有檢查失敗" not in result.stderr
+
+
+def test_without_fcntl_still_blocks_when_gate_holds_target(scratch_repo, slot_dir, no_fcntl_env):
+    """正向對照：上一個測試的安靜來自檢查真的執行，不是檢查被略過。"""
+    _write_holder(slot_dir, scratch_repo)
+    result = _run(scratch_repo, slot_dir, NON_EXEMPT_PATH, no_fcntl_env)
+    assert result.returncode == 87, result.stderr

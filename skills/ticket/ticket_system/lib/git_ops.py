@@ -140,7 +140,10 @@ def _run_git(
     timeout=_DEFAULT_TIMEOUT,
     input_text: Optional[str] = None,
 ) -> Tuple[bool, str, str]:
-    """執行單次 git 命令，回傳 (success, stdout, stderr)。"""
+    """執行單次 git 命令，回傳 (success, stdout, stderr)。
+
+    update-index 遇到不接受的路徑時只印「Ignoring path」並以 0 結束，此處視為失敗。
+    """
     if timeout is _DEFAULT_TIMEOUT:
         timeout = _GIT_TIMEOUT
     try:
@@ -159,7 +162,8 @@ def _run_git(
     except FileNotFoundError:
         return False, "", "找不到 git"
 
-    if result.returncode == 0:
+    ignored = any(ln.startswith("Ignoring path ") for ln in (result.stderr or "").splitlines())
+    if result.returncode == 0 and not ignored:
         return True, result.stdout, ""
     return False, result.stdout, result.stderr.strip()
 
@@ -584,12 +588,13 @@ def _sync_shared_index_after_commit(
         )
 
     present = [p for p in to_sync if p in head_entries]
+    # NUL 分隔：換行會被 Windows 的 text 模式寫成 CRLF，git 把 CR 當成路徑的一部分而略過
     index_info = "".join(
-        "{} {} 0\t{}\n".format(*head_entries[p].split(), p) for p in present
+        "{} {} 0\t{}\0".format(*head_entries[p].split(), p) for p in present
     )
     if index_info:
         ok, err = _run_sync_step_with_budget(
-            ["git", "update-index", "--index-info"], cwd, os.path.join(cwd, present[0]),
+            ["git", "update-index", "-z", "--index-info"], cwd, os.path.join(cwd, present[0]),
             input_text=index_info,
         )
         if not ok:

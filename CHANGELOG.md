@@ -1,3 +1,25 @@
+## [3.9.3] - 2026-12-22
+
+3.9.2 發版後回饋中承諾未達成的修補：consumer 端 sync-pull 誤報與 consumer 必紅測試、Windows 上的合併閘門與 index 同步、兩則 hook 小修。Windows 相關修正（#137、#55 的 index 同步）只在 macOS 以替身模擬驗證，實測結果請回報到對應 issue。
+
+### 對 consumer 的影響
+
+#### 修正
+- **sync-pull error-pattern 上游狀態比對指向正確的上游樹（#171）**：上游樹改讀 clone 根下的 `error-patterns/`，已收錄的 pattern 不再列為待回報；上游樹不存在時印「比對略過」與缺少的路徑，不再當成空索引。
+- **sync-pull 的 dispatch 重複判定改比對事件與 matcher（#186）**：原本只比對腳本路徑，同一腳本掛在不同事件或 matcher 也被列為重複，並建議刪除仍在生效的註冊。現在事件、matcher、腳本三者相同才警告；自動登記紀錄的收回採同一判定。同一 command 掛在兩處而只收回一處時，另一處的紀錄保留。
+- **hook 錯誤轉告在並行呼叫時不再自己失敗**（#191）：`hook-nonblocking-error-relay` 的 `save_state` 原以每個 session 固定的暫存檔名寫入，主線程與 subagent 同時觸發時 `os.replace` 拋 `FileNotFoundError`，該次狀態沒有寫入。改為每次呼叫使用唯一的暫存檔名，改名失敗時清除暫存檔。
+- **推送角色測試在 consumer 必紅（#181）**：`test_sync_claude_push_pusher_role.py` 移除讀取實際 repo 根的斷言，改以完整形狀的 `CLAUDE.md` fixture 對照主控方與 consumer 兩種判定；consumer 專案的 scripts 套件不再因本測試紅燈。
+- **doc 測試不再讀宿主 docs（#181、#98）**：UC flow 與 EVT 檢查改用測試內 fixture 語料，UC ID 依建立端規則由檔名取得（`UC-01.md` 與 `UC-01-<slug>.md` 皆可）；移除三條讀宿主 `app-use-cases.md` 的回歸測試。沒有 `docs/` 或 UC 佈局不同的 consumer 不再因此紅燈。
+- **`ticket show` 以完整 ID 內的版本查票（#55）**：原本一律用活躍版本，非活躍版本的票回報找不到。`worktree merge` 經此命令讀票，因此讀不到票的狀態與 where.files。版本來源改為依序取 `--version`、ID 內版本、活躍版本，與 `ticket track` 一致。
+- **`worktree merge` 無法比對 where.files 時印警告**：讀不到票或 git diff 失敗時，在提示輸出中寫明未比對與原因，不再只留一行日誌。
+- **提交後的共用 index 同步在 Windows 靜默失效（#55）**：ticket CLI 提交後以換行分隔的輸入更新共用 index，Windows 將換行寫成 CRLF，git 略過該路徑卻回報成功，index 停在舊版本。改用 NUL 分隔輸入，不受平台換行影響。
+- **git 略過路徑時改為警告**：`update-index` 印出 `Ignoring path` 而結束碼為 0 時視為同步失敗，輸出既有的警告與補救指令。
+- **worktree merge／cleanup 在 Windows 啟動即失敗（#137）**：名額閘門與合併閘門的檔案鎖在 Windows 改用 msvcrt，程序存活查詢改用 OpenProcess（原本的 `os.kill(pid, 0)` 在 Windows 會送出 Ctrl+C），POSIX 專屬的訊號、開檔旗標與 load 查詢依平台取用。Windows 上略過鎖目錄的擁有者與權限位檢查，由使用者家目錄的 ACL 承擔。git-ref-transaction-content-guard 不再於每次 commit 印「閘門持有檢查失敗」。
+- **run-with-timeout 明示不支援 Windows**：在 Windows 印一行不支援後直接執行命令並回傳其結束碼，不逾時、不排隊；原本整支腳本在載入時失敗，命令不會執行。
+- 以上兩項（#137）與 index 同步一項（#55）在 macOS 以替身模擬驗證，尚未在 Windows 實測。
+- **sync-exclusion-check 不再誤報 per-project 排除檔（#50）**：SessionStart 檢查的已知排除清單併入 `PER_PROJECT_PATTERNS`，`.version-release.yaml`、`sync-base.json` 等不再被提示「未在 sync 排除清單」。不在任何清單的 `.json`／`.yaml` 檔仍會提醒。
+- **兩支 Dart 守衛承認同一組豁免標記**（#177）：`presence-detection-hook` 建議加 `// color-exempt`，但 `dart-style-guardian` 只認 `magic-exempt`、`i18n-exempt`，照建議標記的行仍被報違規。`dart-style-guardian` 的預設標記集合改為與前者相同，並承認寫在緊鄰上方整行註解的標記。寫在程式碼行尾的標記只豁免該行，不及於下一行。校準檔已自訂 `exempt_markers` 的專案不受預設值影響，需要時自行補上新標記。
+
 ## [3.9.2] - 2026-12-21
 
 3.9.1 修正的殘留（#107 上層標題歸屬、#99 結束碼），加上各專案經驗回饋 blog、可控且資訊完整的用戶問答、先釐清再動手的前置階段與糾正回報判準。後四項屬新能力，依用戶裁定放在 patch（SemVer 的刻意偏離）。

@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.12.2（2026-12-22）— 修正：
+- `worktree merge`、`worktree cleanup` 在 Windows 啟動即失敗（tarrragon/claude#137）。合併閘門的檔案鎖在 Windows 改用 msvcrt，程序存活查詢改用 OpenProcess（原本的 `os.kill(pid, 0)` 在 Windows 會送出 Ctrl+C），定期全套件在背景啟動時帶 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`（`scripts/merge_gate.py`、`scripts/cleanup_command.py`、`scripts/worktree_manager.py`）。Windows 行為只在 macOS 以替身模擬驗證。
+- `worktree merge` 讀不到票或 git diff 失敗而無法比對 where.files 時，在提示輸出寫明未比對與原因，不再只留一行日誌（tarrragon/claude#55；`scripts/messages.py`）。
+
 **Version**: 1.12.1（2026-12-04）— token 收斂：`SKILL.md` 7005 -> 4794 tokens（去表格對齊空白 7005 -> 6986；內容外移 6986 -> 4794）。〈合併前全套件〉的專案宣告格式與規則、跨套件加選、閘門執行細節（產物補齊、CAS 重試沿用、紅燈回放 ref、結果行與日誌行、結束碼 125）、接行偵測四段逐字搬到 `references/subcommands.md`〈合併前全套件閘門〉下的四個小節，正文留路由；套件對應表、子集與定期全套件、`--skip-gate`、line-board 手動檢查留在正文。行為無變更。
 
 **Version**: 1.12.0（2026-11-26）— 合併閘門加接行偵測（預設只警告，不阻擋）：新增 `scripts/line_join_scan.py`，`MergeGate.__call__` 掃描相鄰行接合與 .py 程式行併入註解（IMP-LLM-013）；`LINE_JOIN_SCAN=off` 關閉；掃描遇任何例外都放行並寫 stderr，不使閘門中止。測試：`tests/test_line_join_scan.py`。

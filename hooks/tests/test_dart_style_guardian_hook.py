@@ -22,6 +22,16 @@ spec = importlib.util.spec_from_file_location(
 hook_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook_module)
 
+presence_spec = importlib.util.spec_from_file_location(
+    "presence_detection_hook", hook_dir / "presence-detection-hook.py"
+)
+presence_module = importlib.util.module_from_spec(presence_spec)
+presence_spec.loader.exec_module(presence_module)
+
+# 上面兩支 hook 載入時已把 config/ 與 skill 的 scripts/ 加入 sys.path
+from presence_profiles import get_profile_for_path  # noqa: E402
+from style_checker import DEFAULT_EXEMPT_MARKERS, scan_file  # noqa: E402
+
 check_file_for_violations = hook_module.check_file_for_violations
 is_presentation_file = hook_module.is_presentation_file
 should_skip_file = hook_module.should_skip_file
@@ -85,6 +95,59 @@ class TestExemptMarkers:
         path = dart_file("const SizedBox(height: 7);\n")
         violations = check_file_for_violations(path)
         assert any(v["category"] == "SizedBox" for v in violations)
+
+
+class TestExemptMarkerParityWithPresenceHook:
+    """presence-detection-hook 建議的標記，style_checker 必須同樣承認。"""
+
+    def test_default_marker_sets_are_identical(self):
+        assert set(DEFAULT_EXEMPT_MARKERS) == set(
+            get_profile_for_path("a.dart").override_markers
+        )
+
+    @staticmethod
+    def _verdicts(tmp_path, body):
+        """回傳 (presence hook 放行, 本 hook 放行, 批次掃描放行)。"""
+        path = tmp_path / "proj" / "lib" / "presentation" / "screen.dart"
+        path.parent.mkdir(parents=True)
+        (tmp_path / "proj" / ".claude").mkdir()
+        path.write_text(body, encoding="utf-8")
+        profile = get_profile_for_path("a.dart")
+        return (
+            presence_module.detect_violations(body, profile) == [],
+            check_file_for_violations(path) == [],
+            scan_file(path).violations == [],
+        )
+
+    @pytest.mark.parametrize(
+        "body,expect_exempt",
+        [
+            ("final c = Color(0xFF112233); // color-exempt: 色票\n", True),
+            ("// color-exempt: 色票\nfinal c = Color(0xFF112233);\n", True),
+            ("  /// color-exempt: 色票\n  final c = Color(0xFF112233);\n", True),
+            ("final c = Color(0xFF112233);\n", False),
+            ("final c = Color(0xFF112233); // 色票\n", False),
+            ("// 色票\nfinal c = Color(0xFF112233);\n", False),
+            ("// color-exempt: 色票\n\nfinal c = Color(0xFF112233);\n", False),
+            ("final c = Color(0xFF112233);\n// color-exempt: 色票\n", False),
+            ("final c = Color(0xFF112233);\n// color-exempt: 色票", False),
+        ],
+        ids=[
+            "same-line", "comment-above", "doc-comment-above", "unmarked",
+            "plain-trailing-comment", "plain-comment-above", "blank-between",
+            "marker-below", "marker-on-last-line-does-not-wrap-to-first",
+        ],
+    )
+    def test_all_guards_agree_on_color_line(self, tmp_path, body, expect_exempt):
+        assert self._verdicts(tmp_path, body) == (expect_exempt,) * 3
+
+    def test_trailing_marker_does_not_exempt_next_line(self, tmp_path):
+        """刻意差異：行尾標記只豁免自己那一行，presence hook 則連下一行一併放行。"""
+        body = (
+            "final a = Color(0xFF112233); // color-exempt: 色票\n"
+            "final b = Color(0xFF445566);\n"
+        )
+        assert self._verdicts(tmp_path, body) == (True, False, False)
 
 
 class TestNativeComponentCheck:

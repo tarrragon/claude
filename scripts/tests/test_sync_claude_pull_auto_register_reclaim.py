@@ -184,6 +184,110 @@ def test_unrecorded_dispatch_duplicate_warns_with_removal_steps(tmp_path, capsys
     assert dup in out
 
 
+def _setup_slots(tmp_path: Path, slots: list[tuple[str, str | None, list[str]]],
+                 recorded: list[str] | None = None,
+                 group_key: str = "PostToolUse:Bash") -> Path:
+    """以指定的（事件, matcher, commands）建立 settings；matcher 為 None 表示省略該欄位。"""
+    claude_dir = _setup(
+        tmp_path, OLD_ONLY_YAML, [], recorded=recorded,
+        files=("skills/s/hooks/old-hook.py",),
+    )
+    hooks: dict = {}
+    for event, matcher, commands in slots:
+        entry: dict = {"hooks": [{"type": "command", "command": c} for c in commands]}
+        if matcher is not None:
+            entry["matcher"] = matcher
+        hooks.setdefault(event, []).append(entry)
+    _write(claude_dir / "settings.json", json.dumps({"hooks": hooks}, indent=2))
+    _write(
+        claude_dir / "hooks" / "hook-dispatch-registry.json",
+        json.dumps({"groups": {group_key: {
+            "hooks": [{"path": ".claude/skills/s/hooks/old-hook.py"}]}}}),
+    )
+    return claude_dir
+
+
+def _slots(claude_dir: Path) -> list[tuple[str, str, str]]:
+    data = json.loads((claude_dir / "settings.json").read_text(encoding="utf-8"))
+    return [
+        (event, group.get("matcher", ""), h["command"])
+        for event, groups in data.get("hooks", {}).items()
+        for group in groups
+        for h in group.get("hooks", [])
+    ]
+
+
+SHARED_CMD = _cmd("skills/s/hooks/old-hook.py")
+OTHER_SLOTS = [
+    pytest.param("SessionStart", None, id="different-event"),
+    pytest.param("PostToolUse", "Edit", id="different-matcher"),
+]
+
+
+@pytest.mark.parametrize("event, matcher", OTHER_SLOTS)
+def test_same_script_in_other_slot_is_not_warned(tmp_path, capsys, event, matcher):
+    """事件或 matcher 與 dispatch 群組不同：不是重複，不警告。"""
+    _setup_slots(tmp_path, [(event, matcher, [SHARED_CMD])])
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert "警告" not in capsys.readouterr().out
+
+
+def test_only_identical_slot_is_warned(tmp_path, capsys):
+    """正向對照：三元組相同者仍警告，且只列該筆。"""
+    _setup_slots(tmp_path, [
+        ("PostToolUse", "Bash", [SHARED_CMD]),
+        ("SessionStart", None, [SHARED_CMD]),
+    ])
+
+    pull.auto_register_hooks(tmp_path)
+
+    out = capsys.readouterr().out
+    assert "有 1 筆" in out
+    assert "hooks.PostToolUse（matcher: Bash）" in out
+    assert "hooks.SessionStart" not in out
+
+
+@pytest.mark.parametrize("matcher", [None, ""])
+def test_missing_and_empty_matcher_are_the_same_slot(tmp_path, capsys, matcher):
+    """matcher 缺席與空字串視為相同。"""
+    _setup_slots(
+        tmp_path, [("SessionStart", matcher, [SHARED_CMD])], group_key="SessionStart",
+    )
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert "有 1 筆" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("event, matcher", OTHER_SLOTS)
+def test_recorded_entry_in_other_slot_is_not_reclaimed(tmp_path, event, matcher):
+    """有紀錄但事件或 matcher 不同：不收回，紀錄仍在。"""
+    claude_dir = _setup_slots(
+        tmp_path, [(event, matcher, [SHARED_CMD])], recorded=[SHARED_CMD],
+    )
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert _slots(claude_dir) == [(event, matcher or "", SHARED_CMD)]
+    assert _recorded(claude_dir) == {SHARED_CMD}
+
+
+def test_partial_reclaim_keeps_other_slot_and_its_record(tmp_path):
+    """同一 command 掛兩個事件，只收回與 registry 相同那筆，另一筆與紀錄保留。"""
+    claude_dir = _setup_slots(
+        tmp_path,
+        [("PostToolUse", "Bash", [SHARED_CMD]), ("SessionStart", None, [SHARED_CMD])],
+        recorded=[SHARED_CMD],
+    )
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert _slots(claude_dir) == [("SessionStart", "", SHARED_CMD)]
+    assert _recorded(claude_dir) == {SHARED_CMD}
+
+
 def test_newly_added_command_is_recorded(tmp_path):
     """新登記的 command 寫進紀錄，下一輪才有依據收回。"""
     claude_dir = _setup(

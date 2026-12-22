@@ -6,7 +6,7 @@
 >
 > 溯源：自 `SKILL.md`〈上游狀態比對（sync-pull 結束摘要）〉逐字搬移（2026-12-04）。
 
-`lib/upstream_status.py`（純函式 `classify`、`format_summary_lines`）比對本地 `.claude/error-patterns/` 與 sync-pull 已 clone 的上游樹，只讀這兩棵樹，不讀網路。比對鍵是檔名中的 pattern ID。`sync-claude-pull.py` 於刪除 clone 目錄前呼叫一次，結果在結束摘要印到 stderr，不影響結束碼。
+`lib/upstream_status.py`（純函式 `classify`、`format_summary_lines`）比對本地 `.claude/error-patterns/` 與 sync-pull 已 clone 的上游樹，只讀這兩棵樹，不讀網路。比對鍵是檔名中的 pattern ID。`sync-claude-pull.py` 於刪除 clone 目錄前呼叫一次，結果在結束摘要印到 stderr，不影響結束碼。上游樹（clone 根下的 `error-patterns/`）不存在時，`classify` 拋 `FileNotFoundError`，sync-pull 於 stderr 印「error-pattern 上游狀態比對略過」與缺少的路徑，不列任何分類。
 
 | 狀態 | 判準 | 摘要 |
 |---|---|---|

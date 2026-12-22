@@ -278,7 +278,7 @@ class TestCommitFilesIsolated:
         index_info_calls = [
             c for c in calls if c[:2] == ["git", "update-index"] and "--index-info" in c
         ]
-        assert index_info_calls == [["git", "update-index", "--index-info"]]
+        assert index_info_calls == [["git", "update-index", "-z", "--index-info"]]
         # 共用 index 同步呼叫不帶 GIT_INDEX_FILE（env=None，行程預設環境）
         assert all(env is None for env in envs.values())
 
@@ -791,6 +791,49 @@ class TestSharedIndexSyncAfterCommit:
             )
         assert failed == []
         assert self._index_blob(repo) == self._head_blob(repo)
+
+    def test_sync_survives_crlf_translation_of_stdin(self, repo):
+        """Windows 的 text 模式把 stdin 的換行寫成 CRLF；同步後 entry 仍須等於 HEAD。"""
+        real = git_ops._run_with_graceful_timeout
+
+        def windows_text_mode(args, **kwargs):
+            if kwargs.get("input"):
+                kwargs["input"] = kwargs["input"].replace("\n", "\r\n")
+            return real(args, **kwargs)
+
+        (repo / self._REL).write_text("v2\n")
+        with patch.object(git_ops, "_run_with_graceful_timeout", side_effect=windows_text_mode):
+            result = git_ops.commit_files_isolated([str(repo / self._REL)], "m", cwd=str(repo))
+        assert result["status"] == "committed"
+        assert self._index_blob(repo) == self._head_blob(repo)
+        assert _run_git(repo, "status", "--porcelain").stdout == ""
+
+    @pytest.mark.parametrize("path, expect_ok", [("ok.md", True), (".git/x", False)])
+    def test_ignored_path_is_reported_as_failure(self, repo, path, expect_ok):
+        """git 略過路徑時 rc 仍為 0，只在 stderr 說明；合法路徑為對照。"""
+        ok, _, err = git_ops._run_git(
+            ["git", "update-index", "-z", "--index-info"], cwd=str(repo),
+            input_text=f"100644 {self._head_blob(repo)} 0\t{path}\0",
+        )
+        assert ok is expect_ok
+        assert err == ("" if expect_ok else "Ignoring path .git/x")
+
+    def test_ignored_path_on_sync_warns_with_remedy(self, repo, capsys):
+        """同步被 git 略過時走既有的失敗通道：結果列出路徑，stderr 有警告與補救指令。"""
+        real = git_ops._run_with_graceful_timeout
+
+        def ignoring(args, **kwargs):
+            if "--index-info" in args:
+                kwargs["input"] = kwargs["input"].replace(self._REL, ".git/x")
+            return real(args, **kwargs)
+
+        (repo / self._REL).write_text("v2\n")
+        with patch.object(git_ops, "_run_with_graceful_timeout", side_effect=ignoring):
+            result = git_ops.commit_files_isolated([str(repo / self._REL)], "m", cwd=str(repo))
+        assert result["status"] == "committed"
+        assert result["index_sync_failed"] == [self._REL]
+        err = capsys.readouterr().err
+        assert "Ignoring path" in err and f"git restore --staged -- {self._REL}" in err
 
     def test_exhausted_sync_reports_failed_paths_in_commit_result(self, repo, capsys):
         """預算耗盡：結果欄位 index_sync_failed 列出路徑，WARNING 附補救指令，entry 仍舊。"""

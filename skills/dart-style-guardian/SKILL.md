@@ -2,7 +2,7 @@
 name: dart-style-guardian
 description: "Dart／Flutter 專案樣式與文字的執法工具：掃出裸色碼、裸間距、裸字級、裸圓角與寫死文字，指出各自該改用哪個 token 或 i18n key，並以 PostEdit hook 擋下新增違規。觸發詞：裸值、硬編碼顏色、寫死文字、樣式違規、style guardian、token 沒用到、i18n 漏翻。Do NOT use for 建立 token 體系（用 foundation-design）或元件契約設計（用 component-contract-design）。"
 metadata:
-  version: 1.15.0
+  version: 1.16.0
   category: ui-design
 ---
 
@@ -221,7 +221,7 @@ TextStyle(fontSize: 14.sp)   // 尾綴錯誤，非本專案的縮放機制
     "accessor": "AppLocalizations.of(context).keyName",
     "compliance_pattern": "AppLocalizations\\.of\\("
   },
-  "exempt_markers": ["magic-exempt", "i18n-exempt"]
+  "exempt_markers": ["presence-exempt", "i18n-exempt", "color-exempt", "magic-exempt", "style-exempt"]
 }
 ```
 
@@ -230,13 +230,15 @@ TextStyle(fontSize: 14.sp)   // 尾綴錯誤，非本專案的縮放機制
 | `tokens.*` | 修正建議指名的類別；同時作為「此行已合規」的判定依據 |
 | `i18n.accessor` | i18n 建議中顯示的存取語法 |
 | `i18n.compliance_pattern` | 判定該行已使用 localization 的正則 |
-| `exempt_markers` | 行內註解含此標記即豁免，並計入報告的 exempt 計數 |
+| `exempt_markers` | 同一行，或緊鄰上方的整行註解，含此標記即豁免，並計入報告的 exempt 計數。省略此欄或填空清單時用上例的完整預設集合；列出標記時整個取代預設集合，未列入的標記不生效 |
+
+**標記集合與位置**：預設集合與 `presence-detection-hook` 建議的標記相同，任一標記都豁免該行的全部樣式與 i18n 類別，不分顏色或文字；PostEdit hook 的原生元件檢查不受標記影響。上方的整行註解須以 `//` 開頭，`/* */` 不算。標記寫在程式碼行尾時只豁免那一行，不及於下一行。後兩點比 `presence-detection-hook` 嚴格，後者對上一行不分形式一律放行；要豁免的每一行各自標記。
 
 **缺此檔時**：掃描器仍偵測硬編碼，但建議改為描述性敘述（「改用專案 design system 的 color token」），並在 stderr 提示。這是刻意的——指名某套命名等於斷言它是對的，而讀者照著不存在的類別動手會寫出編譯不過的程式碼。
 
 **豁免的可見性**：被標記豁免的行不列為違規，但計數會出現在報告（`Exempt (marked in source): N`）。靜默略過的行與掃描器看不見的行無法區分，讀者也就無從判斷標記是否真的生效。
 
-**兩種略過機制不是同一件事，不要混用**：`exempt_markers`（`magic-exempt`、`i18n-exempt`）與行內的 `// OK:`、`// ignore:` 都會讓那一行不被列為違規，但可見度不同——`exempt_markers` 命中會計入上面〈豁免的可見性〉的 exempt 計數，出現在報告裡；`// OK:`／`// ignore:` 屬於「視為該行已合規」的判斷（與校準檔 `tokens.*` 類別名同一機制），命中即整行跳過，**不計入任何計數**，報告上完全看不到痕跡。需要「這裡不是違規，但我要留下可稽核的紀錄」時用 `exempt_markers`；只是「這行本來就合規、掃描器判斷失準」時才用 `// OK:`／`// ignore:`。
+**兩種略過機制不是同一件事，不要混用**：`exempt_markers` 與行內的 `// OK:`、`// ignore:` 都會讓那一行不被列為違規，但可見度不同——`exempt_markers` 命中會計入上面〈豁免的可見性〉的 exempt 計數，出現在報告裡；`// OK:`／`// ignore:` 屬於「視為該行已合規」的判斷（與校準檔 `tokens.*` 類別名同一機制），命中即整行跳過，**不計入任何計數**，報告上完全看不到痕跡。需要「這裡不是違規，但我要留下可稽核的紀錄」時用 `exempt_markers`；只是「這行本來就合規、掃描器判斷失準」時才用 `// OK:`／`// ignore:`。
 
 **單一規則來源**：PostEdit hook（`.claude/hooks/dart-style-guardian-hook.py`）匯入 `style_checker` 的規則與校準，不另維護一份。兩套規則各自演化的結果是 hook 與 skill 給出互相矛盾的建議。
 

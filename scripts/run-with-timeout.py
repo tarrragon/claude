@@ -42,10 +42,14 @@
 - heavy 命令取得名額後、啟動前會查詢本專案孤兒並在 stderr 提示（只列出不終止，失敗不阻擋；見 slot_gate docstring）。
 - 125 可能與命令自身結束碼重疊，需判斷來源時以 stderr 開頭「run-with-timeout:」的訊息為準。
 - 閘門的任何讀寫失敗只對 stderr 寫一行後略過閘門直接執行命令（fail-open，不阻擋命令）。
+
+Windows 不支援：程序群組、訊號轉送與登記都依賴 POSIX。此時於 stderr 印一行不支援，直接執行命令並回傳其結束碼，
+不逾時、不排隊、不登記；命令無法啟動時的 126／127 與用法錯誤的 2 照舊。
 """
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -66,7 +70,9 @@ COMMAND_NOT_EXECUTABLE_EXIT_CODE = 126
 # TERM 後給子程序清理的寬限秒數；過短會截斷正常收尾，過長拖慢逾時回應
 GRACE_SECONDS = 3.0
 POLL_INTERVAL = 0.05
-FORWARDED_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT)
+# Windows 沒有 SIGHUP 與 SIGQUIT；直接取用會讓整支腳本在 import 時失敗
+FORWARDED_SIGNALS = tuple(getattr(signal, name) for name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT")
+                          if hasattr(signal, name))
 USAGE = (
     "run-with-timeout: 用法：run-with-timeout.py <秒數> -- <命令> [引數...]\n"
     "結束碼：124 逾時／126 無法執行／127 找不到命令／2 用法錯誤／"
@@ -299,6 +305,18 @@ def _run_command(seconds: float, command: List[str], recorder: _SignalRecorder) 
     return code
 
 
+def _run_unsupported(command: List[str]) -> int:
+    """Windows：印一行不支援後直接執行命令，回傳其結束碼。"""
+    sys.stderr.write("run-with-timeout: 不支援 Windows，直接執行命令（不逾時、不排隊）\n")
+    env = slot_gate.child_env(os.environ) if slot_gate is not None else None  # 持有標記不往下傳
+    # flutter、npm 在 Windows 是 .bat／.cmd，CreateProcess 只補 .exe；查不到時用原值，維持 127
+    program = shutil.which(command[0]) or command[0]
+    try:
+        return subprocess.run([program, *command[1:]], env=env).returncode
+    except OSError as error:
+        return _report_start_failure(command[0], error)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if len(args) < 3 or args[1] != "--":
@@ -309,6 +327,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     except ValueError:
         sys.stderr.write(f"run-with-timeout: 秒數不是數字：{args[0]}\n{USAGE}")
         return 2
+    if sys.platform == "win32":
+        return _run_unsupported(args[2:])
     return run(seconds, args[2:])
 
 

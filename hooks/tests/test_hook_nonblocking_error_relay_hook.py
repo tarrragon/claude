@@ -16,6 +16,7 @@ transcript 新增部分，以 additionalContext 轉告模型。
   - 讀取端自身例外 exit 1，寫 stderr（3.4.0-W1-159.1）；transcript 不存在 exit 0
   - 自身失敗經 runtime 記錄後，下一次執行轉告一次（自我轉告）
   - 每筆轉送寫一行紀錄到 records 目錄，供 hook-liveness 統計
+  - save_state 並行寫同一 state 檔：不拋例外、結果可解析、不留暫存檔
 """
 
 import importlib.util
@@ -23,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -177,6 +179,73 @@ def test_read_new_errors_restarts_when_transcript_shrinks(relay, tmp_path):
     errors, offset = relay.read_new_errors(t, 10_000_000)
     assert [e["uuid"] for e in errors] == ["e9"]
     assert offset == t.stat().st_size
+
+
+# ---------------------------------------------------------------------------
+# save_state 並行寫入（同一 session 的 hook 呼叫重疊）
+# ---------------------------------------------------------------------------
+
+CONCURRENT_ROUNDS = 5
+CONCURRENT_WRITERS = 4
+WRITES_PER_WRITER = 300
+
+
+def test_save_state_survives_overlapping_writer(relay, tmp_path, monkeypatch):
+    """確定性交錯：本次寫完暫存檔、尚未改名時，另一次呼叫完整跑完。"""
+    path = tmp_path / "state" / "sess-1.json"
+    real_replace = os.replace
+    overlapped = []
+
+    def replace_after_other_writer(src, dst):
+        if not overlapped:
+            overlapped.append(True)
+            relay.save_state(path, {"offset": 2, "recent_uuids": []})
+        real_replace(src, dst)
+
+    monkeypatch.setattr(relay.os, "replace", replace_after_other_writer)
+    relay.save_state(path, {"offset": 1, "recent_uuids": []})
+
+    assert overlapped
+    assert json.loads(path.read_text(encoding="utf-8"))["offset"] == 1
+    assert [p.name for p in path.parent.iterdir()] == ["sess-1.json"]
+
+
+@pytest.mark.parametrize("round_index", range(CONCURRENT_ROUNDS))
+def test_save_state_concurrent_writers_never_raise(relay, tmp_path, round_index):
+    path = tmp_path / "state" / "sess-1.json"
+    start = threading.Barrier(CONCURRENT_WRITERS)
+    errors = []
+
+    def write_many(writer: int) -> None:
+        start.wait()
+        for i in range(WRITES_PER_WRITER):
+            try:
+                relay.save_state(path, {"offset": i, "recent_uuids": [f"w{writer}"]})
+            except OSError as exc:
+                errors.append(exc)
+
+    threads = [
+        threading.Thread(target=write_many, args=(w,)) for w in range(CONCURRENT_WRITERS)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(errors) == 0, f"{len(errors)} 次例外，首筆: {errors[0]!r}"
+    assert json.loads(path.read_text(encoding="utf-8"))["offset"] == WRITES_PER_WRITER - 1
+    assert [p.name for p in path.parent.iterdir()] == ["sess-1.json"]
+
+
+def test_save_state_removes_temp_file_when_replace_fails(relay, tmp_path, monkeypatch):
+    def failing_replace(src, dst):
+        raise PermissionError("模擬改名失敗")
+
+    path = tmp_path / "state" / "sess-1.json"
+    monkeypatch.setattr(relay.os, "replace", failing_replace)
+    with pytest.raises(PermissionError):
+        relay.save_state(path, {"offset": 1, "recent_uuids": []})
+    assert list(path.parent.iterdir()) == []
 
 
 # ---------------------------------------------------------------------------

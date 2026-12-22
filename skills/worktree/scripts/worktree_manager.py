@@ -1347,7 +1347,7 @@ def _covered_by_where(path: str, entries: list) -> bool:
 def _merge_hint_missing_where_files(ticket_id: str, branch_name: str) -> list:
     """送閘預檢：分支改動檔不在票 where.files 內者印出並提示 set-where；只提示不阻擋。
 
-    讀不到票、讀不到 where.files 或 git diff 失敗時略過並寫日誌。票自身 md 不算漏列。
+    讀不到票或 git diff 失敗時印警告並寫日誌；票沒有 where.files 時只寫日誌。票自身 md 不算漏列。
     Returns: 漏列檔案清單（略過時為空）。
     """
     try:
@@ -1355,6 +1355,7 @@ def _merge_hint_missing_where_files(ticket_id: str, branch_name: str) -> list:
         changed = _branch_changed_files(branch_name)
     except (TicketStatusUnavailable, OSError, subprocess.SubprocessError) as exc:
         _merge_log_line(f"[where.files 比對] 略過 {ticket_id}：{exc}")
+        print(MergeMessages.WHERE_FILES_NOT_COMPARED.format(ticket_id=ticket_id, reason=exc))
         return []
     if entries is None:
         _merge_log_line(f"[where.files 比對] 略過 {ticket_id}：票檔沒有 where.files")

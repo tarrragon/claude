@@ -80,7 +80,10 @@ def test_unreadable_ticket_skips_and_logs(monkeypatch, capsys):
     logged = []
     monkeypatch.setattr(wm, "_merge_log_line", lambda line: logged.append(line))
     assert wm._merge_hint_missing_where_files(TID, "feat/x") == []
-    assert "x.py" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "x.py" not in out
+    # 與其他提示同在 stdout：範圍比對沒有執行，須由合併者自行核對
+    assert "未比對" in out and TID in out and "ticket CLI 失敗" in out
     assert logged and "略過" in logged[0]
 
 

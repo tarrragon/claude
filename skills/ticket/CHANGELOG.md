@@ -2,6 +2,12 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`、`ticket_system/__init__.py` 的 `__version__`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 2.55.6（2026-12-22）— 修正（tarrragon/claude#55）：
+- `ticket show` 以完整 ID 內的版本查票。原本一律用活躍版本，非活躍版本的票回報找不到；版本來源改為依序取 `--version`、ID 內版本、活躍版本，與 `ticket track` 一致（`ticket_system/commands/show.py`）。
+- 提交後的共用 index 同步改用 NUL 分隔輸入。原本以換行分隔，Windows 將換行寫成 CRLF，git 略過該路徑卻回報成功；`update-index` 印出 `Ignoring path` 而結束碼為 0 時改視為同步失敗並輸出既有警告（`ticket_system/lib/git_ops.py`）。Windows 行為只在 macOS 以替身模擬驗證。
+
+測試：補完整 ID 版本解析與 NUL 分隔、`Ignoring path` 判定的案例。
+
 **Version**: 2.55.5（2026-12-09）— 修正：`docs/todolist.yaml` 為空檔或只有註解時，`ticket create` 等讀取 todolist 的路徑不再因 `yaml.safe_load` 回傳 None 拋 AttributeError（`lib/version.py` 讀檔處一律以空 dict 續行，沒有版本時走既有的版本未偵測提示；tarrragon/claude#55 的觀測）。`lib/git_ops.py` 只更新註解：送給 reference-transaction 守衛的預驗證值仍為單行，git 2.39 在 update-ref 時多送的 HEAD 行由守衛 shim 略過（tarrragon/claude#135）。測試：新增 `tests/test_create_empty_todolist.py`（0 byte、只有註解兩種 fixture，加有版本的對照）；`tests/test_git_ops.py` 補 shim 兩行 stdin 的案例。
 
 **Version**: 2.55.4（2026-12-04）— 修正：acceptance-gate 多票 complete 命令（如 `complete 子 ; complete 父 --force`）皆放行時，任一張的 `--force` 旁路清單併入輸出（行首標票號），不再被首張結果遮蔽；有擋取擋的行為不變。測試：新增 `tests/test_acceptance_gate_hook_multi_ticket_force_bypass.py`（含單張父 --force 與無 --force 多票的正向對照）。

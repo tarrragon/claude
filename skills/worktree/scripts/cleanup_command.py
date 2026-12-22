@@ -18,7 +18,7 @@ from typing import Optional
 try:
     from .constants import BRANCH_FORCE_DELETE_FLAG, CLEANUP_OUTPUT_WIDTH, DEFAULT_BASE_BRANCH
     from .messages import CleanupMessages
-    from .merge_gate import emit_gate_line
+    from .merge_gate import _pid_is_dead, emit_gate_line
     from .merge_cas import resolve_main_checkout_root
     from .xcode_derived_data import remove_derived_data_for
     from .worktree_manager import (
@@ -30,7 +30,7 @@ except ImportError:
     # Fallback when running with scripts/ on sys.path (test 與直接執行情境)
     from constants import BRANCH_FORCE_DELETE_FLAG, CLEANUP_OUTPUT_WIDTH, DEFAULT_BASE_BRANCH
     from messages import CleanupMessages
-    from merge_gate import emit_gate_line
+    from merge_gate import _pid_is_dead, emit_gate_line
     from merge_cas import resolve_main_checkout_root
     from xcode_derived_data import remove_derived_data_for
     from worktree_manager import (
@@ -228,6 +228,8 @@ def _lock_holder_alive(reason: str) -> str:
     pid = _lock_pid(reason)
     if pid is None:
         return "原因未含 pid，無法判斷存活"
+    if sys.platform == "win32":  # os.kill(pid, 0) 在 Windows 會送出 Ctrl+C；此處也無從區分其他使用者
+        return f"pid {pid} 已不存在" if _pid_is_dead(pid) else f"pid {pid} 存活"
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

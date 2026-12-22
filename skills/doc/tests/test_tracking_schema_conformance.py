@@ -1,7 +1,8 @@
-"""tracking_schema.py SSOT 與真實 tracking 檔一致性測試。
+"""tracking_schema.py SSOT 一致性測試。
 
-取代手寫 fixture 宣稱鏡射真實檔卻會漂移的問題：本測試直接載入真實
-docs/proposals-tracking.yaml，斷言其結構符合 SSOT 定義。
+proposals-tracking.yaml 與 traceability.yaml 直接載入宿主檔（缺檔即 skip）；
+UC flow 與 EVT 的檢查改用測試內 fixture 語料，不讀宿主 docs/，consumer 專案
+的 UC 佈局與 EVT 數量不影響結果。
 
 create.py 與 status.py 已對齊 list-based 格式並引用 SSOT。
 """
@@ -12,6 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from doc_system.commands.validate import _filename_id_regex
 from doc_system.core.frontmatter_parser import parse_frontmatter
 from doc_system.core.tracking_schema import (
     CARRIER_PATH_TYPES,
@@ -37,10 +39,31 @@ from doc_system.core.tracking_schema import (
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 PROPOSALS_TRACKING_PATH = PROJECT_ROOT / "docs" / "proposals-tracking.yaml"
 TRACEABILITY_PATH = PROJECT_ROOT / "docs" / "traceability.yaml"
-EVT_ROOT_DIR = PROJECT_ROOT / "docs" / "events"
-UC_PATHS = sorted((PROJECT_ROOT / "docs" / "usecases").glob("UC-*.md"))
-# 已完成結構化 flow 回填、必須受 FlowStep 契約檢查的 UC。
-REQUIRED_UC_IDS = frozenset({"UC-01", "UC-02", "UC-03", "UC-04", "UC-05", "UC-06"})
+
+# fixture 語料：一份無 slug、一份有 slug 的 UC 檔，涵蓋 doc 建立端允許的兩種檔名。
+_FIXTURE_UC_FILES = {
+    "UC-01.md": """# UC-01: 無 slug 範例
+
+```yaml
+flow:
+  - {id: open, name: 開啟, next: [save], branch_from: null, return_to: null,
+     emits: [EVT-SAMPLE-001], consumes: [], traverses: [SampleDomain]}
+  - {id: save, name: 儲存, next: [], branch_from: null, return_to: null,
+     emits: [], consumes: [EVT-SAMPLE-001], traverses: []}
+```
+""",
+    "UC-02-sample.md": """# UC-02: 有 slug 範例
+
+```yaml
+flow:
+  - {id: check, name: 檢查, next: [], branch_from: null, return_to: null,
+     emits: [EVT-SAMPLE-002], consumes: [], traverses: [SampleDomain]}
+  - {id: retry, name: 重試, next: [], branch_from: check, return_to: check,
+     emits: [], consumes: [], traverses: [SampleDomain]}
+```
+""",
+}
+_FIXTURE_EVT_IDS = ("EVT-SAMPLE-001", "EVT-SAMPLE-002")
 
 
 class TestSchemaConstantsWellFormed:
@@ -541,53 +564,82 @@ class TestFindMissingCompletenessFieldsDiscrimination:
         assert missing == set(), f"{type_name}: 合法的空清單值被誤判為缺漏"
 
 
-def _discover_evt_files() -> list[Path]:
-    """掃描 docs/events/ 下所有子目錄的 EVT-*.md，不假設任何 domain 名稱。
-
-    依 reference-stability-rules 規則 8（框架禁引用專案層級識別符）：本檔會
-    sync 至各消費專案，domain 名稱（如 balance、corpus）僅存在於本專案，不
-    可寫死於框架測試中。
-    """
-    if not EVT_ROOT_DIR.is_dir():
-        return []
-    return sorted(EVT_ROOT_DIR.glob("*/EVT-*.md"))
+def _discover_evt_files(events_dir: Path) -> list[Path]:
+    """掃描 events 目錄下所有子目錄的 EVT-*.md，不假設任何 domain 名稱。"""
+    return sorted(events_dir.glob("*/EVT-*.md"))
 
 
-class TestGraphTypeTablesRealEvtConformance:
-    """以真實 EVT 資料驗證 EVT 節點常數，EVT 目錄由檔案系統掃描推導。
+def _uc_id_from_path(path: Path) -> str | None:
+    """由檔名取 UC ID，判定與 validate 的檔名規則一致（slug 選填）。"""
+    match = _filename_id_regex("UC").match(path.stem)
+    return match["doc_id"] if match else None
 
-    決策：EVT 目錄不存在，或存在但無任何 EVT-*.md 檔時一律 skip（而非
-    fail）。理由：EVT 屬 B 層 proposed 節點（tracking_schema.GRAPH_LAYER_
-    PROPOSED），非每個消費專案在導入本框架當下就已回填 EVT 資料——與
-    TestTraceabilityRealFileConformance 對「按需建立檔」採 skip 語意一致。
-    fail 語意保留給「目錄存在、有檔案，但內容不符 schema」的真實違規。
-    """
 
-    @pytest.fixture(scope="class")
-    def evt_entries(self):
-        files = _discover_evt_files()
-        if not files:
-            pytest.skip(
-                f"{EVT_ROOT_DIR} 下尚無任何 EVT-*.md（EVT 為按需回填的 B 層節點）"
-            )
-        return [(f, parse_frontmatter(str(f))) for f in files]
+@pytest.fixture(scope="module")
+def corpus_dir(tmp_path_factory) -> Path:
+    """建立 fixture docs 目錄（usecases/ 與 events/）。"""
+    docs_dir = tmp_path_factory.mktemp("corpus") / "docs"
+    uc_dir = docs_dir / "usecases"
+    uc_dir.mkdir(parents=True)
+    for name, text in _FIXTURE_UC_FILES.items():
+        (uc_dir / name).write_text(text, encoding="utf-8")
+    evt_dir = docs_dir / "events" / "sample"
+    evt_dir.mkdir(parents=True)
+    for evt_id in _FIXTURE_EVT_IDS:
+        (evt_dir / f"{evt_id}-sample.md").write_text(
+            f"---\nid: {evt_id}\nname: 範例事件\ncanonical_name: Sample.Happened\n"
+            "category: domain_event\n---\n",
+            encoding="utf-8",
+        )
+    return docs_dir
 
-    def test_at_least_five_real_evt_files(self, evt_entries):
-        assert len(evt_entries) >= 5
 
-    def test_every_evt_id_matches_id_pattern(self, evt_entries):
-        pattern = re.compile(GRAPH_NODE_TYPES["EVT"]["id_pattern"])
-        for path, fm in evt_entries:
-            assert pattern.match(fm["id"]), f"{path.name}: id={fm['id']} 不符 EVT id_pattern"
+def _evt_violations(frontmatter: dict) -> list[str]:
+    """回傳單一 EVT frontmatter 違反 id_pattern、必填欄位與 category 值域的描述。"""
+    violations = []
+    missing = EVT_REQUIRED_FIELDS - set(frontmatter.keys())
+    if missing:
+        violations.append(f"缺少必填欄位：{sorted(missing)}")
+    evt_id = str(frontmatter.get("id", ""))
+    if not re.match(GRAPH_NODE_TYPES["EVT"]["id_pattern"], evt_id):
+        violations.append(f"id={evt_id} 不符 EVT id_pattern")
+    if frontmatter.get("category") not in EVT_CATEGORIES:
+        violations.append(f"category={frontmatter.get('category')} 值域外")
+    return violations
 
-    def test_every_evt_has_required_fields(self, evt_entries):
-        for path, fm in evt_entries:
-            missing = EVT_REQUIRED_FIELDS - set(fm.keys())
-            assert not missing, f"{path.name} 缺少必填欄位：{missing}"
 
-    def test_every_evt_category_in_value_domain(self, evt_entries):
-        for path, fm in evt_entries:
-            assert fm["category"] in EVT_CATEGORIES, f"{path.name}: category={fm['category']} 值域外"
+_COMPLIANT_EVT = {
+    "id": "EVT-SAMPLE-001",
+    "name": "範例事件",
+    "canonical_name": "Sample.Happened",
+    "category": "domain_event",
+}
+
+
+class TestEvtConformance:
+    """以 fixture EVT 語料驗證 EVT 節點常數，並以違規輸入確認檢查會翻紅。"""
+
+    def test_fixture_evt_files_conform(self, corpus_dir):
+        files = _discover_evt_files(corpus_dir / "events")
+        assert len(files) == len(_FIXTURE_EVT_IDS)
+        for path in files:
+            assert _evt_violations(parse_frontmatter(str(path))) == [], path.name
+
+    @pytest.mark.parametrize(
+        "overrides,expected",
+        [
+            ({"id": "EVT-1"}, "id_pattern"),
+            ({"category": "unknown"}, "值域外"),
+        ],
+    )
+    def test_bad_value_is_rejected(self, overrides, expected):
+        violations = _evt_violations({**_COMPLIANT_EVT, **overrides})
+        assert any(expected in v for v in violations), violations
+
+    def test_missing_required_field_is_rejected(self):
+        entry = {k: v for k, v in _COMPLIANT_EVT.items() if k != "canonical_name"}
+        violations = _evt_violations(entry)
+        assert any("canonical_name" in v for v in violations), violations
 
 
 def _flowstep_field_violations(step: dict) -> list[str]:
@@ -649,60 +701,89 @@ class TestFlowStepFieldViolationsDiscrimination:
         assert any("元素必須全為字串" in v for v in violations), violations
 
 
-class TestGraphTypeTablesRealFlowStepConformance:
-    """以 docs/usecases/ 下每份 UC 的結構化 flow 區塊驗證 FlowStep 節點常數與 B 層語意邊。"""
+def _flowstep_id_violations(steps: list[dict]) -> list[str]:
+    """回傳不符 FlowStep id_pattern 的描述。"""
+    pattern = re.compile(GRAPH_NODE_TYPES["FlowStep"]["id_pattern"])
+    return [f"id={s['id']} 不符 id_pattern" for s in steps if not pattern.match(s["id"])]
+
+
+def _flowstep_evt_violations(steps: list[dict], evt_ids: set[str]) -> list[str]:
+    """回傳 emits / consumes 引用不存在 EVT 的描述（emission / consumption 語意邊）。"""
+    return [
+        f"{step['id']}.{field} 引用不存在的 {evt_id}"
+        for step in steps
+        for field in ("emits", "consumes")
+        for evt_id in step.get(field) or []
+        if evt_id not in evt_ids
+    ]
+
+
+def _flowstep_link_violations(steps: list[dict]) -> list[str]:
+    """回傳 branch_from / return_to 指向本 flow 外步驟的描述（branching / returning 語意邊）。"""
+    all_ids = {step["id"] for step in steps}
+    return [
+        f"{step['id']}.{field} 引用不存在的 {step[field]}"
+        for step in steps
+        for field in ("branch_from", "return_to")
+        if step.get(field) is not None and step[field] not in all_ids
+    ]
+
+
+class TestUcIdFromPath:
+    """UC ID 取法：有無 slug 的檔名取得同一 ID。"""
+
+    @pytest.mark.parametrize(
+        "name,expected",
+        [
+            ("UC-01.md", "UC-01"),
+            ("UC-01-sample.md", "UC-01"),
+            ("UC-010-multi-word-slug.md", "UC-010"),
+            ("UC-1.md", None),
+            ("notes.md", None),
+        ],
+    )
+    def test_uc_id_from_filename(self, name, expected):
+        assert _uc_id_from_path(Path(name)) == expected
+
+
+class TestFlowStepConformance:
+    """以 fixture UC flow 語料驗證 FlowStep 節點常數與語意邊，違規輸入確認檢查會翻紅。"""
 
     @pytest.fixture(scope="class")
-    def flows(self):
-        if not UC_PATHS:
-            pytest.skip(f"宿主缺 {PROJECT_ROOT / 'docs' / 'usecases'}/UC-*.md（框架上游無此需求文件）")
-        found_uc_ids = {"-".join(path.name.split("-")[:2]) for path in UC_PATHS}
-        missing_uc_ids = REQUIRED_UC_IDS - found_uc_ids
-        assert not missing_uc_ids, f"docs/usecases/ 下找不到：{sorted(missing_uc_ids)}"
-        return [(path.name, _extract_flow_block(path.read_text(encoding="utf-8"))) for path in UC_PATHS]
+    def flows(self, corpus_dir):
+        return {
+            _uc_id_from_path(path): _extract_flow_block(path.read_text(encoding="utf-8"))
+            for path in sorted((corpus_dir / "usecases").glob("UC-*.md"))
+        }
 
-    def test_every_flowstep_id_matches_id_pattern(self, flows):
-        pattern = re.compile(GRAPH_NODE_TYPES["FlowStep"]["id_pattern"])
-        for uc_name, flow_steps in flows:
-            for step in flow_steps:
-                assert pattern.match(step["id"]), f"{uc_name}: FlowStep id={step['id']} 不符 id_pattern"
+    def test_fixture_ucs_are_loaded_by_id(self, flows):
+        assert set(flows) == {"UC-01", "UC-02"}
 
-    def test_every_flowstep_satisfies_field_contract(self, flows):
-        """必填欄位齊備，且 traverses 為字串清單（空清單合法）。"""
-        for uc_name, flow_steps in flows:
-            for step in flow_steps:
-                violations = _flowstep_field_violations(step)
-                assert not violations, f"{uc_name}: FlowStep {step.get('id')} {violations}"
+    def test_fixture_flows_conform(self, flows, corpus_dir):
+        """id_pattern、必填欄位、EVT 引用與步驟連結全部合規。"""
+        evt_ids = {
+            parse_frontmatter(str(f))["id"]
+            for f in _discover_evt_files(corpus_dir / "events")
+        }
+        for uc_id, steps in flows.items():
+            assert _flowstep_id_violations(steps) == [], uc_id
+            assert [v for s in steps for v in _flowstep_field_violations(s)] == [], uc_id
+            assert _flowstep_evt_violations(steps, evt_ids) == [], uc_id
+            assert _flowstep_link_violations(steps) == [], uc_id
 
-    def test_emits_and_consumes_reference_existing_evt_ids(self, flows):
-        """emission / consumption 語意邊：FlowStep.emits / consumes 須指向真實存在的 EVT id。"""
-        evt_files = _discover_evt_files()
-        if not evt_files:
-            pytest.skip(
-                f"{EVT_ROOT_DIR} 下尚無任何 EVT-*.md，無法比對 FlowStep 引用"
-            )
-        real_evt_ids = {parse_frontmatter(str(f))["id"] for f in evt_files}
-        assert real_evt_ids, "無法從檔名衍生真實 EVT id 集合"
-        for uc_name, flow_steps in flows:
-            for step in flow_steps:
-                for evt_id in step.get("emits", []) or []:
-                    assert evt_id in real_evt_ids, f"{uc_name}: FlowStep {step['id']}.emits 引用不存在的 {evt_id}"
-                for evt_id in step.get("consumes", []) or []:
-                    assert evt_id in real_evt_ids, f"{uc_name}: FlowStep {step['id']}.consumes 引用不存在的 {evt_id}"
+    def test_bad_flowstep_id_is_rejected(self):
+        assert _flowstep_id_violations([_compliant_flowstep(id="Bad_ID!")])
 
-    def test_branch_from_and_return_to_reference_existing_flowstep_ids(self, flows):
-        """branching / returning 語意邊：branch_from / return_to 須指向本 flow 內存在的 FlowStep id。"""
-        for uc_name, flow_steps in flows:
-            all_ids = {step["id"] for step in flow_steps}
-            for step in flow_steps:
-                if step["branch_from"] is not None:
-                    assert step["branch_from"] in all_ids, (
-                        f"{uc_name}: FlowStep {step['id']}.branch_from 引用不存在的 {step['branch_from']}"
-                    )
-                if step["return_to"] is not None:
-                    assert step["return_to"] in all_ids, (
-                        f"{uc_name}: FlowStep {step['id']}.return_to 引用不存在的 {step['return_to']}"
-                    )
+    @pytest.mark.parametrize("field", ["emits", "consumes"])
+    def test_unknown_evt_reference_is_rejected(self, field):
+        step = _compliant_flowstep(**{field: ["EVT-SAMPLE-999"]})
+        violations = _flowstep_evt_violations([step], set(_FIXTURE_EVT_IDS))
+        assert any(f".{field} " in v for v in violations), violations
+
+    @pytest.mark.parametrize("field", ["branch_from", "return_to"])
+    def test_unknown_step_reference_is_rejected(self, field):
+        violations = _flowstep_link_violations([_compliant_flowstep(**{field: "no-such-step"})])
+        assert any(f".{field} " in v for v in violations), violations
 
 
 class TestIdPatternAsciiFlag:

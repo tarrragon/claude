@@ -31,6 +31,10 @@ class MergeMessages:
         "驗收第 2 項「有沒有動到範圍外的檔案」以 where.files 為準，補登命令（--files 覆寫整個清單）：\n"
         "  ticket track set-where {ticket_id} --files {args}"
     )
+    WHERE_FILES_NOT_COMPARED = (
+        "[警告] 未比對 Ticket {ticket_id} 的 where.files：{reason}\n"
+        "合併照常進行，但範圍外的改動不會被提示，請自行以 git diff --name-only 核對。"
+    )
 
     TICKET_STATUS_UNAVAILABLE = (
         "[阻擋] 無法讀取 Ticket {ticket_id} 的狀態：{reason}\n"

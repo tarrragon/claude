@@ -12,8 +12,8 @@ SessionStart 事件觸發時，掃描 .claude/ 根目錄的 .json/.yaml/.yml 檔
 的檔案，則輸出 WARNING 提醒加入 sync 排除清單。
 
 設計要點：
-- KNOWN_EXCLUDED 硬編碼與 sync-claude-push.py 的 EXCLUDE_PATTERNS 對齊
-  （本 Hook 為 uv script dependencies=[]，不引入 import 依賴，選擇硬編副本）
+- KNOWN_EXCLUDED 的排除來源取自 lib.sync_exclude_manifest（local-only 與
+  per-project），另加框架設定 settings.json
 - 偵測到未排除檔案時以 [WARNING] 輸出到 additionalContext；
   無異常時靜默（suppressOutput=True），不干擾正常 session 啟動
 - 失敗模式：任何 I/O 或解析異常 → logger 紀錄 + 靜默降級，
@@ -45,6 +45,7 @@ from lib.sync_exclude_manifest import (  # noqa: E402
     LOCAL_ONLY_PATTERNS,
     GITIGNORE_EXPECTED,
     NESTED_LOCAL_ONLY_NAMES,
+    PER_PROJECT_PATTERNS,
     is_nested_name_covered,
     required_gitignore_entry,
 )
@@ -53,13 +54,14 @@ EXIT_SUCCESS = 0
 
 # 掃描 .claude/ 根目錄 .json/.yaml 時略過不警告的檔名集合。
 #
-# local-only 名稱（類型 A Runtime state + 類型 B Local-only settings）直接取自
-# SSOT manifest 的 LOCAL_ONLY_PATTERNS（ARCH-020：避免硬編副本與 push 端漂移）。
+# local-only 名稱（類型 A Runtime state + 類型 B Local-only settings）與
+# per-project 名稱直接取自 SSOT manifest 的 LOCAL_ONLY_PATTERNS、
+# PER_PROJECT_PATTERNS（ARCH-020：避免硬編副本與 push 端漂移）。
 #
 # 類型 X - Framework config（正常 sync，不警告）：settings.json 為框架 Hook 註冊表，
 # 跨專案共用，不屬 local-only，故額外併入 allowlist。
 _FRAMEWORK_CONFIG = frozenset({"settings.json"})
-KNOWN_EXCLUDED = LOCAL_ONLY_PATTERNS | _FRAMEWORK_CONFIG
+KNOWN_EXCLUDED = LOCAL_ONLY_PATTERNS | PER_PROJECT_PATTERNS | _FRAMEWORK_CONFIG
 
 # 掃描副檔名清單
 SCAN_SUFFIXES = {".json", ".yaml", ".yml"}

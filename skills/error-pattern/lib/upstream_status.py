@@ -46,6 +46,9 @@ def _upstream_issue(path: Path):
 
 
 def classify(local_root: Path, upstream_root: Path) -> UpstreamStatus:
+    """上游樹不是目錄時拋 FileNotFoundError；本地樹不存在視為沒有 pattern。"""
+    if not upstream_root.is_dir():
+        raise FileNotFoundError(f"上游 error-patterns 樹不存在：{upstream_root}")
     status = UpstreamStatus()
     upstream = _index(upstream_root)
     for pattern_id, path in _index(local_root).items():

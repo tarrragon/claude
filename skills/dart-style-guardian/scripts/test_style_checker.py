@@ -20,6 +20,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 
 from style_checker import (  # noqa: E402
+    DEFAULT_EXEMPT_MARKERS,
     StyleConfig,
     build_exempt_pattern,
     build_exception_patterns,
@@ -161,6 +162,23 @@ class TestDetection:
         result = scan_file(path, load_config(root / "lib"))
         assert len(result.violations) == 1
         assert result.exempt_count == 1
+
+    @pytest.mark.parametrize("marker", DEFAULT_EXEMPT_MARKERS)
+    def test_default_markers_exempt_color_without_calibration(self, tmp_path, marker):
+        root = make_project(tmp_path, config=None)
+        path = write_dart(root, f"final c = Color(0xFF112233); // {marker}: 色票定義\n")
+        result = scan_file(path, load_config(root / "lib"))
+        assert result.violations == []
+        assert result.exempt_count == 1
+
+    @pytest.mark.parametrize("comment", ["", " // 色票定義", " // color"])
+    def test_unmarked_color_still_reported_without_calibration(self, tmp_path, comment):
+        """E2 正向對照：沒有豁免標記的裸色碼必須照報"""
+        root = make_project(tmp_path, config=None)
+        path = write_dart(root, f"final c = Color(0xFF112233);{comment}\n")
+        result = scan_file(path, load_config(root / "lib"))
+        assert [v.category for v in result.violations] == ["Color"]
+        assert result.exempt_count == 0
 
     def test_unconfigured_marker_does_not_exempt(self, tmp_path):
         root = make_project(tmp_path, config={**CONFIG, "exempt_markers": ["only-this"]})

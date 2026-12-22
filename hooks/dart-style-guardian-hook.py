@@ -54,6 +54,7 @@ try:
         build_exempt_pattern,
         build_exception_patterns,
         build_pattern_groups,
+        is_line_exempt,
         load_config,
         should_skip_line,
     )
@@ -146,7 +147,9 @@ def check_file_for_violations(file_path: Path) -> list[dict]:
         exempt_pattern = None
 
     for line_num, line in enumerate(lines, 1):
-        line_is_exempt = bool(exempt_pattern and re.search(exempt_pattern, line))
+        line_is_exempt = STYLE_CHECKER_AVAILABLE and is_line_exempt(
+            lines, line_num - 1, exempt_pattern
+        )
 
         if not line_is_exempt and not should_skip_line_safe(line, exception_patterns):
             for category, patterns in style_groups.items():
