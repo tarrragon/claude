@@ -14,6 +14,7 @@
 3. 身分欄位：每條主張的 `- 身分：` 須為 實測／讀碼推論／未驗證 之一
 
 通過後以 gh 建標籤與 issue，成功時可把 issue 號回寫到送件端的來源票。
+送出成功後附帶列出既有送件的待回覆更正（判定在 correction.py），不影響結束碼。
 
 結束碼：0 送出成功（或 --dry-run 通過）；1 材料被關卡拒送或格式錯誤；
 3 gh 不可用（未安裝、未登入、無網路），可見降級；4 issue 已建立但回寫來源票失敗。
@@ -356,6 +357,34 @@ def write_back(source_ticket: str, issue_number: int) -> bool:
     return True
 
 
+def report_pending_replies() -> None:
+    """列出本專案既有送件的待回覆更正；0 則時不輸出，查不到時寫 stderr。"""
+    # correction 在模組層匯入本檔，延遲匯入以避免循環
+    from correction import find_submissions, pending_comments, repo_root
+
+    pending, unread = {}, []
+    for number in sorted(find_submissions(repo_root(Path.cwd()))):
+        comments = pending_comments(number)
+        if comments is None:
+            unread.append(f"#{number}")
+        elif comments:
+            pending[number] = len(comments)
+    if pending:
+        print("待回覆更正（以 `/teaching-sync correct` 處理）：")
+        for number, count in pending.items():
+            print(f"  - {BLOG_REPO}#{number}：{count} 則")
+    if unread:
+        log(f"待回覆更正：未查（{'、'.join(unread)} 的留言讀取失敗）")
+
+
+def report_pending_replies_safely() -> None:
+    """issue 已公開，附帶查詢的任何例外都不可擋住後續回寫來源票，也不改變結束碼。"""
+    try:
+        report_pending_replies()
+    except Exception as exc:
+        log(f"待回覆更正：未查（{type(exc).__name__}: {exc}）")
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="把經驗材料送到 tarrragon/blog issue")
     parser.add_argument("material", type=Path, help="材料檔（格式見 templates/blog-material.md）")
@@ -404,6 +433,7 @@ def main(argv: list[str]) -> int:
         log(f"未送出：{error}")
         return EXIT_DEGRADED
     print(f"已送出：{BLOG_REPO}#{issue_number}")
+    report_pending_replies_safely()
     if args.source_ticket and not write_back(args.source_ticket, issue_number):
         return EXIT_WRITEBACK_FAILED
     return 0

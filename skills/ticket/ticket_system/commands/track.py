@@ -129,9 +129,16 @@ from .track_set_acceptance import execute_set_acceptance
 # 導入 set-closed-by 子命令（closed 票 frontmatter 欄位修正路徑）
 from .track_set_closed_by import execute_set_closed_by
 from .track_set_lineage import execute_set_lineage
+from .track_prepared import (
+    execute_mark_prepared,
+    execute_prepared_status,
+    register_prepared_status,
+)
 from .track_set_coordination import execute_set_coordination
 # 導入 restore 子命令（closed 票唯一合法出邊：closed -> pending 還原路徑）
 from .track_restore import execute_restore
+# 導入 rename 子命令（只換序號的改號）
+from .track_rename import execute_rename
 # 導入 set-exit-status / set-completion-info 子命令
 from ticket_system.lib.git_utils import EXIT_AUTO_COMMIT_FAILED
 from .track_structured_body import (
@@ -478,6 +485,7 @@ def _create_version_agnostic_handlers() -> dict:
         "dispatch-check": execute_dispatch_check,
         "stuck-anas": execute_stuck_anas,
         "stale-list": execute_stale_list,
+        "prepared-status": execute_prepared_status,
         "parallel-check": execute_parallel_check,
         "hook-health": execute_hook_health,
         "hook-liveness": execute_hook_liveness,
@@ -553,8 +561,10 @@ def _create_command_handlers() -> dict:
         "set-acceptance": execute_set_acceptance,
         "set-closed-by": execute_set_closed_by,
         "set-lineage": execute_set_lineage,
+        "mark-prepared": execute_mark_prepared,
         "set-coordination": execute_set_coordination,
         "restore": execute_restore,
+        "rename": execute_rename,
         "set-exit-status": execute_set_exit_status,
         "set-completion-info": execute_set_completion_info,
         "validate": execute_validate,
@@ -842,6 +852,27 @@ def _register_lifecycle_commands(
                                help="清除 dispatch_reason")
     p_set_lineage.add_argument("--version", help=TrackMessages.ARG_VERSION)
 
+    # mark-prepared 操作（驗證核對紀錄後寫入備妥狀態；--clear 移除）
+    p_mark_prepared = subparsers.add_parser(
+        "mark-prepared",
+        help="驗證實作票的核對紀錄，通過後標記備妥（--clear 移除）",
+    )
+    p_mark_prepared.add_argument("ticket_id", help=TrackMessages.ARG_TICKET_ID)
+    p_mark_prepared.add_argument("--as", dest="as_agent", required=True, metavar="REVIEWER",
+                                 help="核對者；只記錄，不與 who.current 比對")
+    p_mark_prepared.add_argument("--at-commit", dest="at_commit", metavar="SHA",
+                                 help="核對時讀的 commit，須是主 checkout HEAD 的祖先；沒有預設值")
+    p_mark_prepared.add_argument(
+        "--record",
+        help="核對紀錄，一行一筆：甲N｜通過｜依據、甲N｜不適用｜理由、"
+             "錨點｜路徑｜檔內字串、新建｜路徑、聚合｜理由、豁免｜檢查項 id｜理由",
+    )
+    p_mark_prepared.add_argument("--dry-run", dest="dry_run", action="store_true",
+                                 help="只執行驗證，不寫票、不提交")
+    p_mark_prepared.add_argument("--clear", action="store_true",
+                                 help="移除備妥狀態與〈備妥核對〉子節")
+    p_mark_prepared.add_argument("--version", help=TrackMessages.ARG_VERSION)
+
     # set-coordination 操作（協調票旗標 coordination: true 寫入／清除）
     p_set_coord = subparsers.add_parser(
         "set-coordination",
@@ -868,6 +899,16 @@ def _register_lifecycle_commands(
         help="還原者身份（選填，寫入 restored_by；未提供時記為 PM）",
     )
     p_restore.add_argument("--version", help=TrackMessages.ARG_VERSION)
+
+    # rename 操作（只換序號的改號）
+    p_rename = subparsers.add_parser(
+        "rename",
+        help="改號：只換序號，改寫關聯欄位引用（in_progress 或已有 feat 分支者拒絕）",
+    )
+    p_rename.add_argument("old_id", help="舊票號")
+    p_rename.add_argument("new_id", help="新票號（版本前綴、波次與層級須與舊號相同）")
+    p_rename.add_argument("--dry-run", action="store_true", help="只列出預計改動，不寫檔")
+    p_rename.add_argument("--version", help=TrackMessages.ARG_VERSION)
 
     # release 操作
     p_release = subparsers.add_parser("release", help=TrackMessages.HELP_RELEASE)
@@ -1762,6 +1803,7 @@ def _register_all_subcommands(
     register_dashboard(track_subparsers)
     register_stuck_anas(track_subparsers)
     register_stale_list(track_subparsers)
+    register_prepared_status(track_subparsers)
     register_td_status(track_subparsers)
     register_hook_health(track_subparsers)
     register_hook_liveness(track_subparsers)

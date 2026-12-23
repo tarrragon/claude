@@ -225,6 +225,23 @@ def test_scenario_compute_fails_fail_open(monkeypatch):
     assert exit_code == 0
 
 
+@pytest.mark.parametrize("expected,disk,exit_code", [
+    ({"a": 1}, {"a": 1}, 0),
+    ({"a": 1}, {}, 2),
+    ({"a": 1}, None, 2),
+    (None, {}, 0),
+], ids=["synced", "stale", "missing-json", "expected-unavailable"])
+def test_evaluate_matches_git_commit_path(monkeypatch, capsys, expected, disk, exit_code):
+    """判定函式與 `git commit` 路徑對同一輸入結論相同，阻擋時訊息逐字相同。"""
+    assert _run_main_with(
+        monkeypatch, "git commit -m x", [_hook.SCHEMA_PY_REL_PATH], expected, disk) == exit_code
+    main_err = capsys.readouterr().err
+    message = _hook.evaluate_schema_staleness(Path("/unused"), MagicMock())
+    assert (message is not None) == (exit_code == 2)
+    if message:
+        assert main_err == message + "\n"
+
+
 def test_non_commit_command_skips(monkeypatch):
     exit_code = _run_main_with(
         monkeypatch,

@@ -2,6 +2,8 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 2.14.2（2026-12-23）— `references/escalation-flow.md`〈角色：主控方與 consumer〉的判定改為 `CLAUDE.md` 第一行的機器標記（常數 `MASTER_ROLE_MARKER`，定義在 `.claude/lib/framework_role.py`），散文宣告不再決定角色。
+
 **Version**: 2.14.1（2026-12-22）— `scripts/owned_issues_registry.py` 與 `scripts/todo_pending_registry.py` 寫入登記檔前，先把檔名與寫入前後雜湊記到 `.claude/logs/state-writes.jsonl`，供合併閘門判定變動來源（tarrragon/claude#54）。登記失敗只寫 stderr，不影響原寫入；命令與輸出不變。需要同版框架 lib（`state_write_ledger`），只同步本 skill 而 lib 較舊時匯入會失敗。
 
 **Version**: 2.14.0（2026-12-04）— `feedback` 界線補上一次回饋檢查的時間：每次成功執行把執行時間寫入狀態檔（預設 `docs/framework-feedback-check.json`，新旗標 `--state` 覆寫、`--no-record` 不寫）；以 tag 決定界線時，上一次檢查的時間若早於該 tag，界線改取上一次檢查的時間，輸出的界線來源標為「上一次回饋檢查（早於…）」。原本上一次檢查之後、上一版發版之前抵達的回報，兩次檢查都不涵蓋。狀態檔讀不到或內容壞掉時警告並退回只看 tag；寫入失敗時警告，不改變本次輸出。consumer 影響：第一次執行後 `docs/` 多一個狀態檔，進版控。測試：`tests/test_feedback.py` 新增時間窗正向對照（同一 fixture 有無狀態檔的對照）、`--no-record` 對照、壞檔與兩次檢查串接。

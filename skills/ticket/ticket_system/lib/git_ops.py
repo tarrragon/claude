@@ -71,6 +71,9 @@ _RETRY_WAIT_SECONDS = 1
 # ``error: cannot lock ref 'HEAD': Unable to create '/repo/.git/refs/heads/main.lock'``。
 _LOCK_PATH_RE = re.compile(r"'([^']*\.lock)'")
 
+# reference-transaction hook 中止交易時 git 自身輸出的字面
+_HOOK_REJECTION_TEXT = "ref updates aborted by hook"
+
 # 鎖存在超過此秒數即判為崩潰殘骸而非並行活鎖。判準來源：活鎖由持鎖行程在
 # 單一 git 操作內建立與釋放，實測約十秒內消失；殘骸的 mtime 停在崩潰時刻，
 # 不會自行前進。兩者錯誤輸出完全同形，唯一可程式化的區別是鎖齡。
@@ -139,9 +142,11 @@ def _run_git(
     env: Optional[dict] = None,
     timeout=_DEFAULT_TIMEOUT,
     input_text: Optional[str] = None,
+    keep_stderr: bool = False,
 ) -> Tuple[bool, str, str]:
     """執行單次 git 命令，回傳 (success, stdout, stderr)。
 
+    成功時 stderr 固定回傳空字串；``keep_stderr`` 為 True 時原樣回傳。
     update-index 遇到不接受的路徑時只印「Ignoring path」並以 0 結束，此處視為失敗。
     """
     if timeout is _DEFAULT_TIMEOUT:
@@ -164,7 +169,7 @@ def _run_git(
 
     ignored = any(ln.startswith("Ignoring path ") for ln in (result.stderr or "").splitlines())
     if result.returncode == 0 and not ignored:
-        return True, result.stdout, ""
+        return True, result.stdout, (result.stderr or "") if keep_stderr else ""
     return False, result.stdout, result.stderr.strip()
 
 
@@ -175,8 +180,11 @@ def _is_lock_contention(err: str) -> bool:
     （update-ref 撞 ref 鎖）、以及任何被單引號包住的 ``*.lock`` 路徑
     （``refs/heads/*.lock`` 與 ``HEAD.lock`` 皆屬此類）。原實作只比對
     ``index.lock`` 子字串，對 update-ref 的錯誤文字恆為 False。
+
+    hook 中止不是撞鎖：hook 執行時 ref 鎖已取得。守衛訊息可能列出被擋的
+    ``*.lock`` 檔（如 ``uv.lock``），與第三種形態同形，故先排除。
     """
-    if not err:
+    if not err or _HOOK_REJECTION_TEXT in err:
         return False
     if "index.lock" in err or "cannot lock ref" in err:
         return True
@@ -284,14 +292,18 @@ def _run_git_with_lock_retry(
     max_retries: int = _MAX_RETRIES,
     wait_seconds: int = _RETRY_WAIT_SECONDS,
     input_text: Optional[str] = None,
+    keep_stderr: bool = False,
 ) -> Tuple[bool, str, str]:
-    """遇鎖競爭時等待重試（禁止刪除 lock 檔）。
+    """遇鎖競爭時等待重試（禁止刪除 lock 檔）。``keep_stderr`` 見 ``_run_git``。
 
     重試涵蓋 ``index.lock`` 與 ref 鎖（``refs/heads/*.lock`` / ``HEAD.lock``）。
     重試前先判讀鎖齡：命中持久殘骸即立即放棄並在錯誤文字後附上診斷，避免把
     「立刻失敗」換成「永遠重試」。
     """
-    ok, out, err = _run_git(args, cwd=cwd, env=env, timeout=timeout, input_text=input_text)
+    run_kwargs = dict(cwd=cwd, env=env, timeout=timeout, input_text=input_text)
+    if keep_stderr:
+        run_kwargs["keep_stderr"] = True
+    ok, out, err = _run_git(args, **run_kwargs)
     attempt = 1
     # CAS 拒絕以同一 old_head 重試必敗，由呼叫端整個流程重做，這裡不空等
     while (
@@ -302,7 +314,7 @@ def _run_git_with_lock_retry(
         if diagnosis:
             return False, out, f"{err}\n{diagnosis}"
         time.sleep(wait_seconds)
-        ok, out, err = _run_git(args, cwd=cwd, env=env, timeout=timeout, input_text=input_text)
+        ok, out, err = _run_git(args, **run_kwargs)
         attempt += 1
     if not ok and _is_lock_contention(err):
         diagnosis = _stale_lock_diagnosis(err, cwd)
@@ -796,6 +808,8 @@ def _prevalidate_guard_env(repo_root: str, commit_sha: str, old_head: str) -> Op
 # commit_files_isolated 失敗結果的 failure_kind 取值（status == "failed" 時恆存在）
 FAILURE_SELF_VERIFICATION = "self_verification"  # 範圍自我驗證不符（判準）
 FAILURE_CAS = "cas"  # update-ref 帶舊值被拒（HEAD 被並行移動）
+# reference-transaction hook 中止 update-ref（內容檢查命中，或合併閘門持有名額）
+FAILURE_HOOK_REJECTED = "hook_rejected"
 FAILURE_GIT_STEP = "git_step"  # 其餘 git 步驟失敗（環境）
 
 
@@ -845,6 +859,9 @@ def _commit_files_isolated_impl(
           ``"failed"``（任一步驟失敗或範圍自我驗證不符，未提交）
         - ``commit_sha``：``status == "committed"`` 時為新 commit SHA，否則 None
         - ``error``：``status == "failed"`` 時為失敗原因，否則 None
+
+        ``status == "committed"`` 時另含 ``guard_stderr``：update-ref 成功時的
+        stderr 原文（reference-transaction hook 的提醒），無輸出時為空字串。
     """
     raw_deduped: List[str] = list(dict.fromkeys(p for p in paths if p))
     if not raw_deduped:
@@ -1003,7 +1020,16 @@ def _commit_files_isolated_impl(
             cwd=cwd,
             env=update_ref_env,
             timeout=None,
+            keep_stderr=True,
         )
+        if not ok and _HOOK_REJECTION_TEXT in err:
+            # 不附 commit-tree SHA 與手動 CAS 說明：照做等於繞過守衛
+            return {
+                "status": "failed",
+                "commit_sha": None,
+                "failure_kind": FAILURE_HOOK_REJECTED,
+                "error": err,
+            }
         if not ok:
             return {
                 "status": "failed",
@@ -1022,6 +1048,7 @@ def _commit_files_isolated_impl(
         return {
             "status": "committed", "commit_sha": commit_sha, "error": None,
             "index_sync_failed": sync_failed or [],
+            "guard_stderr": err,
         }
     finally:
         try:

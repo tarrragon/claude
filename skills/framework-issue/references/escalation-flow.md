@@ -12,7 +12,9 @@
 
 ## 角色：主控方與 consumer
 
-**判定**：專案的 `CLAUDE.md` 宣告本專案是框架主控方，該專案就是主控方；其他使用本框架的專案都是 consumer。同一時間只有一個主控方。框架規則中提到「主控方」或「consumer」之處，都依本節判定。
+**判定**：專案根 `CLAUDE.md` 的第一行是 `<!-- claude-framework-role: master -->`，該專案就是主控方；其他使用本框架的專案都是 consumer。同一時間只有一個主控方。框架規則中提到「主控方」或「consumer」之處，都依本節判定。
+
+這行標記供工具判定角色，`sync-push` 與 `/error-pattern add` 都讀它。字面定義在 `.claude/lib/framework_role.py` 的常數 `MASTER_ROLE_MARKER`；要知道本專案的角色，在專案根執行 `python3 .claude/lib/framework_role.py`。`CLAUDE.md` 內文的「本 repo 是框架的主控方」等宣告只給人與模型閱讀，不決定角色，因為引述與條件句會讓文字比對誤判。consumer 不加這行標記。
 
 | 角色 | 框架問題的處置 | 取得框架的方式 |
 |------|--------------|--------------|
@@ -31,7 +33,7 @@
 
 **Consequence**：consumer 若在本地修改 `.claude/`，修改只存在該專案，下一次 `sync-pull` 會被上游版本覆蓋，而且 canonical 沒有紀錄，其他 consumer 仍帶著同一缺陷。
 
-**Action**：開始處理框架問題前，先讀本專案 `CLAUDE.md` 判定角色。consumer 一律走〈兩條路徑〉的路徑 A；問題落在本專案宣告為上游的 skill 時，改依上方例外修改並 `skill-sync push`。主控方依〈修復時點〉的版本分診決定何時修。
+**Action**：開始處理框架問題前，先依上方〈判定〉確認本專案的角色。consumer 一律走〈兩條路徑〉的路徑 A；問題落在本專案宣告為上游的 skill 時，改依上方例外修改並 `skill-sync push`。主控方依〈修復時點〉的版本分診決定何時修。
 
 ## 介入判斷：框架問題 vs 專案問題
 

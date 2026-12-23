@@ -194,6 +194,20 @@ class TestSetClosedByHappyPath:
         assert rc == 0
         assert _commit_count(repo) == before  # 無變更，不 commit
 
+    def test_accepts_moved_ticket_id(self, patch_paths_to_repo, monkeypatch):
+        """--value 指向搬到其他版本目錄、保留原 ID 的票：接受並寫入。"""
+        from ticket_system.lib import paths
+
+        repo = patch_paths_to_repo
+        monkeypatch.setattr(paths, "get_ticket_state_root", lambda: repo)
+        moved_id = "1.0.0-W1-001"
+        directory = paths.get_tickets_dir("2.0.0")
+        directory.mkdir(parents=True)
+        _write_ticket_md(directory / f"{moved_id}.md", moved_id, status="in_progress")
+
+        assert _call("0.0.0-W0-100", moved_id) == 0
+        assert _read_closed_by(repo, "0.0.0-W0-100") == moved_id
+
 
 class TestSetClosedByInvalidInput:
     def test_rejects_non_ticket_id_format(self, patch_paths_to_repo, capsys):

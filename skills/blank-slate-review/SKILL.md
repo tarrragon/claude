@@ -4,7 +4,7 @@ description: "派一個沒讀過被審對象的讀者，只讀上游文件獨立
 license: MIT
 metadata:
   portable: true
-  version: 1.0.1
+  version: 1.1.0
   category: review-methodology
 ---
 
@@ -83,7 +83,7 @@ metadata:
 | 情境 | 讀 |
 |------|-----|
 | 填委託書、每一欄為什麼存在、看一份填好的 | `references/brief-template.md` |
-| 取對象類型的表形狀與必修判準（用例與資料契約／API 與同步協定／測試計畫／自訂） | `references/subject-presets.md` |
+| 取對象類型的表形狀與必修判準（用例與資料契約／API 與同步協定／測試計畫／規格對實作票集合／自訂） | `references/subject-presets.md` |
 | 冷讀方開始寫產出 | `templates/review-skeleton.md`（複製後逐節填，不整份讀） |
 | 想看一次完整冷讀找到什麼、委託方拿去做了什麼 | `examples/usecase-walkthrough.md` |
 

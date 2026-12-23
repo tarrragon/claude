@@ -152,7 +152,8 @@ def _find_scope_violation(command: str, cwd: str, logger,
         if skipped is not None:
             skipped.append("%s:%s" % (raw, why))
 
-    for raw, rel, why in iter_checkout_write_targets(command, cwd, opaque):
+    # 目標不明與腳本內容無法判定，本守衛都以同一則警告處理，故共用一個清單
+    for raw, rel, why in iter_checkout_write_targets(command, cwd, opaque, opaque):
         if rel is None:
             skip(raw, why)
             continue

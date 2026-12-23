@@ -23,10 +23,7 @@ def order_candidates(
     resolve: Optional[Callable[[str], Optional[Ticket]]] = None,
     treat_done: Iterable[str] = (),
 ) -> List[str]:
-    """排除仍有未完成前置的候選票，其餘依選票判準排序。
-
-    排序鍵依序為：priority 為 P0、scope_blocker 非空、priority、
-    擋住的未完成票數（多者先）、票號。
+    """排除仍有未完成前置的候選票，其餘依 order_all 的排序鍵排序。
 
     Args:
         candidates: 候選票 ID
@@ -48,7 +45,25 @@ def order_candidates(
         cid for cid in candidates
         if all(is_done(b) for b in _blockers(tickets.get(cid) or {}))
     ]
-    dependents = _unfinished_dependents(tickets, done_ids)
+    return order_all(eligible, tickets, treat_done=done_ids)
+
+
+def order_all(
+    candidates: Iterable[str],
+    tickets: Mapping[str, Ticket],
+    treat_done: Iterable[str] = (),
+) -> List[str]:
+    """依選票判準排序全部候選票，不排除仍有未完成前置的票。
+
+    排序鍵依序為：priority 為 P0、scope_blocker 非空、priority、
+    擋住的未完成票數（多者先）、票號。
+
+    Args:
+        candidates: 候選票 ID
+        tickets: ID -> 票面；擋住的票數只計入這份資料內的票
+        treat_done: 視為已完成的票 ID
+    """
+    dependents = _unfinished_dependents(tickets, set(treat_done))
 
     def sort_key(ticket_id: str) -> Tuple:
         ticket = tickets.get(ticket_id) or {}
@@ -61,7 +76,7 @@ def order_candidates(
             _natural_key(ticket_id),
         )
 
-    return sorted(eligible, key=sort_key)
+    return sorted(candidates, key=sort_key)
 
 
 def _blockers(ticket: Ticket) -> List[str]:

@@ -51,6 +51,9 @@ if args[:2] == ["auth", "status"]:
     sys.exit(int(os.environ.get("STUB_AUTH_RC", "0")))
 if args[:2] == ["issue", "create"]:
     print("https://github.com/tarrragon/blog/issues/7")
+if args[:2] == ["issue", "view"]:
+    print(os.environ.get("STUB_COMMENTS", '{"comments": []}'))
+    sys.exit(int(os.environ.get("STUB_VIEW_RC", "0")))
 sys.exit(0)
 '''
 
@@ -291,6 +294,72 @@ def test_write_back_failure_is_visible(env):
 def test_without_source_ticket_no_write_back(env):
     assert submit(env, CLEAN_MATERIAL).returncode == 0
     assert not Path(env["vars"]["STUB_TICKET_LOG"]).exists()
+
+
+# --- 送件成功後附帶列出既有送件的待回覆更正 ---
+
+ONE_PENDING = json.dumps({"comments": [{"author": {"login": "blogger"}, "body": "數字不符"}]})
+PENDING_LINE = "tarrragon/blog#3：1 則"
+
+
+@pytest.fixture
+def submitted_env(env):
+    """本專案已有一筆送件紀錄（#3）。"""
+    tickets = env["repo"] / "docs" / "work-logs" / "v1" / "tickets"
+    tickets.mkdir(parents=True)
+    (tickets / "1.0.0-W1-001.md").write_text("blog 送件：tarrragon/blog#3\n", encoding="utf-8")
+    return env
+
+
+def test_pending_replies_listed_only_when_present(submitted_env):
+    """E1：同一 fixture 有 1 則與 0 則待回覆，輸出不同，結束碼皆 0。"""
+    pending = submit(submitted_env, CLEAN_MATERIAL, STUB_COMMENTS=ONE_PENDING)
+    none = submit(submitted_env, CLEAN_MATERIAL)
+    assert pending.returncode == none.returncode == 0
+    assert PENDING_LINE in pending.stdout and "/teaching-sync correct" in pending.stdout
+    assert "待回覆" not in none.stdout
+
+
+def test_pending_replies_unread_is_not_zero(submitted_env):
+    result = submit(submitted_env, CLEAN_MATERIAL, STUB_VIEW_RC="1")
+    assert result.returncode == 0
+    assert "待回覆更正：未查" in result.stderr
+    assert "待回覆" not in result.stdout
+
+
+def test_pending_replies_listed_when_write_back_fails(submitted_env):
+    result = submit(submitted_env, CLEAN_MATERIAL, "--source-ticket", "9.9.9-W1-001",
+                    STUB_COMMENTS=ONE_PENDING, STUB_TICKET_RC="1")
+    assert result.returncode == 4
+    assert PENDING_LINE in result.stdout
+
+
+def test_pending_replies_error_does_not_skip_write_back(submitted_env):
+    """issue 已公開，附帶查詢拋例外時仍要回寫來源票。"""
+    broken = submitted_env["repo"] / "docs" / "work-logs" / "v1" / "tickets" / "broken.md"
+    broken.write_bytes(b"\xff\xfe\xff")
+    result = submit(submitted_env, CLEAN_MATERIAL, "--source-ticket", "9.9.9-W1-001")
+    assert result.returncode == 0
+    assert "待回覆更正：未查" in result.stderr
+    assert "tarrragon/blog#7" in Path(submitted_env["vars"]["STUB_TICKET_LOG"]).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "text, extra, overrides, code",
+    [
+        pytest.param(CLEAN_MATERIAL, ["--dry-run"], {}, 0, id="dry-run"),
+        pytest.param(CLEAN_MATERIAL.replace("換名測試：", "自檢："), [], {}, 1, id="rejected"),
+        pytest.param(CLEAN_MATERIAL, [], {"STUB_AUTH_RC": "1"}, 3, id="gh-unavailable"),
+    ],
+)
+def test_pending_replies_not_queried_when_not_submitted(submitted_env, text, extra, overrides, code):
+    result = submit(submitted_env, text, *extra, STUB_COMMENTS=ONE_PENDING, **overrides)
+    assert result.returncode == code
+    assert "待回覆" not in result.stdout + result.stderr
+    calls = gh_calls(submitted_env)
+    assert [c for c in calls if c[:2] == ["issue", "view"]] == []
+    if code != 3:
+        assert calls == []
 
 
 # --- 3.10.0-W1-503：專案名變形、cwd 與來源不同、短名 ---

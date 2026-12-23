@@ -47,7 +47,10 @@ class MergeMessages:
     # ===== 驗證進度訊息 =====
     VERIFICATION_IN_PROGRESS = "正在驗證 Ticket 的合併前置條件..."
 
+    # 依實際處置三選一：沒有查票時不得寫 checked
     VERIFICATION_TICKET_STATUS = "  Ticket 狀態：checked"
+    VERIFICATION_TICKET_STATUS_PRE_ACCEPTANCE = "  Ticket 狀態：未查（--pre-acceptance）"
+    VERIFICATION_TICKET_STATUS_BRANCH = "  Ticket 狀態：未查（--branch 不查票狀態）"
 
     VERIFICATION_WORKING_TREE = "  Working tree：乾淨（無未 commit 變更）"
 

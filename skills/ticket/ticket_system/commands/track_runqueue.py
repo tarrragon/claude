@@ -6,7 +6,7 @@ ticket track runqueue 命令
 
 視圖語意：
 - list（預設）：blockedBy == [] 且 status == pending 的可執行清單，
-  priority P0→P3 排序
+  依選票判準排序（.claude/lib/work_selection_order.py）
 - dag：拓撲層級分組，整個 DAG（含 blocked），呈現 blockedBy 鏈
 - critical-path：僅返回關鍵路徑節點（slack = 0）
 
@@ -29,11 +29,13 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Iterable, List, Literal, Optional, Set
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Set
 
+from ticket_system.lib.claude_lib_loader import load_claude_lib
 from ticket_system.lib.critical_path import (
     CriticalPathAnalyzer,
     CriticalPathResult,
@@ -105,18 +107,24 @@ def _priority_rank(ticket: Dict) -> int:
     return _PRIORITY_ORDER.get(raw, _DEFAULT_PRIORITY_RANK)
 
 
-_TYPE_ORDER: Dict[str, int] = {"ANA": 0, "DOC": 1, "IMP": 2}
-_DEFAULT_TYPE_RANK = 1  # 未知 type fallback 為 DOC 等級
+def _selection_key(
+    tickets: List[Dict], ticket_map: Dict[str, Dict]
+) -> Callable[[Dict], Any]:
+    """回傳選票判準的排序鍵：票在 order_all 結果中的位置，沒有 id 的票排最後。
 
-
-def _type_rank(ticket: Dict) -> int:
-    """取得 type 的排序鍵，ANA < DOC < IMP，未知 type fallback 為 DOC 等級。
-
-    ANA 結論：現行排序缺 type 維度，同 priority 內 ANA 應排 IMP 前
-    （PM 可優先接手可並行的分析類 ticket）。
+    共用模組載入不到時改依 priority 與票號排序，並在 stderr 說明，不中斷命令。
     """
-    raw = (ticket.get("type") or "").strip().upper()
-    return _TYPE_ORDER.get(raw, _DEFAULT_TYPE_RANK)
+    order = load_claude_lib("work_selection_order")
+    if order is None:
+        sys.stderr.write(
+            "[runqueue] 找不到 .claude/lib/work_selection_order.py，"
+            "改依 priority 與票號排序\n"
+        )
+        return lambda t: (_priority_rank(t), str(t.get("id", "")))
+
+    ranked = order.order_all([t["id"] for t in tickets if t.get("id")], ticket_map)
+    position = {tid: index for index, tid in enumerate(ranked)}
+    return lambda t: position.get(t.get("id"), len(position))
 
 
 def _is_unblocked_pending(
@@ -445,9 +453,7 @@ def _render_list(
 ) -> str:
     ticket_map = {t.get("id"): t for t in tickets if t.get("id")}
     runnable = [t for t in tickets if _is_listable(t, ticket_map)]
-    runnable.sort(
-        key=lambda t: (_priority_rank(t), _type_rank(t), str(t.get("id", "")))
-    )
+    runnable.sort(key=_selection_key(runnable, ticket_map))
 
     if top is not None and top > 0:
         runnable = runnable[:top]
@@ -464,7 +470,7 @@ def _render_list(
         header_parts.append(f"wave {wave}")
     if top is not None:
         header_parts.append(f"top {top}")
-    header_parts.append("priority 排序")
+    header_parts.append("選票判準排序")
     lines.append("─" * 60)
     lines.append("（" + " / ".join(header_parts) + "）")
     lines.append("─" * 60)
@@ -532,7 +538,7 @@ def _render_list(
 
 def _render_groups(tickets: List[Dict], empty_reason: Optional[str] = None) -> str:
     """`--groups` 旗標渲染：輸入集合與 list 視圖同（blockedBy=[] 且
-    status=pending），依 priority/type/id 排序後交由
+    status=pending），依選票判準排序後交由
     `file_conflict.compute_parallel_groups` 做 where.files 交集判定與貪婪
     極大獨立集分組（AC-3：與 `ticket track conflicts` 共用同一交集判定實作）。
 
@@ -549,9 +555,7 @@ def _render_groups(tickets: List[Dict], empty_reason: Optional[str] = None) -> s
     """
     ticket_map = {t.get("id"): t for t in tickets if t.get("id")}
     ready = [t for t in tickets if _is_unblocked_pending(t, ticket_map)]
-    ready.sort(
-        key=lambda t: (_priority_rank(t), _type_rank(t), str(t.get("id", "")))
-    )
+    ready.sort(key=_selection_key(ready, ticket_map))
     seed_tickets = [t for t in tickets if is_live_occupied(t)]
 
     if not ready:
@@ -616,11 +620,11 @@ def _render_dag(tickets: List[Dict]) -> str:
         )
         lines.append("（以下為無環境下的平鋪列表）")
 
+    selection_key = _selection_key(
+        tickets, {t.get("id"): t for t in tickets if t.get("id")}
+    )
     for level in sorted(levels.keys()):
-        bucket = sorted(
-            levels[level],
-            key=lambda t: (_priority_rank(t), _type_rank(t), str(t.get("id", ""))),
-        )
+        bucket = sorted(levels[level], key=selection_key)
         lines.append(f"層級 {level}:")
         for ticket in bucket:
             tid = ticket.get("id", "<unknown>")

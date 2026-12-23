@@ -202,7 +202,7 @@ grep -E "^## (允許產出|禁止行為|適用情境)" .claude/agents/<agent>.md
 | 隔離代理人 | `set-acceptance` 勾選 → `append-log` 填 Solution（含 `### 自檢結果與 Phase 4 評估`）與 Test Results → `ticket track commit <id> -m "..." --worktree <路徑> -- <檔案>` → 回報 PM；**不執行 complete 與 finish** |
 | PM | 以 `/worktree merge <ticket-id> --pre-acceptance "<理由>"` 合併 worktree 分支（此時票尚未 completed，不帶旗標會被合併前置檢查擋下），驗證測試後於主 checkout 執行 complete；只執行 complete，不代填自檢 |
 
-**PM 收尾身份（用戶裁決，2026-10-14，採三候選之二）**：PM 先執行 `ticket track set-who <id> --current rosemary-project-manager`，再 `complete`。who.history 保留實作者與交接時間，Executing Agent 欄保留實作者，who.current 記錄收尾者，票面同時可查「誰實作」與「誰收尾」，成本只多一條命令。不採 `complete --as rosemary-project-manager` 而不改 who（票面無收尾紀錄，只留在遙測與 git），也不採改派非隔離代理人代為 complete（多一次派發，且收尾者實際未做事）。依據：實測三候選的身份紀錄、成本與 gate 相容性比較。
+**PM 收尾身份（用戶裁決，2026-12-22）**：PM 執行 `ticket track complete <id> --as rosemary-project-manager`，who.current 由 complete 在同一把鎖內自動交接給 PM，原執行者與交接時間記入 who.history，Executing Agent 欄保留實作者，票面同時可查「誰實作」與「誰收尾」。此裁決取代 2026-10-14 的「先 `set-who` 再 `complete`」做法（多一條命令）。不採改派非隔離代理人代為 complete（多一次派發，且收尾者實際未做事）。依據：實測候選做法的身份紀錄、成本與 gate 相容性比較。
 
 **例外**：acceptance 有未通過項時，代理人於 NeedsContext 記錄缺口並回報 PM，PM 不 complete。
 
@@ -226,6 +226,7 @@ acceptance-gate-hook 在 complete 觸發前自動驗證，無論由 agent 或 PM
 
 ---
 
+**Last Updated**: 2026-12-23 | **Version**: 1.9.0 — 〈隔離派發的收尾界線〉PM 收尾身份改為 `complete --as rosemary-project-manager`，who 交接由 complete 自動記錄（用戶裁決，2026-12-22）。
 **Last Updated**: 2026-10-14 | **Version**: 1.8.0 — 「執行責任：Ticket 完成」新增「隔離派發的收尾界線」小節：worktree 隔離代理人止於 worktree commit，complete 由 PM 於合併後在主 checkout 執行，PM 收尾身份採 set-who 後 complete；違規偵測表補隔離派發排除（用戶裁決，2026-10-14）。
 **Last Updated**: 2026-08-23 | **Version**: 1.7.0 — 跨 ticket 物件操作禁令新增「邊界：建立自身衍生票不在禁止範圍」小節（含三明示）：禁令對象限他人既有 ticket，`create --source-ticket` / `--parent` 不受限，撰寫禁令時須明寫此邊界。因「包括 close / set-status / 編輯他人 ticket md 等」以「等」結尾未劃邊界，`create` 與同列動詞字面相近而被讀成禁止建票，已發生代理人停手上報的實際誤讀。
 **Version**: 1.6.0 — 「執行責任：Ticket 完成」章節 Action 句改述：三探針實測證實 `.claude/agents/*.md` 主文 `@-import` 不展開為內容，AGENT_PRELOAD.md 規則 2.4 非有效送達路徑，改要求直接寫入實作類 agent 自身定義檔主文（mint-format-specialist.md 為落地範例）

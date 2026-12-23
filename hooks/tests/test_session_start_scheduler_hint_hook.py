@@ -267,6 +267,15 @@ def test_build_spawned_section_distinguishes_spawned_from_native():
     assert "pending" in section
 
 
+def test_build_spawned_section_points_to_selection_rule():
+    hook = load_hook_module()
+    section = hook.build_spawned_pending_section(
+        [("0.18.0-W17-032", "pending", "0.18.0-W17-022")]
+    )
+    assert "work-selection-priority.md" in section
+    assert "priority 繼承規則" not in section
+
+
 # ---------------------------------------------------------------------------
 # 14. build_spawned_pending_section：超過顯示上限時顯示省略訊息
 # ---------------------------------------------------------------------------

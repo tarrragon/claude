@@ -2,7 +2,7 @@
 name: error-pattern
 description: "錯誤模式知識庫管理工具。Use for: (1) 查詢既有錯誤經驗和防護措施 (query), (2) 記錄新發現的錯誤模式和教訓 (add), (3) Ticket 開始前查詢歷史問題避免再犯, (4) 系統化管理錯誤學習經驗。Use when: user mentions error pattern, 錯誤模式, 教訓, 經驗記錄, 學習經驗, 防護措施, 錯誤紀錄, or needs to avoid recurring issues."
 metadata:
-  version: 1.13.3
+  version: 1.14.1
 ---
 
 # error-pattern SKILL
@@ -129,7 +129,9 @@ related:
 6b. **可攜性判定**（不佔用後續步驟編號，須在步驟 7 配號之前）：判準沿用 `quality-baseline` 規則 6，替換專案名稱與檔案路徑後仍有意義才可攜。
    - **不可攜**：改寫到本專案的 `docs/`（分流依據見 `.claude/references/sync-mechanism-guide.md`〈5.3〉），不配號、不寫入 `.claude/`，步驟 7 以後全部不執行。
    - **可攜**：繼續步驟 7；步驟 10 產生收錄請求草稿。
-   - 本專案的 `CLAUDE.md` 宣告為框架主控方時（角色判定見 `.claude/skills/framework-issue/references/escalation-flow.md`〈角色：主控方與 consumer〉），pattern 直接進 canonical，不執行步驟 10。判斷不了角色時寫 NeedsContext 上報，不自訂偵測方式。
+   - 角色判定：在專案根執行 `python3 .claude/lib/framework_role.py`，看輸出的 role。`master`（框架主控方）的 pattern 直接進 canonical，不執行步驟 10；`unknown` 時寫 NeedsContext 上報，不自訂偵測方式。
+
+6c. **讀者問句**（不佔用後續步驟編號；6b 判為不可攜時仍執行）：問「讀者照文章重做，學得到嗎」，答是與答否的處理見 `references/add-details.md`〈讀者問句〉。
 
 7. **原子分配並保留來源前綴 ID**（跨專案共享框架必用，走原子版入口）
    - 呼叫 allocator 的 `allocate_and_reserve_pattern_id`：在鎖保護下把「決定編號」與
@@ -160,10 +162,8 @@ related:
    - **佔位檔語意**：函式回傳時，`stub_path` 指向的檔案已實際建立於磁碟（`status:
      reserved` frontmatter + 標題 `(reserved - 內容待補)`）——編號在配號當下即被
      佔用，非僅回傳字串。任何後續並行呼叫的掃描必然看到此佔位檔，不會配出相同編號。
-   - **佔位檔的 severity 兩面**：佔位檔已寫入 frontmatter `severity: unassessed` 與
-     內文「基本資訊」的 `- **風險等級**: 未評估`，兩面一致，`severity_audit` 判為
-     `unassessed`，不算單邊缺值。填入內容時兩面要一起改成實際等級；只改一面會被
-     判為 `both_differ`。「未評估」不是等級，INDEX.md sync 照舊視為缺值並阻擋寫入。
+   - **佔位檔的 severity 兩面**：填入內容時，frontmatter `severity` 與內文「風險等級」要
+     一起改成實際等級；佔位值的語意見 `references/add-details.md`〈佔位檔的 severity 兩面〉。
    - **多線並行（多個 session 各在自己的 worktree 工作）**：在自己的 worktree 配號、填內容、
      sync，不在主 checkout 建檔或提交；配號後立刻把 ID 寫進自己的票，票等 pattern 合入後才
      complete。寫入位置、登記、預留號、撞號與 INDEX.md 索引的完整規則見
@@ -174,9 +174,7 @@ related:
      不能用 `git mv`，Bash 的 `mv` 會被 `bash-write-boundary-guard` 擋下。
      **禁止**另外 Write 建立第二個新檔——編號已綁定 `stub_path`
      這個實體檔案，另建新檔會留下未清理的 reserved 空殼。
-   - **非 POSIX 降級**：`fcntl`（POSIX 標準庫）不可用時，鎖機制輸出 stderr 警告
-     並以無鎖模式續行配號（佔位檔仍會建立，僅失去並行防護）；此環境下應改為
-     序列執行 `/error-pattern add`，避免並行呼叫撞號。
+   - stderr 出現無鎖模式警告時，見 `references/add-details.md`〈非 POSIX 降級〉。
    - allocator 自動：以 git toplevel basename 自我識別專案代號 → 掃該專案前綴空間
      取最大號 +1（含既有檔案掃描與 pending ticket 文字引用掃描，flat 凍結 base
      不參與遞增）。

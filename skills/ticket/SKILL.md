@@ -4,7 +4,7 @@ description: 'Use whenever the user wants to create, track, query, or manage tic
 argument-hint: '<subcommand> [args]'
 allowed-tools: Bash(ticket *), Read, Write, Edit, Grep, Glob
 metadata:
-  version: 2.55.7
+  version: 2.58.3
 ---
 
 # Ticket System
@@ -93,6 +93,7 @@ worktree 不隔離票務寫入，票務 CLI 實驗須用獨立 clone：見 `refe
 | `track` | 只需查詢決策路徑時讀本檔 | `ticket track query <id>` | `references/workflow-query.md` | 〈查詢流程決策樹〉 |
 | `track` | 需要 UPDATE/READ 完整旗標細節時讀本檔 | `ticket track claim <id>` / `ticket track complete <id> --as <agent>` / `ticket track complete <id> --no-stage` / `ticket track complete <id> --force` | `references/track-command.md` | 〈子命令總覽（全量對照 --help）〉〈READ 操作〉〈track runqueue 子命令（Scheduler）〉〈UPDATE 操作〉〈UPDATE 操作補充：commit 副作用與欄位語意〉〈track commit 子命令〉〈track set-exit-status 子命令〉〈Ticket 狀態與程式碼提交的 root 分離（worktree 場景）〉〈驗收條件操作詳解〉〈CLI 可修改欄位 vs 手動編輯欄位〉〈track deps / depth 子命令〉〈track parallel-check 子命令〉〈track board 子命令〉〈track audit 子命令〉〈track stale-list 子命令〉〈track stuck-anas 子命令〉〈track dashboard 子命令〉〈track list 子命令〉〈track dispatch 子命令〉〈track dispatch-validate 子命令〉〈track dispatch-readiness 子命令〉〈track dispatch-check 子命令〉〈track sessions 子命令〉〈track reclaim 子命令〉〈track activity 子命令〉〈track conflicts 子命令〉〈track onboard 子命令〉〈track hook-liveness 子命令〉〈track register-artifact / resolve-artifact / list-artifacts 子命令〉〈共用旗標語意（track 系列命令通用）〉〈空狀態字面規範（track 系列命令通用）〉 |
 | `track resolve` | 以舊票號（migrate 改號前）查出現行票號，依各票 `previous_ids`；找不到時 exit 1 | `ticket track resolve <舊票號>` | — | — |
+| `track rename` | 改號：只換序號（版本前綴、波次、層級不變），連帶改子孫並改寫關聯欄位引用，舊號寫入 `previous_ids`；`in_progress` 或已有 `feat/<票號>` 分支者拒絕；內文、`discovered_during`、`chain` 的舊號只報告不改寫 | `ticket track rename <舊號> <新號> [--dry-run]` | — | — |
 | `track dashboard` | PM 接手聚合視圖，見 track-command.md〈track dashboard 子命令〉 | `ticket track dashboard --top 5` | — | — |
 | `track list` | 預設 top 10 priority 排序，見 track-command.md〈track list 子命令〉 | `ticket track list --status pending --top 20` | — | — |
 | `track td-status` | TD 清單校準，見 track-command.md〈td-status — 校準 TD 清單（PC-094）〉 | `ticket track td-status <id>` | — | — |
@@ -100,12 +101,13 @@ worktree 不隔離票務寫入，票務 CLI 實驗須用獨立 clone：見 `refe
 | `track stuck-anas` | 列出卡住的 ANA（spawned_tickets／children 全完成卻未收尾），見 track-command.md〈track stuck-anas 子命令〉 | `ticket track stuck-anas --wave 3` | — | — |
 | `track depth` | 查詢嵌套深度與 can_descend（沿 parent_id 鏈），見 track-command.md〈track deps / depth 子命令〉 | `ticket track depth <id>.5` | — | — |
 | `track parallel-check` | 偵測子任務/兄弟 ticket 檔案衝突（對齊 askuserquestion-rules 規則 7），見 track-command.md〈track parallel-check 子命令〉 | `ticket track parallel-check <id>` | — | — |
-| `track dispatch-validate` | Context Bundle 自動填料合理性檢查（C 方案安全網；exit code 語意見 `references/track-command.md`〈track dispatch-validate 子命令〉，與 `dispatch-check` 不共享） | `ticket track dispatch-validate <id>` | — | — |
-| `track dispatch-readiness` | 派發前綜合就緒度檢查（六項檢查：功能職責數／修改檔案數／Context Bundle tokens／acceptance 一致性／where.files 存在性／acceptance 路徑涵蓋；exit code 與閾值語意見 `references/track-command.md`〈track dispatch-readiness 子命令〉，與 `dispatch-check`／`dispatch-validate` 不共享） | `ticket track dispatch-readiness <id>` | — | — |
+| `track dispatch-validate` | Context Bundle 自動填料合理性檢查（結束碼 2 只來自 acceptance 未填樣板或票無法讀取；語意見 `references/track-command.md`〈track dispatch-validate 子命令〉，與 `dispatch-check` 不共享） | `ticket track dispatch-validate <id>` | — | — |
+| `track dispatch-readiness` | 派發前檢查認知負擔閾值與票面一致性（結束碼 2 只代表照票執行會被下游拒絕或票無法讀取，修正票面後重跑；檢查項與閾值見 `references/track-command.md`〈track dispatch-readiness 子命令〉，與 `dispatch-check`／`dispatch-validate` 不共享） | `ticket track dispatch-readiness <id>` | — | — |
 | `track dispatch` | 派發並落票，輸出代理人 prompt 骨架，見 track-command.md〈track dispatch 子命令〉 | `ticket track dispatch <id> --as <agent> --dry-run` | — | — |
 | `track commit` | 隔離索引精確提交（files 為 `where.files` 子集），見 track-command.md〈track commit 子命令〉 | `ticket track commit <id> -m "..." -- {exact files}` | — | — |
 | `track move-lines` | 依行範圍搬移文字並驗證行數守恆（src、dst 須在 `where.files` 內），見 track-command.md〈track move-lines 子命令〉 | `ticket track move-lines <id> --src <path> --lines 10-20 --dst <path> --at end` | — | — |
 | `track dispatch-check` | 列出目前活躍派發；`--release <handle或id>` 明示放棄恢復本 session 的無票代理人，見 track-command.md〈track dispatch-check 子命令〉 | `ticket track dispatch-check` / `ticket track dispatch-check --release <handle>` | — | — |
+| `track mark-prepared`／`track prepared-status` | 標記、查詢備妥：track-command-dispatch.md 同名節 |  |  |  |
 | `track` | 設定或釐清 Ticket 血緣/依賴/關聯欄位與 where.files 語意、阻擋情境判斷 | — | `references/field-semantics.md` | 〈適用範圍〉〈六欄位定義〉〈阻擋語意對照表〉〈用戶情境對照表〉〈欄位選擇決策樹〉〈反模式速查〉〈設計沿革〉〈相關文件〉 |
 | `track` | 查詢 Ticket 生命週期詳細規則（建立格式、驗收條件、決策樹路徑等） | — | `references/ticket-lifecycle-details.md` | 〈任務鏈後續步驟建議〉〈任務鏈 ID 格式〉〈Ticket 建立格式範本〉〈驗收條件 4V 格式要求〉〈Ticket 有效性驗證〉〈驗收前置條件檢查流程〉〈acceptance-gate-hook 技術細節〉〈驗收提示訊息模板〉〈P0 緊急任務處理〉〈簡化驗收檢查清單〉〈與其他流程的整合〉 |
 | `handoff` | 任務鏈管理與 Context 交接：支援自動判斷方向、指定交接到父/子/兄弟任務，含絕對指向（`--next`）與從 worklog 批次補建（`--from-worklog`）。五種交接情境 | `/ticket handoff <id> --to-sibling <id2>` | `references/workflow-handoff.md` | 〈交接流程決策樹〉〈狀態-命令映射規則〉〈任務鏈結束決策樹〉〈恢復流程決策樹〉 |

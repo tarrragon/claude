@@ -191,6 +191,15 @@ class TestConservativeFallback:
         assert calls[0][-1] == FULL_SKILL_TAIL
         assert "測試子集：套件 skill:demo 退回全套件（子集 0 檔）" in gate_log(repo)
 
+    def test_hooks_zero_selected_files_falls_back_to_full_suite(self, repo):
+        """rules 改動選中 hooks 套件而子集 0 檔：hook 測試會間接讀取這些檔，仍跑全套件。"""
+        branch_with(repo, "rule", ".claude/rules/core/zz-note.md", "n\n")
+        calls = []
+        out = merge(repo, "rule", red_when_collected("hooks/tests/test_h.py", calls))
+        assert not out.ok
+        assert calls[0][:3] == ["uv", "--directory", ".claude/hooks"] and not listed_tests(calls[0])
+        assert "測試子集：套件 hooks 退回全套件（子集 0 檔）" in gate_log(repo)
+
 
 class StubPeriodic:
     """定期全套件替身：blocked 為暫停中套件；error 非 None 時模擬讀不到暫停狀態。"""
@@ -256,6 +265,74 @@ class TestPeriodicDisabledRunsFull:
         """periodic=None 與環境變數停用同一判定：沒有任何路徑在定期全套件缺席時跑子集。"""
         cmd = self._argv(repo, periodic=None)
         assert cmd[-1] == FULL_SKILL_TAIL and not listed_tests(cmd)
+
+
+class TestLibNarrowingFollowsPeriodic:
+    """lib 加選收窄以定期全套件為補償：啟用時不選沒用到被改模組的 skill，停用時全選（對照）。"""
+
+    USER = ".claude/skills/libuser/mod.py"
+
+    @pytest.fixture
+    def lib_repo(self, repo):
+        """libuser 匯入別的 lib 模組，沒有提到 x；回傳 (repo, 改 libuser 的 commit, 再改 x 的 commit)。"""
+        write(repo, self.USER, "from lib.z import w\n")
+        write(repo, ".claude/skills/libuser/tests/test_u.py", "def test_u():\n    pass\n")
+        git(repo, "add", self.USER, ".claude/skills/libuser/tests/test_u.py")
+        git(repo, "commit", "-q", "-m", "libuser")
+        git(repo, "checkout", "-q", "-b", "libch")
+        commits = []
+        for rel, text in ((self.USER, "from lib.z import w, v\n"), (".claude/lib/x.py", "y = 2\n")):
+            write(repo, rel, text)
+            git(repo, "add", rel)
+            git(repo, "commit", "-q", "-m", rel)
+            commits.append(git(repo, "rev-parse", "HEAD"))
+        git(repo, "checkout", "-q", "main")
+        return repo, *commits
+
+    def _libuser_runs(self, repo, base, commits, periodic):
+        """以同一個 gate 依序驗 commits，回傳 libuser 套件實跑次數。"""
+        calls = []
+
+        def run(argv, cwd):
+            calls.append(any("skills/libuser" in a for a in argv))
+            return 0, "1 passed"
+
+        gate = mg.MergeGate(str(repo), run, periodic=periodic)
+        for commit in commits:
+            assert gate(commit, "refs/heads/main", base, 1).passed
+        return sum(calls)
+
+    @pytest.mark.parametrize("periodic, runs", [(StubPeriodic(), 0), (None, 1)], ids=["enabled", "disabled"])
+    def test_selection(self, lib_repo, periodic, runs):
+        repo, user_commit, lib_commit = lib_repo
+        assert self._libuser_runs(repo, user_commit, [lib_commit], periodic) == runs
+
+    @pytest.mark.parametrize("periodic, runs", [(StubPeriodic(), 1), (None, 2)], ids=["enabled", "disabled"])
+    def test_reuse(self, lib_repo, periodic, runs):
+        """重試沿用與首次選擇用同一個判定：停用時，差異只含 x 仍重跑 libuser。"""
+        repo, user_commit, lib_commit = lib_repo
+        assert self._libuser_runs(repo, "main", [user_commit, lib_commit], periodic) == runs
+
+    @pytest.mark.parametrize("periodic", [
+        StubPeriodic({"skill:libuser": {"culprit": "a" * 40}}),
+        StubPeriodic(error=mg.PeriodicStateError("壞檔")),
+    ], ids=["paused", "unknown-state"])
+    def test_paused_suite_is_not_narrowed_away(self, lib_repo, periodic):
+        """暫停中的套件只有被選中才會強制實跑；收窄把它排除，合併就繞過暫停。"""
+        repo, user_commit, lib_commit = lib_repo
+        assert self._libuser_runs(repo, user_commit, [lib_commit], periodic) == 1
+
+    def test_periodic_removed_after_construction_stops_narrowing(self, lib_repo):
+        repo, user_commit, lib_commit = lib_repo
+        gate = mg.MergeGate(str(repo), lambda argv, cwd: (0, "1 passed"), periodic=StubPeriodic())
+        assert gate.narrow_lib
+        gate.periodic = None
+        assert not gate.narrow_lib
+
+    def test_env_disabled_selects_all(self, lib_repo, monkeypatch):
+        repo, user_commit, lib_commit = lib_repo
+        monkeypatch.setenv(mg.PERIODIC_ENV, "0")
+        assert self._libuser_runs(repo, user_commit, [lib_commit], mg._PERIODIC_DEFAULT) == 1
 
 
 class TestSuitePartition:

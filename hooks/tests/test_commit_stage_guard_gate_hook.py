@@ -680,3 +680,145 @@ class TestDocValidateGate:
         result = TestCommitTargetRepo()._run(session, f"git -C {other} commit -m x")
         assert result.returncode == 0
         assert "[doc-validate]" not in result.stderr
+
+
+class TestSettingsJsonSyntaxOnGitCommit:
+    """`git commit` 路徑：pre-commit 閘門原本就擋語法錯誤；本層共用檢查同樣阻擋。"""
+
+    _REL = ".claude/settings.json"
+
+    def _make_repo(self, path: Path) -> Path:
+        repo = TestDocValidateGate()._make_repo(path)
+        self._stage(repo, '{"hooks": {}}\n')
+        _run_git(["commit", "-q", "--no-verify", "-m", "settings"], cwd=repo)
+        return repo
+
+    def _stage(self, repo: Path, text: str) -> None:
+        target = repo / self._REL
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        _run_git(["add", self._REL], cwd=repo)
+
+    @staticmethod
+    def _precommit(repo: Path) -> int:
+        script = HOOKS_DIR / "settings-json-syntax-precommit.py"
+        return subprocess.run([sys.executable, str(script)], cwd=str(repo), capture_output=True).returncode
+
+    def test_invalid_json_denied_by_both_layers(self, tmp_path):
+        repo = self._make_repo(tmp_path / "session")
+        self._stage(repo, '{"hooks": {},}\n')
+        result = TestCommitTargetRepo()._run(repo, "git commit -m x")
+        assert self._precommit(repo) == 87
+        assert result.returncode == 2
+        assert "[settings-json-syntax]" in result.stderr
+
+    def test_valid_json_and_deletion_allowed_by_both_layers(self, tmp_path):
+        repo = self._make_repo(tmp_path / "session")
+        self._stage(repo, '{"hooks": {"x": 1}}\n')
+        valid = TestCommitTargetRepo()._run(repo, "git commit -m x")
+        assert (self._precommit(repo), valid.returncode) == (0, 0), valid.stderr
+        _run_git(["rm", "-q", "-f", self._REL], cwd=repo)
+        removed = TestCommitTargetRepo()._run(repo, "git commit -m x")
+        assert (self._precommit(repo), removed.returncode) == (0, 0), removed.stderr
+
+
+class TestHomoglyphOnGitCommit:
+    """`git commit` 路徑由 homoglyph-guard-hook 判定；本層不提供訊息，不重複判定。"""
+
+    _REL = ".claude/notes/water.md"
+
+    def _repo_with_staged_swap(self, path: Path) -> Path:
+        repo = TestDocValidateGate()._make_repo(path)
+        target = repo / self._REL
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("這是汙染的說明\n", encoding="utf-8")
+        _run_git(["add", self._REL], cwd=repo)
+        _run_git(["commit", "-q", "--no-verify", "-m", "note"], cwd=repo)
+        target.write_text("這是汲染的說明\n", encoding="utf-8")
+        _run_git(["add", self._REL], cwd=repo)
+        return repo
+
+    @staticmethod
+    def _homoglyph_hook(repo: Path, command: str) -> int:
+        return subprocess.run(
+            [sys.executable, str(HOOKS_DIR / "homoglyph-guard-hook.py")],
+            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
+            cwd=str(repo), capture_output=True, text=True,
+            env={"PATH": "/usr/bin:/bin:/usr/local/bin", "CLAUDE_PROJECT_DIR": str(repo)},
+        ).returncode
+
+    @pytest.mark.parametrize("command,expected", [
+        ("git commit -m x", 2),
+        ("git commit -m 'x [skip homoglyph]'", 0),
+    ], ids=["hit", "marker"])
+    def test_verdict_comes_from_homoglyph_hook_only(self, tmp_path, command, expected):
+        repo = self._repo_with_staged_swap(tmp_path / "session")
+        gate = TestCommitTargetRepo()._run(repo, command)
+        assert self._homoglyph_hook(repo, command) == expected
+        assert gate.returncode == 0 and "homoglyph" not in gate.stderr
+
+
+class TestBinaryContentSkip:
+    """3.10.0-W1-005：二進位 / 非 UTF-8 內容明確略過並寫 stderr，不影響同次提交的其他檔。"""
+
+    _VIOLATION = "既有內容。\n引用 W9-002 的分析結論。\n"
+    _INFO = "[Info] 略過內容檢查：二進位檔 "
+
+    @staticmethod
+    def _commit(repo):
+        return TestMainIntegration()._run_hook(
+            {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}}, repo)
+
+    @staticmethod
+    def _stage(repo, files):
+        for rel, data in files.items():
+            target = repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            _run_git(["add", rel], cwd=repo)
+
+    def test_binary_with_violating_text_reports_skip_and_still_denies(self, scratch_repo):
+        self._stage(scratch_repo, {
+            "img.png": b"\x89PNG\r\n\x1a\n\xff\xfe",
+            ".claude/references/v.md": self._VIOLATION.encode(),
+        })
+        result = self._commit(scratch_repo)
+        assert result.returncode == 2
+        assert self._INFO + "img.png" in result.stderr
+        assert "reference-stability-rule8-guard" in result.stderr
+
+    def test_binary_only_allows(self, scratch_repo):
+        # 路徑用 .claude/notes/（保護分支豁免前綴），避免 branch-verify 介入
+        self._stage(scratch_repo, {".claude/notes/img.png": b"\x89PNG\r\n\x1a\n\xff\xfe"})
+        result = self._commit(scratch_repo)
+        assert result.returncode == 0, result.stderr
+        assert self._INFO + ".claude/notes/img.png" in result.stderr
+
+    def test_non_utf8_text_file_reports_skip(self, scratch_repo):
+        self._stage(scratch_repo, {".claude/references/l.md": "引用 W9-002 的分析".encode("big5") + b"\n"})
+        result = self._commit(scratch_repo)
+        assert result.returncode == 0, result.stderr
+        assert self._INFO + ".claude/references/l.md" in result.stderr
+
+    def test_utf8_text_gives_no_skip_message(self, scratch_repo):
+        """對照：純文字不產生略過訊息。"""
+        self._stage(scratch_repo, {".claude/references/ok.md": "一般內容。\n".encode()})
+        result = self._commit(scratch_repo)
+        assert result.returncode == 0
+        assert self._INFO not in result.stderr
+
+    @pytest.mark.parametrize("read", [
+        lambda repo: hook_module._git_show(":img.png", repo),
+        lambda repo: hook_module._get_added_text("img.png", repo),
+    ], ids=["_git_show", "_get_added_text"])
+    def test_each_reader_reports_skip_once(self, scratch_repo, capsys, read):
+        """逐一直接呼叫：整體執行時同一檔會由多條路徑印出，分不出哪個呼叫點漏印。"""
+        self._stage(scratch_repo, {"img.png": b"\x89PNG\r\n\x1a\n\xff\xfe"})
+        assert read(scratch_repo) == ""
+        assert capsys.readouterr().err == self._INFO + "img.png\n"
+
+    def test_non_utf8_settings_json_still_denied(self, scratch_repo):
+        self._stage(scratch_repo, {".claude/settings.json": b'{"k": "\xff\xfe"}\n'})
+        result = self._commit(scratch_repo)
+        assert result.returncode == 2
+        assert "[settings-json-syntax]" in result.stderr

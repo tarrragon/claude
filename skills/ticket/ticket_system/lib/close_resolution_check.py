@@ -10,10 +10,14 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from ticket_system.constants import TICKET_ID_RE
+from ticket_system.lib import paths
 from ticket_system.lib.claude_lib_loader import load_claude_lib
+from ticket_system.lib.parser import YAMLParseError, parse_frontmatter
 
 SHARED_MODULE_PATH = ".claude/lib/close_resolution.py"
 
@@ -47,8 +51,48 @@ def check_closed_by(
 
     if shared.classify_closed_by(value) == shared.KIND_TICKET_ID:
         ticket_id = (value or "").strip()
-        match = TICKET_ID_RE.match(ticket_id)
-        if not match or not load_ticket(match.group(1), ticket_id):
+        if not _ticket_exists(ticket_id, load_ticket):
             return f"[Error] closed_by 指向的 Ticket 不存在：{ticket_id}"
 
     return None
+
+
+def _ticket_exists(ticket_id: str, load_ticket: Callable[[str, str], Any]) -> bool:
+    """票是否存在：先查 ID 前綴的版本，查無再全域找票檔並核對內容。
+
+    票搬到其他版本目錄時保留原 ID，ID 前綴不代表所在版本。全域查找只看檔名，
+    故找到後還須能解析且檔內 id 相符。全域查找的模組載不進來時視為不存在
+    （不放行），並在 stderr 說明沒有查。
+    """
+    match = TICKET_ID_RE.match(ticket_id)
+    if not match:
+        return False
+    if load_ticket(match.group(1), ticket_id):
+        return True
+    hook_ticket = load_claude_lib("hook_ticket")
+    if hook_ticket is None:
+        sys.stderr.write(
+            f"[WARNING] 無法載入 .claude/lib/hook_ticket.py，未在其他版本目錄查找 {ticket_id}\n"
+        )
+        return False
+    found = hook_ticket.find_ticket_file(ticket_id, project_root=paths.get_ticket_state_root())
+    return found is not None and _holds_ticket(found, ticket_id)
+
+
+def _holds_ticket(path: Path, ticket_id: str) -> bool:
+    """檔案能讀、能解析且檔內 id 等於 ticket_id；否則在 stderr 說明原因並回 False。"""
+    try:
+        frontmatter, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, YAMLParseError) as exc:
+        reason = f"無法讀取或解析（{type(exc).__name__}）"
+    else:
+        if not frontmatter:
+            reason = "沒有 frontmatter"
+        elif not isinstance(frontmatter, dict):
+            reason = f"frontmatter 不是欄位對應（{type(frontmatter).__name__}）"
+        elif frontmatter.get("id") == ticket_id:
+            return True
+        else:
+            reason = f"檔內 id 為 {frontmatter.get('id')!r}"
+    sys.stderr.write(f"[WARNING] 找到 {ticket_id} 的同名檔但不採用，{reason}：{path}\n")
+    return False

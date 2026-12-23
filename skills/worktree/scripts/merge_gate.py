@@ -25,7 +25,9 @@ merge_branch_cas 產生合併 commit 之前取得、update-ref 完成或中止�
 """
 
 import hashlib
+import io
 import json
+import math
 import os
 import posixpath
 import re
@@ -46,7 +48,7 @@ from lib import slot_gate, state_write_ledger  # noqa: E402
 from lib.flutter_launcher import launch_argv  # noqa: E402
 
 try:
-    from .merge_cas import BatchHooks, BatchItem, CheckResult, MergeOutcome
+    from .merge_cas import UNDETERMINED_MARKER, BatchHooks, BatchItem, CheckResult, MergeOutcome, is_undetermined
     from .line_join_scan import warn_on_range
     from .test_subset import (  # noqa: F401  重新匯出：既有呼叫與測試經 merge_gate 取用
         TEST_SUBSET_IMPORT_DEPTH, _SKIP_DIRS, _SOURCE_SCAN_ROOT, _import_closure, _is_test_file,
@@ -55,7 +57,7 @@ try:
     from .test_subset import scan_sources as _scan_sources
 except ImportError:
     # Fallback when running with scripts/ on sys.path (test 與直接執行情境)
-    from merge_cas import BatchHooks, BatchItem, CheckResult, MergeOutcome
+    from merge_cas import UNDETERMINED_MARKER, BatchHooks, BatchItem, CheckResult, MergeOutcome, is_undetermined
     from line_join_scan import warn_on_range
     from test_subset import (  # noqa: F401  重新匯出：既有呼叫與測試經 merge_gate 取用
         TEST_SUBSET_IMPORT_DEPTH, _SKIP_DIRS, _SOURCE_SCAN_ROOT, _import_closure, _is_test_file,
@@ -173,6 +175,15 @@ def _parse_pattern(raw, field: str) -> Optional["re.Pattern"]:
         raise _bad(field, f"不是合法正規式：{exc}") from exc
 
 
+def _parse_silence(raw, field: str) -> Optional[float]:
+    """選填的無輸出卡住門檻（秒）；0 為停用，未填回 None（沿用內建資料）。"""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw) or raw < 0:
+        raise _bad(field, "必須是 0 以上的數字（秒；0 為停用）")
+    return float(raw)
+
+
 def _parse_suite(name, raw) -> dict:
     prefix = f"suites.{name}"
     if not isinstance(name, str) or name in _RESERVED_SUITES or name.startswith(SUITE_SKILL_PREFIX):
@@ -188,7 +199,8 @@ def _parse_suite(name, raw) -> dict:
             "artifacts": _parse_artifacts(raw.get("artifacts"), prefix),
             "summary": _parse_pattern(raw.get("summary"), f"{prefix}.summary"),
             "failure": _parse_pattern(raw.get("failure"), f"{prefix}.failure"),
-            "changed_files": _parse_pattern(raw.get("changed_files"), f"{prefix}.changed_files")}
+            "changed_files": _parse_pattern(raw.get("changed_files"), f"{prefix}.changed_files"),
+            "silence_seconds": _parse_silence(raw.get("silence_seconds"), f"{prefix}.silence_seconds")}
 
 
 def parse_declaration(text: str) -> dict:
@@ -321,6 +333,7 @@ def _skill_has_tests(root: str, name: str) -> bool:
     return any(tests.rglob("test_*.py")) or any(tests.rglob("*_test.py"))
 
 
+LIB_PREFIX = ".claude/lib/"
 _LIB_IMPORT = re.compile(r"^\s*(?:from|import)\s+lib(?:\.|\s|$)", re.MULTILINE)
 
 
@@ -367,11 +380,90 @@ def _skill_names(root: str) -> list:
     return sorted(p.name for p in base.iterdir() if p.is_dir()) if base.is_dir() else []
 
 
-def _skills_importing_lib(root: str) -> list:
-    """掃描快照：帶 tests 目錄且有 .py 匯入 lib 的 skill 名稱（不寫死清單，新增 skill 不會漏）。"""
+def _in_tests_dir(path: str) -> bool:
+    """以目錄而非檔名辨識測試檔：lib 根目錄有 test_ 開頭的產品模組（如 test_command_parse.py）。"""
+    return "tests" in path.split("/")[:-1]
+
+
+def _lib_module_pattern(path: str, lib_texts: dict) -> Optional["re.Pattern"]:
+    """`.claude/lib/<模組>.py` 的模組名比對式；影響範圍判斷不了時回 None（呼叫端全選）。
+
+    判斷不了：子目錄內的檔、非 .py、`__init__`、快照內已不存在的檔（匯入者無從往上追），
+    以及被其他 lib 檔提到的模組（受影響者可能只匯入中介模組）。以字面出現判定而不解析 import：
+    skill 另有 `load_claude_lib("<模組>")` 的載入寫法。
+    """
+    stem = path[len(LIB_PREFIX):-len(".py")]
+    if not path.endswith(".py") or "/" in stem or stem == "__init__" or path not in lib_texts:
+        return None
+    pattern = re.compile(rf"\b{re.escape(stem)}\b", re.ASCII)
+    others = (t for p, t in lib_texts.items() if p != path and not _in_tests_dir(p))
+    return None if any(pattern.search(t) for t in others) else pattern
+
+
+def _lib_importers(path: str, texts: dict, rev: dict) -> set:
+    """直接或遞移匯入 lib 模組 path 的檔，沿匯入邊往上追到不再增加為止。
+
+    起點含以引號字串提到模組名者（`load_claude_lib("<模組>")`、`import_module("lib.<模組>")`
+    不在匯入圖上）。tests 目錄內的檔收入但不再往上追：各套件的 conftest.py 同名，匯入圖會把它們互相連起來。
+    """
+    quoted = re.compile(rf"""["'](?:[\w.]*\.)?{re.escape(posixpath.basename(path)[:-3])}["']""")
+    found = set(rev.get(path, ())) | {p for p, t in texts.items() if quoted.search(t)}
+    frontier = [p for p in found if not _in_tests_dir(p)]
+    while frontier:
+        new = set(rev.get(frontier.pop(), ())) - found
+        found |= new
+        frontier.extend(p for p in new if not _in_tests_dir(p))
+    return found
+
+
+def _filename_tokens(paths: set) -> set:
+    """非測試檔的檔名提及字串；連字號檔名（hook）去掉 .py，涵蓋只寫主檔名的載入寫法。"""
+    names = {posixpath.basename(p) for p in paths if not _in_tests_dir(p)} - {"__init__.py"}
+    return {n[:-3] if "-" in n else n for n in names}
+
+
+def _unread_files(root: str, texts: dict) -> list:
+    """掃描時讀不到的檔：文字為空而磁碟上不是空檔（_read_text 讀檔失敗回空字串）。"""
+    def unread(path: str) -> bool:
+        try:
+            return os.path.getsize(os.path.join(root, path)) > 0
+        except OSError:  # 連大小都取不到：同樣視為讀不到，由呼叫端警告並全選
+            return True
+    return [p for p, t in texts.items() if not t and unread(p)]
+
+
+def _skills_importing_lib(root: str, lib_paths: Optional[list] = None) -> list:
+    """掃描快照：帶 tests 目錄且有 .py 匯入 lib 的 skill 名稱（不寫死清單，新增 skill 不會漏）。
+
+    lib_paths 為改動的 `.claude/lib/` 路徑：每個路徑都判斷得出模組時，只留符合下列任一項的 skill；
+    未給、有任一路徑判斷不了、或掃描時有檔讀不到時全選。
+    - 提到被改模組的名稱
+    - 有檔案直接或遞移匯入被改模組（經他 skill 的模組）
+    - 提到匯入者的檔名（測試以檔名載入 hook 或腳本，而該檔匯入被改模組）
+    以動態組出的檔名載入、以 console script 執行他 skill 的 CLI、以 `-m <模組>` 執行腳本者判不到，
+    由 main 定期全套件補償。
+    """
     texts = _sources(root)[1]
-    return [n for n in _skill_names(root) if _skill_has_tests(root, n)
-            and any(_LIB_IMPORT.search(t) for t in _py_texts_under(texts, f".claude/skills/{n}/").values())]
+    by_skill = {n: _py_texts_under(texts, f".claude/skills/{n}/")
+                for n in _skill_names(root) if _skill_has_tests(root, n)}
+    importers = [n for n, found in by_skill.items() if any(_LIB_IMPORT.search(t) for t in found.values())]
+    lib_texts = _py_texts_under(texts, LIB_PREFIX)
+    patterns = [_lib_module_pattern(p, lib_texts) for p in lib_paths or []]
+    if not patterns or None in patterns:
+        return importers
+    unread = _unread_files(root, texts)
+    if unread:  # 讀不到的檔可能正是中介，縮減會無聲漏選
+        sys.stderr.write(f"[合併前測試] WARNING：{len(unread)} 個檔讀不到，匯入 lib 的 skill 全選："
+                         f"{', '.join(unread[:UNMAPPED_SHOW_MAX])}\n")
+        return importers
+    rev = build_reverse_imports(texts)
+    reached = set().union(*(_lib_importers(p, texts, rev) for p in lib_paths))
+    tokens = _filename_tokens(reached)
+
+    def affected(path: str, text: str) -> bool:
+        return path in reached or any(p.search(text) for p in patterns) or any(t in text for t in tokens)
+
+    return [n for n in importers if any(affected(p, t) for p, t in by_skill[n].items())]
 
 
 def _skill_top_modules(root: str, name: str) -> set:
@@ -556,11 +648,13 @@ def _suite_scope_files(suite_decl: dict, paths: list) -> list:
             and (pattern is None or pattern.search(p))]
 
 
-def select_suites(changed_paths: list, root: str, base_decl=BASE_UNKNOWN) -> list:
+def select_suites(changed_paths: list, root: str, base_decl=BASE_UNKNOWN, narrow_lib: bool = False) -> list:
     """依改動路徑決定套件範圍（root 為合併 commit 的快照，供掃描 skill）。對應表見 SKILL.md。
 
     套件識別：flutter／hooks／scripts／skill:<名稱>。回傳順序固定，空清單表示免跑。
     base_decl：合併基準的宣告（見 load_base_declaration）；宣告檔被改動時據此加選執行面有變的套件。
+    narrow_lib：lib 改動只加選看得出用到被改模組的 skill。會漏選看不出的間接使用，須有 main 定期
+    全套件補償才可開啟；定期全套件自身的判定（二分、解除暫停）不得開啟。預設匯入 lib 者全選。
     """
     decl = load_declaration(root)
     paths = [p for p in changed_paths if not is_reuse_exempt(p)]
@@ -585,8 +679,10 @@ def select_suites(changed_paths: list, root: str, base_decl=BASE_UNKNOWN) -> lis
         else:  # hooks、rules、settings、無 tests 的 skill 等：hook 測試會讀這些檔
             want.add(SUITE_HOOKS)
     with source_scan_cache():  # lib 匯入者與下列兩處共用同一次掃描
-        if any(p.startswith(".claude/lib/") for p in paths):
-            want.update(f"{SUITE_SKILL_PREFIX}{s}" for s in _skills_importing_lib(root))
+        lib_paths = [p for p in paths if p.startswith(LIB_PREFIX)]
+        if lib_paths:
+            importers = _skills_importing_lib(root, lib_paths if narrow_lib else None)
+            want.update(f"{SUITE_SKILL_PREFIX}{s}" for s in importers)
         if touched_skills:
             want |= _consumer_suites(root, touched_skills)  # hooks／scripts 匯入該 skill 時加跑
             want.update(cross_skill_importers(paths, root))  # 其他 skill 匯入改動的頂層模組時加跑
@@ -780,11 +876,295 @@ def wrapped_argv(command: list, timeout: int = SUITE_TIMEOUT_SECONDS) -> list:
     return [sys.executable, script, str(timeout), "--", *command]
 
 
-def default_runner(argv: list, cwd: str) -> tuple:
-    """真實執行；回傳 (結束碼, stdout+stderr)。子行程帶閘門標記，供狀態檔寫入登記辨識來源。"""
-    env = {**os.environ, state_write_ledger.GATE_MARKER_ENV: "1"}
-    proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="replace", env=env)
-    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+_READ_CHUNK_BYTES = 65536
+# 中斷時等包裝程序自行收尾的秒數；須大於 run-with-timeout 終止行程群組的寬限（GRACE_SECONDS）
+_STOP_GRACE_SECONDS = 10.0
+
+
+class SuiteOutcome(tuple):
+    """套件執行結果：內容仍是 (結束碼, 合併輸出) 兩個元素，另帶最長靜默秒數 max_silence。
+
+    hung：因無輸出卡住被終止（結束碼為 HANG_RC）；process_snapshot：終止前的程序快照文字。
+    """
+
+    max_silence: float
+    hung: bool
+    process_snapshot: str
+    stdout: Optional[str]  # 兩股輸出分開的文字；合併輸出契約不變。執行器沒有分開時為 None
+    stderr: str
+
+    def __new__(cls, rc: int, output: str, max_silence: float) -> "SuiteOutcome":
+        outcome = super().__new__(cls, (rc, output))
+        outcome.max_silence = max_silence
+        outcome.hung, outcome.process_snapshot = False, ""
+        outcome.stdout, outcome.stderr = None, ""
+        return outcome
+
+
+# ---------- 無輸出卡住判定 ----------
+#
+# 執行器邊讀邊記：超過門檻沒有任何新輸出（stdout 或 stderr）即判無輸出卡住，記錄程序快照後
+# 終止包裝程序（它再終止套件的程序群組）。門檻只查資料表，判定邏輯不因套件而異。
+# 結束碼 HANG_RC 是內部值：程序結束碼不會是負千，不與命令或 124～127 相撞。
+
+HANG_RC = -1000
+HANG_STATUS = "無輸出卡住"
+SILENCE_ENV = "MERGE_GATE_SILENCE_SECONDS"  # 0 停用；正數只覆寫已有門檻的套件
+# 套件 -> (全套件綠燈樣本數, 樣本最大靜默秒, 門檻秒)；門檻 = max(300, 3 x 最大靜默)。
+# 樣本取自 worktree-merge.log 的 [套件靜默] 行；新增套件只加一列，不改判定邏輯。不在表內者不啟用
+SILENCE_THRESHOLDS = {
+    "skill:worktree": (15, 30.1, 300.0),
+    "hooks": (6, 36.8, 300.0),
+    "skill:5w1h-decision": (6, 37.2, 300.0),
+    "skill:framework-update-adaptation": (6, 30.1, 300.0),
+    "skill:multi-session-orchestration": (6, 30.1, 300.0),
+    "skill:strategic-compact": (6, 30.1, 300.0),
+    "scripts": (5, 30.1, 300.0),
+    "skill:framework-issue": (5, 30.1, 300.0),
+    "skill:wrap-decision": (5, 30.1, 300.0),
+    "skill:version-bootstrap": (5, 30.1, 300.0),
+}
+GATE_ONLY_ENV = (BATCH_MAX_ENV, SILENCE_ENV)  # 只給閘門自己讀，不傳進測試子程序
+_PARTIAL_SUFFIX = ".partial"
+_WATCH_POLL_SECONDS = 0.5
+_LAST_LINE_MAX_CHARS = 200
+
+
+def _env_silence() -> Optional[float]:
+    """環境變數的門檻值；未設或不合法回 None（不合法時印警告，不可因此停用判定）。"""
+    raw = os.environ.get(SILENCE_ENV)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = float(raw)
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(raw)
+    except ValueError:
+        sys.stderr.write(f"[WARNING] {SILENCE_ENV}={raw!r} 不是 0 以上的有限數字，忽略並沿用既有門檻\n")
+        return None
+    return value
+
+
+def silence_limit(suite: str, decl: Declaration = None) -> Optional[float]:
+    """套件的無輸出卡住門檻（秒）；None 為不判定。
+
+    順序：環境變數（0 停用；正數只覆寫已有門檻者）> 宣告的 silence_seconds（0 停用）> 內建資料 > 不啟用。
+    """
+    declared = ((decl or {}).get(suite) or {}).get("silence_seconds")
+    if declared is not None:
+        base = declared or None
+    else:
+        base = SILENCE_THRESHOLDS[suite][2] if suite in SILENCE_THRESHOLDS else None
+    override = _env_silence()
+    if override == 0 or base is None:
+        return None
+    return override if override is not None else base
+
+
+_TEST_ID_LINE = re.compile(r"^\S+::\S+\s*$")
+
+
+def last_started_test(output: str) -> Optional[str]:
+    """pytest -v 輸出中最後開始而未結束的測試：測試名先印出，結果接在同一行，沒有結果的最後一行即是。"""
+    lines = [ln for ln in output.splitlines() if ln.strip()]
+    if lines and _TEST_ID_LINE.match(lines[-1]):
+        return lines[-1].strip()
+    return None
+
+
+def last_output_line(output: str) -> str:
+    """最後一個非空行；單行、不含全形「｜」（結果行以它分欄），過長截斷。"""
+    lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    return lines[-1].replace("｜", "|")[:_LAST_LINE_MAX_CHARS]
+
+
+_PS_COLUMNS = "pid,ppid,pgid,stat,time,etime,command"
+
+
+def _ps_listing() -> str:
+    proc = subprocess.run(["ps", "-axo", _PS_COLUMNS], capture_output=True, text=True, errors="replace",
+                          timeout=_MEMORY_PROBE_TIMEOUT_SECONDS)
+    if proc.returncode != 0:
+        raise OSError(proc.stderr.strip() or f"ps exit {proc.returncode}")
+    return proc.stdout
+
+
+def process_snapshot(root_pid: int) -> str:
+    """root_pid 與其全部後代的 ps 列（pid、ppid、pgid、狀態、CPU 時間、已執行時間、命令）。
+
+    ps 失敗時回傳說明原因的一行，不拋例外：呼叫端仍須終止程序。
+    """
+    try:
+        listing = _ps_listing()
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"ps 失敗，未取得程序快照：{exc}"
+    rows = {}
+    for line in listing.splitlines()[1:]:
+        parts = line.split(None, 6)
+        if len(parts) >= 3 and parts[0].isdigit() and parts[1].isdigit():
+            rows[int(parts[0])] = (int(parts[1]), line.strip())
+    family, frontier = {root_pid}, [root_pid]
+    while frontier:
+        parent = frontier.pop()
+        for pid, (ppid, _line) in rows.items():
+            if ppid == parent and pid not in family:
+                family.add(pid)
+                frontier.append(pid)
+    body = [rows[pid][1] for pid in sorted(family) if pid in rows]
+    return "\n".join(["pid ppid pgid stat time etime command", *body]) if body else "ps 沒有列出該程序"
+
+
+class _SilenceClock:
+    """記錄相鄰兩次輸出的最長間隔；建立時起算，兩條讀取執行緒共用。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last = time.monotonic()
+        self.longest = 0.0
+
+    def touch(self) -> None:
+        with self._lock:
+            now = time.monotonic()
+            self.longest = max(self.longest, now - self._last)
+            self._last = now
+
+    def idle(self) -> float:
+        """距最近一次輸出（或建立）已過的秒數。"""
+        with self._lock:
+            return time.monotonic() - self._last
+
+
+class _PartialSink:
+    """輸出旁置檔（<路徑>.partial）：每塊輸出即時寫入並送出，逾時或中斷時也看得到停在哪裡。
+
+    開檔或寫入失敗只警告並停用旁置檔，不影響套件結果。
+    """
+
+    def __init__(self, path: Optional[str]) -> None:
+        self._lock = threading.Lock()
+        self._fh = None
+        if not path:
+            return
+        try:
+            target = Path(path + _PARTIAL_SUFFIX)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            self._fh = open(target, "wb")
+        except OSError as exc:
+            sys.stderr.write(f"[WARNING] merge-gate 輸出旁置檔開啟失敗，本次不留旁置檔：{exc}\n")
+
+    def write(self, chunk: bytes) -> None:
+        with self._lock:
+            if self._fh is None:
+                return
+            try:
+                self._fh.write(chunk)
+                self._fh.flush()
+            except OSError as exc:
+                sys.stderr.write(f"[WARNING] merge-gate 輸出旁置檔寫入失敗，停止寫入：{exc}\n")
+                self._fh.close()
+                self._fh = None
+
+    def close(self) -> None:
+        with self._lock:
+            if self._fh is not None:
+                self._fh.close()
+                self._fh = None
+
+
+def _drain(stream, chunks: list, clock: _SilenceClock, failures: list, sink: Optional[_PartialSink] = None) -> None:
+    """逐塊讀到 EOF；有資料即讀出，不等填滿一塊。失敗放進 failures，由 default_runner 拋出。"""
+    try:
+        with stream:
+            while True:
+                chunk = os.read(stream.fileno(), _READ_CHUNK_BYTES)
+                if not chunk:
+                    return
+                clock.touch()
+                chunks.append(chunk)
+                if sink is not None:
+                    sink.write(chunk)
+    except BaseException as exc:  # 執行緒內的例外不會自己傳回主執行緒
+        failures.append(exc)
+
+
+def _decode(chunks: list) -> str:
+    """整段一次解碼（多位元組字元可能跨塊）；編碼與換行轉換同 subprocess 的 text=True。"""
+    return io.TextIOWrapper(io.BytesIO(b"".join(chunks)), errors="replace").read()
+
+
+def _stop_process(proc: subprocess.Popen) -> None:
+    """先 SIGTERM，讓包裝程序終止它另開的行程群組；寬限後仍在才 SIGKILL。返回時已回收。"""
+    try:
+        proc.terminate()
+        proc.wait(timeout=_STOP_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        sys.stderr.write(f"[WARNING] 套件程序 {proc.pid} 收到 SIGTERM 後 {_STOP_GRACE_SECONDS:g} 秒未結束，"
+                         "改以 SIGKILL 終止；它啟動的程序可能殘留\n")
+    finally:  # 等待期間再次中斷也走這裡
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def _watch(readers: list, clock: _SilenceClock, proc: subprocess.Popen, limit: Optional[float]) -> tuple:
+    """等讀取執行緒結束；靜默超過 limit 即記錄程序快照並終止。回 (是否卡住, 程序快照)。"""
+    poll = _WATCH_POLL_SECONDS if limit is None else min(_WATCH_POLL_SECONDS, limit / 4)
+    while True:
+        for reader in readers:
+            reader.join(timeout=poll)
+        if not any(reader.is_alive() for reader in readers):
+            return False, ""
+        if proc.poll() is not None:
+            # 主程序已結束：結束碼是真的。逃出程序群組的孫程序仍握著管線時，讀取只再等寬限時間，不判卡住
+            for reader in readers:
+                reader.join(timeout=_STOP_GRACE_SECONDS)
+            return False, ""
+        if limit is not None and clock.idle() > limit:
+            snapshot = process_snapshot(proc.pid)  # 先取快照再終止：終止後後代已不在
+            _stop_process(proc)
+            for reader in readers:  # 終止後管線關閉；逃出群組的孫程序若仍持有管線，不無限等待
+                reader.join(timeout=_STOP_GRACE_SECONDS)
+            return True, snapshot
+
+
+def default_runner(argv: list, cwd: str, silence_limit: Optional[float] = None,
+                   output_path: Optional[str] = None) -> SuiteOutcome:
+    """真實執行；回傳 (結束碼, stdout+stderr) 並附最長靜默。子行程帶閘門標記，供狀態檔寫入登記辨識來源。
+
+    最長靜默含啟動到第一塊輸出、最後一塊輸出到程序結束。
+    silence_limit：超過此秒數沒有新輸出即判無輸出卡住（結束碼 HANG_RC，hung 為 True），None 不判定。
+    output_path：輸出邊跑邊寫入 <路徑>.partial；保留或移除由呼叫端依結果決定（中斷時保留）。
+    """
+    # 閘門自己的設定不傳進測試：測試內若再跑閘門（如批次測試），會被 BATCH_MAX=1 等值改變行為。只動子程序環境
+    env = {**{k: v for k, v in os.environ.items() if k not in GATE_ONLY_ENV}, state_write_ledger.GATE_MARKER_ENV: "1"}
+    out, err, failures = [], [], []
+    clock = _SilenceClock()
+    sink = _PartialSink(output_path)
+    proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    try:
+        readers = [threading.Thread(target=_drain, args=(stream, chunks, clock, failures, sink), daemon=True)
+                   for stream, chunks in ((proc.stdout, out), (proc.stderr, err))]
+        for reader in readers:
+            reader.start()
+        hung, snapshot = _watch(readers, clock, proc, silence_limit)
+        if failures:  # 輸出不完整，不得照用結束碼
+            raise failures[0]
+        rc = HANG_RC if hung else proc.wait()
+    except BaseException:  # 中斷或讀取失敗：不留下子程序，原樣再拋
+        _stop_process(proc)
+        raise
+    finally:
+        sink.close()
+    clock.touch()
+    outcome = SuiteOutcome(rc, _decode(out) + _decode(err), clock.longest)
+    outcome.hung, outcome.process_snapshot = hung, snapshot
+    outcome.stdout, outcome.stderr = _decode(out), _decode(err)
+    return outcome
+
+
+default_runner.watches_silence = True  # _run_suites 只對宣告此屬性的執行器傳 silence_limit 與 output_path
 
 
 def declared_patterns(suite: str, decl: Declaration) -> tuple:
@@ -838,21 +1218,42 @@ def memory_snapshot() -> str:
             f"swap: {swap or '取不到'}")
 
 
-def save_failure_output(log_root: str, tag: str, suite: str, rc: int, output: str) -> str:
-    """紅燈時把全輸出（附記憶體快照）寫入旁置檔，回傳路徑；寫入失敗回空字串（只警告）。"""
+def failure_output_path(log_root: str, tag: str, suite: str) -> str:
+    """失敗細節旁置檔的正式路徑；執行中的輸出寫在同名加 .partial 的檔。"""
+    safe_suite = re.sub(r"[^A-Za-z0-9_.-]", "_", suite)
+    return str(Path(log_root) / _FAILURE_DIR / f"{tag[:12]}-{safe_suite}.log")
+
+
+def discard_partial(path: str) -> None:
+    """移除 <路徑>.partial；不存在視為已清；移除失敗只警告。"""
+    if not path:
+        return
+    try:
+        Path(path + _PARTIAL_SUFFIX).unlink(missing_ok=True)
+    except OSError as exc:
+        sys.stderr.write(f"[WARNING] merge-gate 輸出旁置檔 {path}{_PARTIAL_SUFFIX} 移除失敗：{exc}\n")
+
+
+def save_failure_output(log_root: str, tag: str, suite: str, rc: int, output: str, snapshot: str = "") -> str:
+    """紅燈、卡住、逾時時把全輸出（附記憶體快照與程序快照）寫入旁置檔，回傳路徑；寫入失敗回空字串（只警告）。
+
+    寫入成功即移除同名的 .partial；失敗時保留 .partial，輸出不致遺失。
+    """
     if not log_root:
         sys.stderr.write("[WARNING] merge-gate 無 log_root，略過失敗細節旁置檔\n")
         return ""
-    safe_suite = re.sub(r"[^A-Za-z0-9_.-]", "_", suite)
-    path = Path(log_root) / _FAILURE_DIR / f"{tag[:12]}-{safe_suite}.log"
+    path = Path(failure_output_path(log_root, tag, suite))
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         header = (f"# suite={suite} exit={rc} time={time.strftime('%Y-%m-%dT%H:%M:%S')}\n"
-                  f"{memory_snapshot()}\n---- 全輸出 ----\n")
-        path.write_text(header + output, encoding="utf-8")
+                  f"{memory_snapshot()}\n")
+        if snapshot:
+            header += f"---- 程序快照（終止前） ----\n{snapshot}\n"
+        path.write_text(header + "---- 全輸出 ----\n" + output, encoding="utf-8")
     except OSError as exc:
         sys.stderr.write(f"[WARNING] merge-gate 失敗細節旁置檔寫入失敗：{exc}\n")
         return ""
+    discard_partial(str(path))
     return str(path)
 
 
@@ -897,8 +1298,6 @@ def preserve_failure_commit(repo: str, commit: str, now: Optional[float] = None)
 
 def _rc_reason(suite: str, rc: int, output: str, detail_path: str = "",
                failure: Optional["re.Pattern"] = None, ref: str = "") -> str:
-    if rc == 124:
-        return f"[{suite}] 全套件逾時（{SUITE_TIMEOUT_SECONDS} 秒）"
     if rc == 125:
         return f"[{suite}] 等待本機名額逾時，全套件未執行"
     reason = f"[{suite}] 全套件紅燈（exit {rc}），失敗項：\n  " + "\n  ".join(_failed_items(output, failure))
@@ -909,12 +1308,70 @@ def _rc_reason(suite: str, rc: int, output: str, detail_path: str = "",
     return reason
 
 
+def _hang_cause(limit: Optional[float]) -> str:
+    shown = f"{limit:g} 秒" if limit is not None else "未知"
+    return f"無輸出卡住（超過門檻 {shown}沒有新輸出，已記錄程序快照並終止程序群組）"
+
+
+TIMEOUT_CAUSE = f"全套件逾時（{SUITE_TIMEOUT_SECONDS} 秒，總時長逾時）"
+
+
+def tail_streams(outcome, output: str) -> tuple:
+    """(判斷最後開始測試的文字, 取最後一行的文字)：以 stdout 為先（pytest -v 的測試名在 stdout，
+    stderr 常有名額排隊提示）；最後一行在 stdout 無內容時才取 stderr。執行器沒有分開兩股輸出時用合併輸出。"""
+    stdout = getattr(outcome, "stdout", None)
+    if stdout is None:
+        return output, output
+    stderr = getattr(outcome, "stderr", "")
+    return stdout, stdout if stdout.strip() else (stderr if stderr.strip() else output)
+
+
+def _undetermined_reason(suite: str, streams: tuple, detail_path: str, cause: str, started_test: bool) -> str:
+    """未判定的理由：標記起頭；寫明原因、最後開始而未結束的測試、最後一行與旁置檔。streams 見 tail_streams。"""
+    lines = [f"{UNDETERMINED_MARKER} [{suite}] {cause}；測試沒有跑出結果，不是紅燈，不歸咎任何一張票"]
+    started = last_started_test(streams[0]) if started_test else None
+    if started:
+        lines.append(f"  最後開始而未結束的測試：{started}")
+    last = last_output_line(streams[1])
+    if last:
+        lines.append(f"  最後一行輸出：{last}")
+    if detail_path:
+        lines.append(f"  輸出旁置檔（含程序快照）：{detail_path}")
+    return "\n".join(lines)
+
+
+def _hang_summary(lead: str, streams: tuple, started_test: bool) -> str:
+    """結果行的摘要欄：無輸出卡住與總時長逾時共用，lead 為原因；附最後開始的測試與最後一行；單行、不含「｜」。"""
+    started = last_started_test(streams[0]) if started_test else None
+    parts = [lead]
+    if started:
+        parts.append(f"最後開始的測試 {started}")
+    parts.append(f"最後一行：{last_output_line(streams[1]) or '無輸出'}")
+    return "；".join(parts)
+
+
+def _with_verbose(command: list) -> list:
+    """在 pytest 之後插入 -v（測試路徑仍在命令尾端）。"""
+    if "pytest" not in command:
+        return command + ["-v"]
+    idx = command.index("pytest") + 1
+    return command[:idx] + ["-v"] + command[idx:]
+
+
+def _is_builtin_pytest(suite: str, snapshot: str, decl: Declaration) -> bool:
+    """內建 pytest 套件（hooks／scripts／skill:<名稱>），且未被專案宣告取代。"""
+    return not (decl is not None and suite in decl) and _python_suite_parts(suite, snapshot) is not None
+
+
 def _ensure_artifacts(suite: str, snapshot: str, project_root: str, runner: SuiteRunner) -> str:
     """缺 gitignored 生成產物時先生成；生成失敗或仍缺則回傳指名缺漏的理由，否則空字串。"""
     for artifact, generator in declared_artifacts(suite, load_declaration(snapshot), snapshot):
         if os.path.exists(os.path.join(snapshot, artifact)):
             continue
         rc, out = runner(wrapped_argv(generator), snapshot)
+        if rc == 124:  # 生成命令總時長逾時：沒有結果，與套件逾時同為未判定
+            return _undetermined_reason(suite, (out, out), "", f"生成產物 {artifact} 的命令逾時（{SUITE_TIMEOUT_SECONDS} 秒）",
+                                        False)
         if rc != 0 or not os.path.exists(os.path.join(snapshot, artifact)):
             tail = out.strip().splitlines()[-3:]
             return (f"[{suite}] 快照缺生成產物 {artifact}，生成命令 {' '.join(generator)} 失敗"
@@ -1002,12 +1459,33 @@ def _suite_result_line(suite: str, status: str, summary: str, seconds: float) ->
     return f"[合併前測試] 套件 {suite}：{status}｜{summary}｜耗時 {seconds:.1f}s"
 
 
+def _load_now() -> str:
+    """最近 1 分鐘的系統負載；平台不支援（Windows 沒有此函式）或取不到時回「無」。"""
+    try:
+        return f"{os.getloadavg()[0]:.2f}"
+    except (AttributeError, OSError):  # 負載只供判讀靜默值，缺值以「無」寫進同一行日誌
+        return "無"
+
+
+def _silence_line(suite: str, full: bool, silence: Optional[float], seconds: float,
+                  load_before: str, load_after: str, status: str) -> str:
+    """靜默紀錄行；前綴與結果行不同，名額預估不會取到它。silence 為 None 表示執行器未量測。"""
+    measured = "未量測" if silence is None else f"{silence:.1f}s"
+    return (f"[套件靜默] 套件 {suite}｜{'全套件' if full else '子集'}｜最長靜默 {measured}"
+            f"｜耗時 {seconds:.1f}s｜負載 {load_before}/{load_after}｜{status}")
+
+
 def _emit_result(log_root: str, line: str) -> None:
     """結果行同時寫 stdout 與 worktree-merge.log；日誌寫入失敗只警告，不影響閘門判定。"""
     print(line)
     if not log_root:
         sys.stderr.write("[WARNING] worktree-merge 無 log_root，結果行未寫日誌\n")
         return
+    _append_log(log_root, line)
+
+
+def _append_log(log_root: str, line: str) -> None:
+    """附時間寫入 worktree-merge.log；失敗只警告。"""
     try:
         log = Path(log_root) / _LOG_FILE
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -1017,12 +1495,13 @@ def _emit_result(log_root: str, line: str) -> None:
         sys.stderr.write(f"[WARNING] worktree-merge 日誌寫入失敗：{exc}\n")
 
 
-_STATUS_BY_RC = {0: "綠燈", 124: "逾時", 125: "名額等待逾時"}
+_STATUS_BY_RC = {0: "綠燈", 124: "逾時", 125: "名額等待逾時", HANG_RC: HANG_STATUS}
 
 # 閘門開始／結束行：前綴與套件結果行（[合併前測試]）刻意不同，名額預估只認後者
 GATE_LINE_PREFIX = "[合併閘門]"
 COMMIT_UNLOCATED = "未定位"  # 本票 merge commit 找不到時的回報值（不以 target tip 代替）
 GATE_WRITTEN, GATE_REFUSED, GATE_RED, GATE_TIMEOUT, GATE_ABORTED = "寫入", "拒絕", "紅燈", "逾時", "中止"
+GATE_UNDETERMINED = "未判定"  # 無輸出卡住或總時長逾時：測試沒有跑出結果，不是紅燈
 GATE_PRECHECK_CONFLICT = "預檢衝突"
 GATE_PRECHECK_CLEAR = "無衝突"
 _TIMEOUT_MARKERS = ("全套件逾時", "等待本機名額逾時")
@@ -1038,7 +1517,12 @@ class SlotWaitRefused(RuntimeError):
 
 
 def gate_result_label(error: str) -> str:
-    """合併失敗理由 -> 結果類別（紅燈／逾時／中止）；理由文字由本模組 _rc_reason 產生。"""
+    """合併失敗理由 -> 結果類別（未判定／紅燈／逾時／中止）；理由文字由本模組 _rc_reason 與 _undetermined_reason 產生。
+
+    逾時只剩名額等待逾時（125）：總時長逾時（124）與無輸出卡住一併為未判定。
+    """
+    if is_undetermined(error):
+        return GATE_UNDETERMINED
     if any(marker in error for marker in _TIMEOUT_MARKERS):
         return GATE_TIMEOUT
     if _RED_MARKER in error:
@@ -1084,6 +1568,7 @@ def _run_suites(suites: list, snapshot: str, project_root: str, runner: SuiteRun
         if missing:
             return missing
         summary_pat, failure_pat = declared_patterns(suite, decl)
+        load_before = _load_now()
         start = time.monotonic()
         try:
             subset = (subsets or {}).get(suite)
@@ -1091,15 +1576,41 @@ def _run_suites(suites: list, snapshot: str, project_root: str, runner: SuiteRun
                 command = subset_command(suite, snapshot, subset)
             else:
                 command = suite_command(suite, snapshot) if files is None else suite_command(suite, snapshot, files)
-            rc, out = runner(wrapped_argv(command), snapshot)
-        except BaseException:  # 中斷也留一行紀錄後原樣再拋，讓上層清快照
+            builtin = _is_builtin_pytest(suite, snapshot, decl)
+            if builtin:  # -v：測試名在執行前先印出，卡住時沒有結果的最後一行即是最後開始的測試
+                command = _with_verbose(command)
+            limit = silence_limit(suite, decl)
+            partial_path = failure_output_path(log_root, tag, suite) if log_root else ""
+            options = ({"silence_limit": limit, "output_path": partial_path or None}
+                       if getattr(runner, "watches_silence", False) else {})
+            outcome = runner(wrapped_argv(command), snapshot, **options)
+            rc, out = outcome
+        except BaseException:  # 中斷也留一行紀錄後原樣再拋，讓上層清快照；.partial 保留供查看停在哪裡
             _emit_result(log_root, _suite_result_line(suite, "中斷", "無摘要", time.monotonic() - start))
             raise
-        _emit_result(log_root, _suite_result_line(
-            suite, _STATUS_BY_RC.get(rc, "紅燈"), summarize_output(out, summary_pat, rc), time.monotonic() - start))
+        seconds, status = time.monotonic() - start, _STATUS_BY_RC.get(rc, "紅燈")
+        if rc == HANG_RC:
+            shown = f"{limit:g} 秒" if limit is not None else "未知"
+            summary = _hang_summary(f"無輸出超過門檻 {shown}", tail_streams(outcome, out), builtin)
+        elif rc == 124:
+            summary = _hang_summary(f"總時長逾時 {SUITE_TIMEOUT_SECONDS} 秒", tail_streams(outcome, out), builtin)
+        else:
+            summary = summarize_output(out, summary_pat, rc)
+        _emit_result(log_root, _suite_result_line(suite, status, summary, seconds))
+        if log_root:
+            # 只檢查改動檔（files）與子集同樣不是全套件，不得混入全套件樣本
+            _append_log(log_root, _silence_line(suite, not subset and files is None,
+                                                getattr(outcome, "max_silence", None), seconds,
+                                                load_before, _load_now(), status))
+        if rc == 0 or rc == 125:  # 綠燈與名額等待逾時沒有輸出可留
+            discard_partial(partial_path)
         if rc != 0:
-            red = rc not in (124, 125)
-            detail = save_failure_output(log_root, tag, suite, rc, out) if red else ""
+            red = rc not in (124, 125, HANG_RC)
+            detail = save_failure_output(log_root, tag, suite, rc, out, getattr(outcome, "process_snapshot", "")) \
+                if rc != 125 else ""
+            if rc in (124, HANG_RC):
+                cause = _hang_cause(limit) if rc == HANG_RC else TIMEOUT_CAUSE
+                return _undetermined_reason(suite, tail_streams(outcome, out), detail, cause, builtin)
             ref = preserve_failure_commit(log_root, tag) if red else ""
             return _rc_reason(suite, rc, out, detail, failure_pat, ref)
         if on_green:
@@ -1239,6 +1750,80 @@ def _state_violation(attribution: StateAttribution) -> str:
 _PERIODIC_DEFAULT = object()  # MergeGate 未指定 periodic 時：依 PERIODIC_ENV 決定是否啟用預設的定期全套件
 
 
+# ---------- 未判定的後續：單獨重送指令與同一分支的連續次數 ----------
+#
+# 連續次數以分支名與分支 sha 記錄：分支有新提交即重新計算，得到紅或綠即清除。只提示不判定元凶。
+
+UNDETERMINED_BRANCH_FILE = ".claude/logs/merge-gate-undetermined.json"
+UNDETERMINED_NOTE_HEAD = "\n處置："  # 處置段的開頭；批次裁決改寫給跟隨者前，先剝除領導者自己的處置段
+UNDETERMINED_SUGGEST_COUNT = 2  # 同一分支連續未判定達此次數時，建議查該分支
+
+
+@contextmanager
+def _state_lock(state_path: Path) -> Iterator[None]:
+    lock = state_path.with_name(state_path.name + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        slot_gate.lock_blocking(fd)
+        yield
+    finally:
+        slot_gate.close_locked(fd)
+
+
+def _read_branch_counts(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except (OSError, ValueError) as exc:  # 讀不到就當沒有紀錄：只影響提示，不影響判定
+        sys.stderr.write(f"[WARNING] {UNDETERMINED_BRANCH_FILE} 無法讀取，連續次數從 1 起算：{exc}\n")
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _update_branch_counts(repo: str, branch: str, sha: Optional[str], undetermined: bool) -> int:
+    """未判定：同分支同 sha 累加，否則重算為 1；紅綠（undetermined 為 False）：清除。回傳目前的連續次數。"""
+    path = Path(repo) / UNDETERMINED_BRANCH_FILE
+    try:
+        with _state_lock(path):
+            data = _read_branch_counts(path)
+            prev = data.get(branch)
+            if not undetermined:
+                if data.pop(branch, None) is not None:
+                    _write_json_atomically(path, data)
+                return 0
+            count = prev["count"] + 1 if isinstance(prev, dict) and prev.get("sha") == sha \
+                and isinstance(prev.get("count"), int) else 1
+            data[branch] = {"sha": sha, "count": count, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+            _write_json_atomically(path, data)
+            return count
+    except OSError as exc:
+        sys.stderr.write(f"[WARNING] {UNDETERMINED_BRANCH_FILE} 寫入失敗，連續次數未記錄：{exc}\n")
+        return 1 if undetermined else 0
+
+
+def _write_json_atomically(path: Path, data: dict) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def undetermined_note(branch: Optional[str], count: int) -> str:
+    """未判定訊息的處置段：單獨重送的指令；同一分支連續達 UNDETERMINED_SUGGEST_COUNT 次時改為建議查該分支。"""
+    # 不改寫成 --branch：它略過票狀態檢查，也會丟掉原本的 --pre-acceptance 與 --message
+    resend = f"請以原參數重送：{BATCH_MAX_ENV}=1 worktree merge <原參數>（設 1 者不被別人的批次收入）"
+    lines = [UNDETERMINED_NOTE_HEAD.strip("\n"), f"  {resend}"]
+    if branch and count >= UNDETERMINED_SUGGEST_COUNT:
+        lines.append(f"  分支 {branch} 已連續 {count} 次未判定（同一個分支 sha），建議查該分支的測試是否確定性卡住；"
+                     "這只是提示，閘門不判定元凶")
+    return "\n" + "\n".join(lines)
+
+
+def _stuck_suites(periodic) -> dict:
+    """定期全套件目前未判定的套件；只實作 blocked_suites 的替身（測試用）視為沒有。"""
+    fetch = getattr(periodic, "undetermined_suites", None)
+    return fetch() if fetch is not None else {}
+
+
 class MergeGate:
     """可掛到 merge_branch_cas(pre_merge_check=...) 的檢查物件；持有跨重試的驗證狀態。
 
@@ -1262,9 +1847,24 @@ class MergeGate:
         self._held = None  # 持有中的 SlotHold（未取得名額時為 None）
         self._own: Optional[tuple] = None  # (內容鍵, 本票分支 sha)：follower 讀認領與裁決用
         self._message: Optional[str] = None  # 本票合併訊息（batch_hooks 登記）
+        self._branch: Optional[str] = None  # 本票分支名（queue_extra、batch_hooks 登記）：未判定訊息與連續次數用
         self.batch_id = ""  # 本票所屬批次（領導者組成批次或被認領時才有值）
 
     # ----- 批次合併：排隊欄位、候選組成、follower 端判定 -----
+
+    @property
+    def narrow_lib(self) -> bool:
+        """是否收窄 lib 加選。收窄以定期全套件為補償，下列情況不收窄：
+
+        定期全套件停用；有套件暫停中（未被選中的暫停套件不會強制實跑，合併會繞過暫停）；
+        有套件未判定中（它在定期全套件沒有結果，補償控制未生效）；暫停狀態讀不到。
+        """
+        if self.periodic is None:
+            return False
+        try:
+            return not self.periodic.blocked_suites() and not _stuck_suites(self.periodic)
+        except PeriodicStateError:  # _blocked_hits 讀同一份狀態時會印 WARNING，此處不重複
+            return False
 
     def _resolve_sha(self, branch: str) -> Optional[str]:
         """以完整 refs/heads/<名> 逐筆查詢（不用 for-each-ref 的部分名稱 pattern：對不到會靜默回空集合）。"""
@@ -1284,12 +1884,18 @@ class MergeGate:
         return None if paths is None else [p for p in paths if not is_reuse_exempt(p)]
 
     def queue_extra(self, branch: str, base: str, message: Optional[str]) -> Optional[dict]:
-        """排隊檔附加欄位，供領導者判斷可否併入；取不到分支 sha 時回 None（不可被併）。"""
+        """排隊檔附加欄位，供領導者判斷可否併入；取不到分支 sha、或 MERGE_GATE_BATCH_MAX=1 時回 None（不可被併）。
+
+        設 1 者是為單獨重送：不登錄批次欄位，_candidate 就不會選它；自己的 _own 仍要設定，已落地偵測照舊。
+        """
+        self._branch = branch
         sha = self._resolve_sha(branch)
         if sha is None:
             self._own = None
             return None
         self._own = (self._content_key(branch, sha), sha)
+        if batch_max() <= 1:
+            return None
         return {"repo": os.path.realpath(self.repo), "branch": branch, "branch_sha": sha, "target": base,
                 "message": message or f"Merge branch '{branch}'"}
 
@@ -1353,7 +1959,8 @@ class MergeGate:
     def _reestimate(self, paths: set) -> None:
         """整批只持一個名額：預估改為候選改動檔聯集的套件耗時加總。"""
         try:
-            self._held.set_estimate(suite_estimate_seconds(select_suites(sorted(paths), self.repo), self.repo))
+            suites = select_suites(sorted(paths), self.repo, narrow_lib=self.narrow_lib)
+            self._held.set_estimate(suite_estimate_seconds(suites, self.repo))
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             sys.stderr.write(f"merge-gate: 批次預估更新失敗，沿用原值：{exc}\n")
 
@@ -1433,8 +2040,20 @@ class MergeGate:
         return None
 
     def _refuse(self, item: BatchItem, reason: str) -> None:
+        """寫跟隨者的裁決檔：紅燈為「拒絕」；未判定為「未判定」，理由改附該跟隨者自己的處置段。"""
+        result = GATE_REFUSED
+        if is_undetermined(reason):
+            result = GATE_UNDETERMINED
+            count = _update_branch_counts(self.repo, item.branch, item.branch_sha, True)
+            reason = reason.split(UNDETERMINED_NOTE_HEAD)[0] + undetermined_note(item.branch, count)
+            self._log_undetermined_count(item.branch, count)
+        else:
+            _update_branch_counts(self.repo, item.branch, item.branch_sha, False)
         slot_gate.write_sidecar(slot_gate.slot_dir(), "verdict", item.ref["pid"], item.ref["key"],
-                                {"batch": self.batch_id, "result": GATE_REFUSED, "reason": reason})
+                                {"batch": self.batch_id, "result": result, "reason": reason})
+
+    def _log_undetermined_count(self, branch: str, count: int) -> None:
+        _emit_result(self.repo, f"{GATE_LINE_PREFIX} {GATE_UNDETERMINED}｜分支 {branch}｜連續 {count} 次")
 
     def _drop(self, item: BatchItem) -> None:
         slot_gate.remove_sidecar(slot_gate.slot_dir(), "claim", item.ref["pid"], item.ref["key"])
@@ -1450,6 +2069,7 @@ class MergeGate:
 
     def batch_hooks(self, branch: str, base: str, message: Optional[str] = None) -> BatchHooks:
         self._message = message
+        self._branch = branch
         return BatchHooks(
             followed=lambda: self.followed_outcome(branch, base),
             collect=lambda: self.collect_batch(branch, base),
@@ -1476,7 +2096,7 @@ class MergeGate:
             paths = changed_paths_between(self.repo, base_proc.stdout.decode().strip(), branch)
             if base_proc.returncode != 0 or paths is None:
                 return None
-            return suite_estimate_seconds(select_suites(paths, self.repo), self.repo)
+            return suite_estimate_seconds(select_suites(paths, self.repo, narrow_lib=self.narrow_lib), self.repo)
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             sys.stderr.write(f"merge-gate: 無法估算持有秒數，改用預設值：{exc}\n")
             return None
@@ -1521,6 +2141,23 @@ class MergeGate:
             print(f"[合併前測試] 套件 {suite} 因 main 定期全套件紅燈暫停中（定位 "
                   f"{_short(info.get('culprit'))}），本次一律實跑；綠燈才放行")
         return set(hits), hits
+
+    def _undetermined_hits(self, suites: list) -> dict:
+        """選中套件中定期全套件未判定者：回 {套件: 紀錄}，各印一行 WARNING 附連續次數。
+
+        讀不到狀態不另印（_blocked_hits 讀同一份狀態時已印 WARNING）。
+        """
+        if self.periodic is None:
+            return {}
+        try:
+            stuck = _stuck_suites(self.periodic)
+        except PeriodicStateError:
+            return {}
+        hits = {s: stuck[s] for s in suites if s in stuck}
+        for suite, info in sorted(hits.items()):
+            print(f"[合併前測試] WARNING：套件 {suite} 在 main 定期全套件連續 {info.get('count', '?')} 次未判定"
+                  f"（自 {info.get('since', '未知')}），沒有全套件結果可作補償；本次不跑子集、不沿用重試結果")
+        return hits
 
     @contextmanager
     def _hold_slot(self, branch: str, base: str) -> Iterator[None]:
@@ -1592,7 +2229,7 @@ class MergeGate:
         if last is None:
             return None
         diff = changed_paths_between(self.repo, last, commit)
-        if diff is None or suite in select_suites(diff, snap, load_base_declaration(self.repo, last)):
+        if diff is None or suite in select_suites(diff, snap, load_base_declaration(self.repo, last), self.narrow_lib):
             return None
         return last
 
@@ -1615,8 +2252,10 @@ class MergeGate:
         base_decl = load_base_declaration(self.repo, expected_old)
         _report_declaration_change(paths, decl, base_decl)
         with _sigterm_as_interrupt(), merge_snapshot(self.repo, commit) as snap, source_scan_cache():
-            suites = select_suites(paths, snap, base_decl)
+            suites = select_suites(paths, snap, base_decl, self.narrow_lib)
             forced, hits = self._blocked_hits(suites)
+            stuck = self._undetermined_hits(suites)
+            forced = forced | set(stuck)
             todo = []
             for suite in suites:
                 if suite in forced:  # 暫停中或暫停狀態不明：不沿用重試結果
@@ -1636,22 +2275,48 @@ class MergeGate:
                 if self.periodic is None:  # 補償控制缺席：子集漏抓沒有任何全套件會補上，一律跑全套件
                     full_only = {s: "定期全套件停用" for s in todo}
                 else:
-                    full_only = {s: "套件暫停中" if s in hits else "暫停狀態不明" for s in forced}
+                    full_only = {s: "套件暫停中" if s in hits else "套件未判定中" if s in stuck else "暫停狀態不明"
+                                 for s in forced}
                 subsets = plan_test_subsets(paths, snap, todo, self.repo, self.test_selector, full_only)
             offset = ledger_offset(self.repo)  # 須早於快照：之後的寫入才都落在起點之後
             state_before = state_snapshot(self.repo)
+            greens: list = []  # 本輪綠燈的套件；狀態比對無違規後才記為已驗證
             reason = _run_suites(todo, snap, self.project_root, self.runner, self.repo,
-                                 on_green=lambda s: self.verified_suites.__setitem__(s, commit), tag=commit,
-                                 paths=paths, subsets=subsets)
+                                 on_green=greens.append, tag=commit, paths=paths, subsets=subsets)
             attribution = classify_state_changes(self.repo, state_before, state_snapshot(self.repo), offset)
         if attribution.external:
             print(f"{STATE_EXTERNAL_MESSAGE}\n{_state_list(attribution.external)}", end="")
         violation = _state_violation(attribution)
-        if violation:
-            return CheckResult(False, violation + reason)
+        if violation:  # 污染判紅：同時卡住時以污染為準，理由內的未判定標記改寫，下游不誤認為未判定
+            self._note_own_result(undetermined=False)
+            return CheckResult(False, violation + reason.replace(UNDETERMINED_MARKER, "[同時卡住]"))
+        for suite in greens:  # 後面的套件紅燈時，前面已綠者仍記錄供重試沿用
+            self.verified_suites[suite] = commit
         if not reason:
+            self._note_own_result(undetermined=False)
             return CheckResult(True)
-        return CheckResult(False, _paused_prefix(reason, hits) + reason)
+        text = _paused_prefix(reason, hits) + reason
+        if is_undetermined(reason):
+            return CheckResult(False, text + self._note_own_result(undetermined=True, ref=ref), undetermined=True)
+        self._note_own_result(undetermined=False)
+        return CheckResult(False, text)
+
+    def _note_own_result(self, undetermined: bool, ref: str = "") -> str:
+        """本票分支的連續未判定次數：未判定時累加並回傳處置段文字（含單獨重送指令），紅綠時清除。
+
+        批次對半途中才未判定、本票已在綠燈前綴寫入（分支已是 ref 的祖先）時，不累加也不附處置段。
+        """
+        branch = self._branch
+        sha = self._own[1] if self._own else (self._resolve_sha(branch) if branch else None)
+        if not branch:
+            return undetermined_note(None, 1) if undetermined else ""
+        if undetermined and sha and ref and _git(["merge-base", "--is-ancestor", sha, ref], self.repo).returncode == 0:
+            return ""
+        count = _update_branch_counts(self.repo, branch, sha, undetermined)
+        if not undetermined:
+            return ""
+        self._log_undetermined_count(branch, count)
+        return undetermined_note(branch, count)
 
 
 def _short(commit) -> str:
@@ -1737,7 +2402,8 @@ def launch_detached(repo: str) -> None:
     """以脫離 session 的子程序執行 periodic-run，合併不等全套件；輸出附加到 PERIODIC_OUT_FILE。"""
     out = Path(repo) / PERIODIC_OUT_FILE
     out.parent.mkdir(parents=True, exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if k != slot_gate.HELD_ENV}
+    # periodic-run 不組批，移除 BATCH_MAX；靜默門檻要讓它讀到，保留
+    env = {k: v for k, v in os.environ.items() if k not in (slot_gate.HELD_ENV, BATCH_MAX_ENV)}
     # start_new_session 只在 POSIX 有效；Windows 以建立旗標脫離主控台（旗標在 POSIX 不存在，取 0）
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     with open(out, "a", encoding="utf-8") as fh:
@@ -1748,6 +2414,28 @@ def launch_detached(repo: str) -> None:
 
 def _pid_alive(pid) -> bool:
     return isinstance(pid, int) and pid > 0 and not slot_gate._pid_gone(pid)
+
+
+class _BisectUndetermined(Exception):
+    """二分途中某個點卡住或逾時：沒有結果，不指名任何提交。"""
+
+
+_LAST_LINE_FIELD = re.compile(r"最後一行輸出：(.*)")
+
+
+def _dict_field(state: dict, key: str) -> dict:
+    """狀態欄位若是 dict 則複製一份；缺漏或型別不符視為空（只影響未判定的紀錄，不影響暫停判定）。"""
+    value = state.get(key)
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _count_undetermined(prev, head: str, reason: str) -> dict:
+    """連續未判定紀錄：沿用上一筆的起始時間並累加次數；上一筆不合格式則從 1 起算。"""
+    valid = isinstance(prev, dict) and isinstance(prev.get("count"), int) and isinstance(prev.get("since"), str)
+    found = _LAST_LINE_FIELD.search(reason)
+    return {"count": prev["count"] + 1 if valid else 1,
+            "since": prev["since"] if valid else time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "head": head, "last_line": found.group(1) if found else reason.splitlines()[0][:_LAST_LINE_MAX_CHARS]}
 
 
 class PeriodicSuite:
@@ -1767,14 +2455,8 @@ class PeriodicSuite:
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
-        lock = self.state_path.with_name(self.state_path.name + ".lock")
-        lock.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            slot_gate.lock_blocking(fd)
+        with _state_lock(self.state_path):
             yield
-        finally:
-            slot_gate.close_locked(fd)
 
     def _read(self) -> dict:
         if not self.state_path.exists():
@@ -1914,33 +2596,60 @@ class PeriodicSuite:
         _emit_result(self.repo, f"{PERIODIC_LINE_PREFIX} 開始｜main {_short(head)}")
         with _sigterm_as_interrupt(), merge_snapshot(self.repo, head) as snap, source_scan_cache():
             suites = all_suites(snap)
-            red = [s for s in suites
-                   if _run_suites([s], snap, self.repo, self.runner, self.repo, tag=head, paths=paths)]
-            self._update(state, head, suites, red, snap)
-        outcome = "red" if red else "green"
-        _emit_result(self.repo, f"{PERIODIC_LINE_PREFIX} 結束｜main {_short(head)}｜結果 "
-                                f"{'紅燈 ' + ', '.join(red) if red else '綠燈'}")
-        return {"result": outcome, "head": head, "suites": suites, "red": red}
+            red, hung = [], {}
+            for suite in suites:
+                reason = _run_suites([suite], snap, self.repo, self.runner, self.repo, tag=head, paths=paths)
+                if is_undetermined(reason):  # 卡住或總時長逾時：不是紅燈，不二分、不暫停
+                    hung[suite] = reason
+                elif reason:
+                    red.append(suite)
+            self._update(state, head, suites, red, snap, hung)
+        outcome = "red" if red else ("undetermined" if hung else "green")
+        parts = ([f"紅燈 {', '.join(red)}"] if red else []) + ([f"未判定 {', '.join(hung)}"] if hung else [])
+        _emit_result(self.repo, f"{PERIODIC_LINE_PREFIX} 結束｜main {_short(head)}｜結果 {'；'.join(parts) or '綠燈'}")
+        return {"result": outcome, "head": head, "suites": suites, "red": red, "undetermined": list(hung)}
 
-    def _update(self, state: dict, head: str, suites: list, red: list, snap: str) -> None:
+    def _update(self, state: dict, head: str, suites: list, red: list, snap: str,
+                hung: Optional[dict] = None) -> None:
+        """hung：本輪卡住（或總時長逾時）的套件 -> 理由。它們不算綠燈（不推進 suite_green、不解除既有暫停），
+        也不算紅燈（不二分、不新增暫停）；只累計連續次數。"""
+        hung = hung or {}
         suite_green = dict(state.get("suite_green") or {})
         blocked = dict(state.get("blocked") or {})
-        for suite in (s for s in suites if s not in red):
+        undetermined = _dict_field(state, "undetermined")
+        for suite in (s for s in suites if s not in red and s not in hung):
             suite_green[suite] = head
+            undetermined.pop(suite, None)
             if blocked.pop(suite, None) is not None:
                 _emit_result(self.repo, f"{PERIODIC_LINE_PREFIX} 解除｜套件 {suite}｜main {_short(head)} 重跑綠燈")
+        for suite, reason in hung.items():
+            undetermined[suite] = _count_undetermined(undetermined.get(suite), head, reason)
+            self._notify_undetermined(suite, undetermined[suite])
         for suite in red:
+            undetermined.pop(suite, None)
             if suite in blocked:  # 已暫停且仍紅：沿用原定位，不重複二分
                 blocked[suite] = {**blocked[suite], "red_head": head}
                 self._notify(suite, blocked[suite], "維持暫停")
                 continue
             blocked[suite] = self._locate(suite, suite_green.get(suite), head, snap)
             self._notify(suite, blocked[suite], "紅燈")
-        state.update(suite_green=suite_green, blocked=blocked,
-                     last_run={"head": head, "result": "red" if red else "green",
+        undetermined = {s: v for s, v in undetermined.items() if s in suites}  # 已不存在的套件不留紀錄
+        state.update(suite_green=suite_green, blocked=blocked, undetermined=undetermined,
+                     last_run={"head": head, "result": "red" if red else ("undetermined" if hung else "green"),
                                "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
-        if not red:
+        if not red and not hung:  # 有套件未判定時整輪不算綠燈，last_green 不推進
             state["last_green"] = head
+
+    def _notify_undetermined(self, suite: str, info: dict) -> None:
+        """未判定通知：每次都寫 worktree-merge.log（同行 stdout）與 stderr，附連續次數與最後一行。"""
+        line = (f"{PERIODIC_LINE_PREFIX} 未判定｜套件 {suite}｜連續 {info['count']} 次｜自 {info['since']}｜"
+                f"main {_short(info['head'])}｜不二分、不暫停、不推進綠燈基準｜最後一行：{info['last_line'] or '無'}")
+        _emit_result(self.repo, line)
+        sys.stderr.write(line + "\n")
+
+    def undetermined_suites(self) -> dict:
+        """未判定中的套件 -> {count, since, head, last_line}；狀態檔不存在回空 dict，無法解析拋 PeriodicStateError。"""
+        return _dict_field(self.read_state(), "undetermined")
 
     def _notify(self, suite: str, info: dict, label: str) -> None:
         """通知必寫 worktree-merge.log（同行 stdout），並寫 stderr。"""
@@ -1960,6 +2669,9 @@ class PeriodicSuite:
             return info
         try:
             culprit = self._bisect(suite, green, head, snap)
+        except _BisectUndetermined as exc:  # 停止二分；套件在 head 已實測紅燈，仍照紅燈暫停
+            info["reason"] = f"二分途中未判定（{str(exc).splitlines()[0]}），未指名提交"
+            return info
         except Exception as exc:  # 二分失敗仍須暫停（保守一側），原因寫進暫停資訊與日誌
             info["reason"] = f"二分失敗：{exc}"
             return info
@@ -1993,7 +2705,10 @@ class PeriodicSuite:
             if diff is not None and suite not in select_suites(diff, snap, load_base_declaration(self.repo, old)):
                 return verdict
         with merge_snapshot(self.repo, cand) as cand_snap:
-            return bool(_run_suites([suite], cand_snap, self.repo, self.runner, self.repo, tag=cand))
+            reason = _run_suites([suite], cand_snap, self.repo, self.runner, self.repo, tag=cand)
+        if is_undetermined(reason):
+            raise _BisectUndetermined(reason)
+        return bool(reason)
 
 
 def main(argv: Optional[list] = None) -> int:

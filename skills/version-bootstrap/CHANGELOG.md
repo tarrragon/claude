@@ -2,6 +2,16 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.12.1（2026-12-23）— `references/set-level-checks.md` 開頭加一句指向：集合層的冷讀在凍結前的備妥波執行，對象預設見 `blank-slate-review` skill 的〈預設四：規格對實作票集合〉。核對項目不變。
+
+**Version**: 1.12.0（2026-12-23）— `references/set-level-checks.md` 新增〈跨票組合盤點〉：Step 6 Checkpoint 多核對一項，本版的票之間每一列組合依賴、共同前置步驟、共用規則都有擁有者或依賴紀錄。判準在 `.claude/pm-rules/task-splitting.md`〈拆分後檢查清單〉E 小節，本 skill 只指向它。
+
+**Version**: 1.11.0（2026-12-23）— 新增集合層核對，內容在新檔 `references/set-level-checks.md`：〈條文對承接票對照表〉要求規格的每一條（FR、NFR、錯誤處理與設計約束、元件與變體、元件的呼叫端、跨票約定）都有終態，空格即缺口；〈規格條目完成判準〉以五問界定條目寫到什麼程度才能建票，不過的條目回規格補齊。`SKILL.md` 加兩處指向：Step 6 Checkpoint 要求對照表沒有空格，Step 4.5 Checkpoint 的元件契約完成判準改為「契約齊全且通過規格條目完成判準」。`references/step-rationale.md` 新增〈Step 6：集合層核對〉。
+
+**Version**: 1.10.2（2026-12-23）— Step 6〈匯總建票〉的 PM 工作新增一句指向：本步建出的實作票在選入後、凍結前依〈實作票備妥標準〉逐項核對。只加指向，Checkpoint 不變。
+
+**Version**: 1.10.1（2026-12-23）— token 收斂：`SKILL.md` 5578 -> 4769 tokens（門檻 5000）。各步驟的操作細節逐字外移到新檔 `references/step-details.md`，每步一節：Step 1 依賴檢查腳本的輸入欄位；Step 2.5 domain map 的命令與放置路徑、PM 工作、產出或更新語意、消費者、`doc validate` 命令與通過判準；Step 2.6 模板命令、消費來源、PM 工作、消費者；Step 3 無教學模組對應表時的降級說明；Step 4.5 PM 工作的 `blockedBy` 編排；Step 6 建票來源。原處各留摘要與路由，〈按需讀取〉新增一列；Checkpoint、UI 類判別呈現通道表、Step 5 兩軸測試設計留在 `SKILL.md`。`step-rationale.md` 與 `examples/v02-walkthrough.md` 指向 Step 4.5 PM 工作句的引用改到新位置。行為無變更。
+
 **Version**: 1.10.0（2026-12-21）— Step 1 新增〈可行性提案先探針〉：提案屬「能不能做」時，進 Step 2 前依前置階段方法論元素 3、4 做能力探針，結論與素材路徑寫進提案文件；Checkpoint 補一項確認。
 
 **Version**: 1.9.0（2026-12-21）— Step 3 教學比對改為先派 `dill-blog-researcher` 以本版 spec 與 UC 的領域名詞查 blog，再跑 `/spec validate`。新增〈查詢結果去向〉表：命中段落與出處寫進 spec；查不到清單視為教學缺口，以 `teaching-sync` 的 `submit` 送到 blog issue（先 dry-run、送出前取得用戶同意、以 `--source-ticket` 回寫規劃票）；工具不可用時記錄 skipped，不當成查不到。教學缺口不再登記 `docs/sync-pending.md`。總覽表與 Checkpoint 同步。

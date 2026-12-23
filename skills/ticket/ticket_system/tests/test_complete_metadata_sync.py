@@ -42,8 +42,8 @@ def _ticket(**over):
     return t
 
 
-def _complete(ticket):
-    """執行 complete，回傳存檔時的 ticket。"""
+def _complete(ticket, as_agent=None):
+    """執行 complete，回傳存檔時的 ticket。as_agent 為 --as 申報的身份。"""
     from ticket_system.commands.lifecycle import TicketLifecycle
 
     saved = {}
@@ -72,7 +72,7 @@ def _complete(ticket):
          patch("ticket_system.commands.lifecycle._auto_handoff_if_needed"), \
          patch("ticket_system.commands.lifecycle._auto_commit_completion_files", return_value=False), \
          patch("ticket_system.commands.lifecycle._handle_ana_spawned_confirmation", return_value=None):
-        assert TicketLifecycle("0.18.0").complete("0.18.0-W17-999") == 0
+        assert TicketLifecycle("0.18.0").complete("0.18.0-W17-999", as_agent=as_agent) == 0
     return saved["t"]
 
 
@@ -176,6 +176,78 @@ def test_complete_executing_agent_survives_pm_takeover():
 def test_complete_executing_agent_unchanged_without_history():
     saved = _complete(_ticket(who={"current": PM_AGENT_NAME, "history": {}}))
     assert "**Executing Agent**: thyme-python-developer" in saved["_body"]
+
+
+# ---- complete --as PM 自動交接 who ----
+
+AGENT_LINE = "**Executing Agent**: thyme-python-developer"
+
+
+def _who(current="thyme-python-developer"):
+    return {"current": current, "history": {}}
+
+
+def test_complete_as_pm_hands_off_who():
+    saved = _complete(_ticket(who=_who()), as_agent=PM_AGENT_NAME)
+    assert saved["who"]["current"] == PM_AGENT_NAME
+    assert list(saved["who"]["history"].values()) == ["thyme-python-developer"]
+    assert AGENT_LINE in saved["_body"]
+
+
+def test_complete_as_pm_matches_manual_set_who():
+    """E1 對照：先手動交接再 complete，與直接以 PM 身份 complete，票面相同。"""
+    from ticket_system.lib.who_history import record_who_change
+
+    manual_who = _who()
+    record_who_change(manual_who, PM_AGENT_NAME)
+    manual_who["current"] = PM_AGENT_NAME
+    # body 的執行者先填成別人，確認兩條路徑都從 history 取回實作者
+    body = BODY.format(solution="x").replace("thyme-python-developer", "basil-hook-architect")
+
+    manual = _complete(_ticket(who=manual_who, _body=body), as_agent=PM_AGENT_NAME)
+    direct = _complete(_ticket(who=_who(), _body=body), as_agent=PM_AGENT_NAME)
+    for saved in (manual, direct):
+        assert saved["who"]["current"] == PM_AGENT_NAME
+        assert list(saved["who"]["history"].values()) == ["thyme-python-developer"]
+        assert AGENT_LINE in saved["_body"]
+
+
+def test_complete_without_as_keeps_who():
+    assert _complete(_ticket(who=_who()))["who"] == _who()
+
+
+def test_complete_as_other_agent_keeps_who():
+    """只有 PM 收尾才交接；執行者自己 complete 時 who 不變。"""
+    assert _complete(_ticket(who=_who()), as_agent="thyme-python-developer")["who"] == _who()
+
+
+def test_complete_as_pm_already_pm_no_history():
+    assert _complete(_ticket(who=_who(PM_AGENT_NAME)), as_agent=PM_AGENT_NAME)["who"] == _who(PM_AGENT_NAME)
+
+
+def test_complete_as_pm_placeholder_current_unchanged():
+    assert _complete(_ticket(who=_who("pending")), as_agent=PM_AGENT_NAME)["who"] == _who("pending")
+
+
+def test_handoff_on_complete_tolerates_non_dict_who():
+    """who 為字串或缺欄位的舊票：不交接、不報錯；身份前後空白不影響判定。"""
+    from ticket_system.commands.lifecycle import _handoff_who_to_pm_on_complete
+
+    for ticket in ({"who": "thyme-python-developer"}, {"who": None}, {}):
+        before = dict(ticket)
+        assert _handoff_who_to_pm_on_complete(ticket, PM_AGENT_NAME) is False
+        assert ticket == before
+    assert _handoff_who_to_pm_on_complete({"who": _who()}, f" {PM_AGENT_NAME} ") is True
+
+
+def test_execute_complete_forwards_as_agent():
+    """CLI 的 --as 須傳到 complete；漏接時上面各項仍會全綠。"""
+    from ticket_system.commands import lifecycle
+
+    for extra, expected in (({"as_agent": PM_AGENT_NAME}, PM_AGENT_NAME), ({}, None)):
+        with patch.object(lifecycle.TicketLifecycle, "complete", return_value=0) as complete:
+            lifecycle.execute_complete(SimpleNamespace(ticket_id="x", **extra), "0.18.0")
+        assert complete.call_args.kwargs["as_agent"] == expected
 
 
 def test_track_validate_hint_no_longer_claims_history_auto_set():

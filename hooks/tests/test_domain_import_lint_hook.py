@@ -139,6 +139,19 @@ class TestScanDomainImports:
         )
         assert scan_domain_imports(str(project_root)) == []
 
+    def test_line_matching_two_patterns_listed_twice(self, tmp_path):
+        """同一行命中兩條規則時列兩次；抽出 match_forbidden_import 前後相同。"""
+        line = "import 'package:flutter/a.dart'; import 'package:riverpod/b.dart';"
+        project_root = _make_domain_project(tmp_path, line + "\n")
+        assert scan_domain_imports(str(project_root)) == [f"  lib/domain/foo.dart:1: {line}"] * 2
+
+
+class TestMatchForbiddenImport:
+    def test_forbidden_line_matches_and_allowed_line_does_not(self):
+        match = hook_module.match_forbidden_import
+        assert match("import 'package:flutter/material.dart';")
+        assert not match("import 'package:flutter_balance/domain/entity.dart';")
+
 
 # ============================================================================
 # main() 整合：短路路徑

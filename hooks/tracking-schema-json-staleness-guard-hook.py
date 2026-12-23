@@ -50,6 +50,7 @@ from lib.git_command_parse import (  # noqa: E402
 )
 
 
+HOOK_NAME = "tracking-schema-json-staleness-guard-hook"
 SCHEMA_PY_REL_PATH = ".claude/skills/doc/doc_system/core/tracking_schema.py"
 SCHEMA_JSON_REL_PATH = ".claude/skills/doc/doc_system/core/tracking_schema.json"
 DOC_SKILL_PROJECT_DIR = ".claude/skills/doc"
@@ -140,8 +141,39 @@ def load_disk_schema(project_root: Path, logger) -> Optional[dict]:
         return None
 
 
+def evaluate_schema_staleness(project_root: Path, logger) -> Optional[str]:
+    """tracking_schema.json 過期時回傳阻擋訊息，否則回傳 None。
+
+    預期內容無法計算時 fail-open 回傳 None，原因寫入 logger。
+    呼叫端：本檔 main() 與 `ticket track commit`（提交清單含 SCHEMA_PY_REL_PATH 時）。
+    """
+    expected = compute_expected_schema(project_root, logger)
+    if expected is None:
+        # fail-open：無法取得預期內容時不阻擋，但日誌已記錄具體原因（見上）
+        logger.warning("無法計算預期 schema，本次 fail-open 放行")
+        return None
+
+    actual = load_disk_schema(project_root, logger)
+
+    if actual is not None and actual == expected:
+        logger.debug("tracking_schema.json 與 tracking_schema.py 內容一致，放行")
+        return None
+
+    reason = "tracking_schema.json 不存在" if actual is None else "內容與 tracking_schema.py 不一致"
+    logger.info("阻擋 commit：tracking_schema.json 過期（%s）", reason)
+    return (
+        "[tracking-schema-json-staleness-guard] tracking_schema.json 過期\n\n"
+        f"本次 commit 改動了 {SCHEMA_PY_REL_PATH}，但 {SCHEMA_JSON_REL_PATH} "
+        f"{reason}。\n\n"
+        "過期的 JSON 會隨下次 sync-push 傳播至所有消費該 schema 的外部專案，"
+        "且消費端無從察覺。\n\n"
+        "請先執行以下指令重新產生後再 commit：\n"
+        f"  uv run --project {DOC_SKILL_PROJECT_DIR} doc schema export\n"
+    )
+
+
 def main() -> int:
-    logger = setup_hook_logging("tracking-schema-json-staleness-guard-hook")
+    logger = setup_hook_logging(HOOK_NAME)
 
     input_data = read_json_from_stdin(logger)
     if input_data is None:
@@ -184,32 +216,12 @@ def main() -> int:
         logger.debug("跳過: 本次 commit 未改動 %s", SCHEMA_PY_REL_PATH)
         return 0
 
-    expected = compute_expected_schema(project_root, logger)
-    if expected is None:
-        # fail-open：無法取得預期內容時不阻擋，但日誌已記錄具體原因（見上）
-        logger.warning("無法計算預期 schema，本次 fail-open 放行")
+    msg = evaluate_schema_staleness(project_root, logger)
+    if msg is None:
         return 0
-
-    actual = load_disk_schema(project_root, logger)
-
-    if actual is not None and actual == expected:
-        logger.debug("tracking_schema.json 與 tracking_schema.py 內容一致，放行")
-        return 0
-
-    reason = "tracking_schema.json 不存在" if actual is None else "內容與 tracking_schema.py 不一致"
-    msg = (
-        "[tracking-schema-json-staleness-guard] tracking_schema.json 過期\n\n"
-        f"本次 commit 改動了 {SCHEMA_PY_REL_PATH}，但 {SCHEMA_JSON_REL_PATH} "
-        f"{reason}。\n\n"
-        "過期的 JSON 會隨下次 sync-push 傳播至所有消費該 schema 的外部專案，"
-        "且消費端無從察覺。\n\n"
-        "請先執行以下指令重新產生後再 commit：\n"
-        f"  uv run --project {DOC_SKILL_PROJECT_DIR} doc schema export\n"
-    )
     print(msg, file=sys.stderr)
-    logger.info("阻擋 commit：tracking_schema.json 過期（%s）", reason)
     return 2
 
 
 if __name__ == "__main__":
-    sys.exit(run_hook_safely(main, "tracking-schema-json-staleness-guard-hook"))
+    sys.exit(run_hook_safely(main, HOOK_NAME))

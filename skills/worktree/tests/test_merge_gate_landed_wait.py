@@ -2,12 +2,13 @@
 排隊中的分支已被他方寫入 target 時撤出佇列（3.9.0-W1-089）。
 
 名額由測試自己持有（另一個開檔描述的 flock），合併閘門只能排隊。
-正向對照：排隊期間另一執行緒把分支合入 main，閘門須印出撤出行並以 0 結束。
+正向對照：排隊期間分支被合入 main，閘門須印出撤出行並以 0 結束。
 對照：分支未被合入，釋放名額後閘門照常取得名額並自行寫入，不印撤出行。
-持有者以極小預估秒數登記，CLAUDE_SLOT_WAIT_LIMIT 讓未修正版本在數秒後以逾時路徑結束，不會卡住。
+他方的動作接在閘門第一次輪詢之後執行，不靠計時器：此時已在排隊，偵測器也已建立；
+先於偵測器合入的分支依設計不啟用偵測，計時器在負載高時會落在那之前。
+CLAUDE_SLOT_WAIT_LIMIT 只讓未修正版本最後以逾時路徑結束，不會卡住；正常執行不會等到它。
 """
 
-import threading
 import time
 
 import pytest
@@ -26,7 +27,7 @@ HOOK_FILE = ".claude/hooks/x.py"
 @pytest.fixture
 def held_slot(repo, monkeypatch):
     """測試持有唯一名額；回傳釋放函式。"""
-    monkeypatch.setenv("CLAUDE_SLOT_WAIT_LIMIT", "4")
+    monkeypatch.setenv("CLAUDE_SLOT_WAIT_LIMIT", "60")
     hold, early = slot_gate.acquire_slot(["pytest", "holder"], lambda: None, estimate_seconds=0.1)
     assert hold is not None and early is None
     released = []
@@ -40,21 +41,35 @@ def held_slot(repo, monkeypatch):
     release()
 
 
-def _after(seconds, action):
-    timer = threading.Timer(seconds, action)
-    timer.start()
-    return timer
+def _gate_acting_after_first_poll(repo, action):
+    """回傳閘門與動作紀錄；action 在排隊的第一次輪詢之後執行一次。"""
+    gate = gate_for(repo)
+    create_watch, acted = gate._landed_watch, []
+
+    def landed_watch(base):
+        watch = create_watch(base)
+
+        def poll():
+            result = watch()
+            if not acted:
+                acted.append(True)
+                action()
+            return result
+
+        return poll
+
+    gate._landed_watch = landed_watch
+    return gate, acted
 
 
 def test_exits_queue_when_branch_lands_while_waiting(repo, held_slot, capsys):
     """正向對照：排隊期間分支被他方合入，撤出佇列、以 0 結束、不重複寫入。"""
     make_branch(repo, "feat/q", [HOOK_FILE])
-    timer = _after(0.5, lambda: git(repo, "merge", "--no-ff", "-m", "Merge feat/q (other)", "feat/q"))
-    try:
-        rc = wm._merge_through_gate(gate_for(repo), "feat/q", "feat/q", None)
-    finally:
-        timer.join()
+    gate, acted = _gate_acting_after_first_poll(
+        repo, lambda: git(repo, "merge", "--no-ff", "-m", "Merge feat/q (other)", "feat/q"))
+    rc = wm._merge_through_gate(gate, "feat/q", "feat/q", None)
     out = capsys.readouterr()
+    assert acted  # 確實排過隊
     assert rc == 0, out
     assert LANDED_MARK in out.out + out.err
     assert git(repo, "log", "--merges", "--format=%s", "main").splitlines() == ["Merge feat/q (other)"]
@@ -63,12 +78,10 @@ def test_exits_queue_when_branch_lands_while_waiting(repo, held_slot, capsys):
 def test_keeps_waiting_when_branch_not_landed(repo, held_slot, capsys):
     """對照：分支未被合入，釋放名額後照常取得並自行寫入，不印撤出行。"""
     make_branch(repo, "feat/q", [HOOK_FILE])
-    timer = _after(0.5, held_slot)
-    try:
-        rc = wm._merge_through_gate(gate_for(repo), "feat/q", "feat/q", None)
-    finally:
-        timer.join()
+    gate, acted = _gate_acting_after_first_poll(repo, held_slot)
+    rc = wm._merge_through_gate(gate, "feat/q", "feat/q", None)
     out = capsys.readouterr()
+    assert acted  # 確實排過隊
     assert rc == 0, out
     assert LANDED_MARK not in out.out + out.err
     assert len(git(repo, "log", "--merges", "--format=%s", "main").splitlines()) == 1

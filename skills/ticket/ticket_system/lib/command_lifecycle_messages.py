@@ -293,6 +293,14 @@ class CreateMessages:
     DECISION_TREE_CHECK = "   [ ] 是否已填寫 decision_tree_path 欄位？"
     DECISION_TREE_DESC = "       （派發驗證必需）"
 
+    # ANA 建票後分析章節仍是佔位：背景在建票到開工之間流失，提示當下補寫
+    ANA_PROBLEM_ANALYSIS_PLACEHOLDER_HINT = (
+        "[提醒] 本票的 Problem Analysis 仍是佔位內容。"
+        "建票當下手上的查證結果請現在寫入，接手者才不必重查\n"
+        "   → ticket track append-log {ticket_id} --section \"Problem Analysis\" "
+        "\"<問題根因、影響範圍、已驗證與未驗證的事實>\""
+    )
+
     # 目錄級 where.files 宣告 WARNING（PC-BAL-040）
     DIRECTORY_DECLARATION_WARNING = (
         "[WARNING] where.files 含目錄級宣告 '{path}'：請改列精確路徑，"

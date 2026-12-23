@@ -14,6 +14,11 @@
     - PC-150（subagent 形似字 normalize 誤替換，案例實測 33% 錯誤率）
     - PC-150 防護方案 A
 
+共用：
+    事件層守衛 git-ref-transaction-content-guard.py 經
+    `.claude/lib/commit_content_guards.py` 的 `_check_homoglyph` 呼叫本檔的
+    配對判定與阻擋訊息，涵蓋不含 `git commit` 字面的提交路徑。
+
 混淆對清單（可擴充）：
     定義於 `HOMOGLYPH_PAIRS`，每組為 (誤改字, 候選正確字集合)。
     僅當「同一 hunk 內有 +line 含誤改字 且 -line 含候選正確字」才阻擋，

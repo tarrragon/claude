@@ -4,7 +4,7 @@ description: "Use this skill for managing git worktrees for Ticket-based develop
 argument-hint: "<subcommand> [args]"
 allowed-tools: Bash, Read, Write, Edit
 metadata:
-  version: 1.12.3
+  version: 1.13.0
 ---
 
 # Worktree Management SKILL
@@ -129,7 +129,7 @@ cc runtime 派發 `isolation: "worktree"` 的 subagent 時自動建立隔離 wor
 | `lib/`、`test/`、`integration_test/`、`macos/`、`docs/`、`assets/`（票檔與版本日誌除外）、`pubspec.*` 等，且合併快照根目錄有 `pubspec.yaml`（無則這些路徑視為範圍外，只印 WARNING） | Flutter：`flutter test`（快照有 `.fvmrc` 或 `.fvm/fvm_config.json` 時為 `fvm flutter test`） |
 | `.claude/skills/<名稱>/`（該 skill 帶 `tests/`） | `skill:<名稱>`：有 `pyproject.toml` 跑 `uv --directory .claude/skills/<名稱> run pytest`；無則借 hooks 環境 `uv --directory .claude/hooks run pytest -p no:cacheprovider ../skills/<名稱>/tests` |
 | `.claude/scripts/` | scripts pytest：`uv --directory .claude/scripts run pytest` |
-| `.claude/lib/` | hooks pytest（其 testpaths 已含 `../lib/tests`）＋ scripts pytest ＋ 所有「帶 `tests/` 且有 .py 匯入 `lib`」的 skill（掃描快照得出，不寫死清單） |
+| `.claude/lib/` | hooks pytest（其 testpaths 已含 `../lib/tests`）＋ scripts pytest ＋ 「帶 `tests/`、有 .py 匯入 `lib`，且提到被改模組、（遞移）匯入它、或提到其匯入者檔名」的 skill（掃描快照得出，不寫死清單）。改到子目錄內的檔、非 .py、`__init__.py`、已刪除的模組，或被其他 lib 檔提到的模組，或掃描時有檔讀不到、或定期全套件停用、有套件暫停中、暫停狀態讀不到時，匯入 `lib` 者全選；定期全套件的二分與解除暫停判定一律全選 |
 | `.claude/hooks/`、無 `tests/` 的 skill、rules、settings.json 等其他 `.claude/` 路徑 | hooks pytest：`uv --directory .claude/hooks run pytest`（hook 測試會讀這些檔） |
 | 只改票檔、版本日誌或其他範圍外路徑 | 免跑；範圍外路徑（豁免清單除外）以 `WARNING` 列出，超過 10 個截斷並附總數，部分免跑時同樣列出；只提醒，不改變放行與否 |
 

@@ -120,6 +120,87 @@ class TestStateWriteIsRed:
         assert "sub/x.json" in out.error
 
 
+HOOKS_SUITE = "hooks"
+FOO_SUITE = "skill:foo"
+FOO_TEST = ".claude/skills/foo/tests/test_foo.py"
+REUSED_LINE = "套件 hooks：沿用"
+
+
+def commit_on_feat(repo, files):
+    """在 feat 分支寫入 files 並提交，回傳 commit；工作區切回 main。"""
+    git(repo, "checkout", "-q", "feat")
+    for rel, text in files.items():
+        write(repo, rel, text)
+    git(repo, "add", *files)  # 不用 -A：閘門在 repo 留下的 .claude/logs 會讓差異觸及 hooks 套件
+    git(repo, "commit", "-q", "-m", "feat more")
+    git(repo, "checkout", "-q", "main")
+    return git(repo, "rev-parse", "feat")
+
+
+def suite_of(argv):
+    return FOO_SUITE if any(".claude/skills/foo" in part for part in argv) else HOOKS_SUITE
+
+
+def verify(gate, repo, commit):
+    """以同一個 gate 驗 commit（不寫入 ref），等同批次前綴或 CAS 重試的一次檢查。"""
+    return gate(commit, "refs/heads/main", git(repo, "rev-parse", "main"), 1)
+
+
+class TestVerifiedAfterStateCheck:
+    """套件綠燈要等狀態比對無違規，才成為可沿用的驗證結果。"""
+
+    def test_state_violation_does_not_mark_suite_verified(self, repo, capsys):
+        ran = []
+
+        def run(argv, cwd):
+            ran.append(suite_of(argv))
+            if len(ran) == 1:
+                write(repo, POLLUTED, "[1]")
+            return 0, "1 passed in 0.1s"
+
+        gate = mg.MergeGate(str(repo), run, periodic=None)
+        first = verify(gate, repo, git(repo, "rev-parse", "feat"))
+        assert not first.passed and "framework-issue-todo-pending.json" in first.reason
+        capsys.readouterr()
+        second = verify(gate, repo, commit_on_feat(repo, {"docs/note.md": "x\n"}))  # 差異不觸及 hooks 套件
+        assert ran == [HOOKS_SUITE, HOOKS_SUITE]
+        assert REUSED_LINE not in capsys.readouterr().out
+        assert second.passed, second.reason
+
+    def test_no_state_change_keeps_reuse(self, repo, capsys):
+        """對照：同樣兩個 commit，沒有狀態變動時第二次沿用、不重跑。"""
+        ran = []
+
+        def run(argv, cwd):
+            ran.append(suite_of(argv))
+            return 0, "1 passed in 0.1s"
+
+        gate = mg.MergeGate(str(repo), run, periodic=None)
+        assert verify(gate, repo, git(repo, "rev-parse", "feat")).passed
+        capsys.readouterr()
+        assert verify(gate, repo, commit_on_feat(repo, {"docs/note.md": "x\n"})).passed
+        assert ran == [HOOKS_SUITE]
+        assert REUSED_LINE in capsys.readouterr().out
+
+    def test_later_red_keeps_earlier_green_for_reuse(self, repo):
+        """後面的套件紅燈而狀態無違規：前面已綠的套件下一次仍沿用。"""
+        ran = []
+
+        def run(argv, cwd):
+            ran.append(suite_of(argv))
+            if ran == [HOOKS_SUITE, FOO_SUITE]:
+                return 1, "FAILED tests/test_foo.py::test_foo - assert False\n"
+            return 0, "1 passed in 0.1s"
+
+        gate = mg.MergeGate(str(repo), run, periodic=None)
+        foo = {".claude/skills/foo/pyproject.toml": '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+               FOO_TEST: "def test_foo():\n    assert False\n"}
+        assert not verify(gate, repo, commit_on_feat(repo, foo)).passed
+        fixed = commit_on_feat(repo, {FOO_TEST: "def test_foo():\n    assert True\n"})
+        assert verify(gate, repo, fixed).passed
+        assert ran == [HOOKS_SUITE, FOO_SUITE, FOO_SUITE]
+
+
 class TestStateUntouched:
     def test_untouched_state_keeps_verdict(self, repo):
         """反向對照：套件不碰狀態目錄，既有狀態檔原樣 -> 綠燈合併。"""

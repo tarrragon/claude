@@ -892,6 +892,49 @@ class TestOpaqueTicketMdPathOpen:
         assert hso is None or hso.get("permissionDecision") != "deny"
 
 
+class TestChainCreatedScript:
+    """同命令以 heredoc 建立腳本再執行：依腳本正文判定是否寫 ticket md。"""
+
+    @pytest.mark.parametrize("mode,denied", [("w", True), ("r", False)])
+    def test_ticket_md_by_mode(self, mode, denied, checkout, monkeypatch, capsys):
+        cmd = ("cat > e.py <<'EOF'\nopen('%s', '%s')\nEOF\npython3 e.py" % (_TICKET_MD, mode))
+        _, hso = _run_in(monkeypatch, capsys, cmd, checkout)
+        assert (hso is not None and hso.get("permissionDecision") == "deny") is denied
+
+    @pytest.mark.parametrize("name,cmd,denied", [
+        ("missing-script-ticket-argv", "python3 none.py " + _TICKET_MD, False),
+        ("read-then-missing-script", "cat %s; python3 none.py" % _TICKET_MD, False),
+        ("read-then-unset-var-script", "cat %s; python3 \"$NOPE_X/x.py\"" % _TICKET_MD, False),
+        ("loop-var-script-then-read",
+         "for f in a b; do python3 $f.py; done; wc -l " + _TICKET_MD, False),
+        ("unknown-cd-script-then-read",
+         "(cd \"$NOPE_Y\" && python3 x.py); wc -l " + _TICKET_MD, False),
+        ("uv-directory-script-then-read",
+         "uv --directory sub run python inner.py a; head -3 " + _TICKET_MD, False),
+        ("uv-directory-missing-script-then-read",
+         "uv --directory sub run python none.py a; head -3 " + _TICKET_MD, False),
+        ("changed-after-creation-then-read",
+         "cat > e.py <<'EOF'\nprint(1)\nEOF\necho x >> e.py\npython3 e.py; cat " + _TICKET_MD, False),
+        ("syntax-error-body-then-read",
+         "cat > e.py <<'EOF'\nprint(\nEOF\npython3 e.py; cat " + _TICKET_MD, False),
+        ("on-disk-script-ticket-argv", "python3 read.py " + _TICKET_MD, False),
+        ("body-writes-argv", "cat > e.py <<'EOF'\nimport sys\nopen(sys.argv[1], 'w')\nEOF\npython3 e.py "
+         + _TICKET_MD, True),
+        ("body-writes-unclear-target", "cat > e.py <<'EOF'\nimport os\nopen(os.environ['T'], 'w')\nEOF\n"
+         "T=%s python3 e.py" % _TICKET_MD, True),
+    ])
+    def test_ticket_literal_needs_a_write_in_the_body(self, name, cmd, denied, checkout,
+                                                      monkeypatch, capsys):
+        """命令含 ticket md 目錄字面：正文有寫入才擋；腳本內容無法判定不是寫入跡象，不擋。"""
+        body = "import sys\nprint(sys.argv[1])\n"
+        (checkout / "read.py").write_text(body)
+        (checkout / "sub").mkdir()
+        (checkout / "sub" / "inner.py").write_text(body)
+        _, hso = _run_in(monkeypatch, capsys, cmd, checkout)
+        actual = hso is not None and hso.get("permissionDecision") == "deny"
+        assert (name, actual) == (name, denied)
+
+
 class TestSharedExtractorUnavailable:
     """共用抽取解析異常時退回現行行為（fail-open），並寫入日誌；模組層取用不可為 None。"""
 

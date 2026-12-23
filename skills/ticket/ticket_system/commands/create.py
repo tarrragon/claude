@@ -512,7 +512,9 @@ _HOOK_ACCEPTANCE_TEMPLATES = (
     ("產生路徑盤點結果",
      "[ ] 產生路徑盤點表已寫入 how.strategy：<待填：以 ticket track set-acceptance <id> "
      "--edit <編號> 改寫本條，勾選不算填寫；"
-     "盤點表須併入 how.strategy，gate 不讀 Solution>"),
+     "盤點表須併入 how.strategy，gate 不讀 Solution；"
+     "表頭| 產生路徑 | 是否覆蓋 | 未覆蓋原因 |，下一行為分隔列，"
+     "資料列如| <路徑> | 是 | |，是否覆蓋欄只寫是或否>"),
 )
 _PATH_INVENTORY_LABEL = "產生路徑盤點結果"
 

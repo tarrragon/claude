@@ -2,6 +2,8 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 4.4.1（2026-12-23）— 〈2. Knowledge Capture（按需）〉步驟 2 之後加一行讀者問句的路由，指向 teaching-sync 的正本（若已安裝）；走 `/error-pattern add` 者由其步驟 6c 問。三分流不變。
+
 **Version**: 4.4.0（2026-12-21）— `evaluate-session.py` 的 Stop 提示（additionalContext）加一行糾正問句：「本 session 是否被用戶糾正流程或判斷」，附 pm-quality-baseline 規則 7〈糾正條款〉路徑；未達訊息門檻時照舊不輸出。測試在 `hooks/tests/test_stop_reminder_hooks.py` 新增正向對照與未達門檻對照。
 
 **Version**: 4.3.0（2026-12-21）— Knowledge Capture 步驟 1 加引用：結論來自用戶糾正時先依 pm-quality-baseline 規則 7〈糾正條款〉判定是否回報框架，條款內容不在本 skill 重寫。

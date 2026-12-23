@@ -8,7 +8,7 @@
 >
 > **溯源**：本檔於本專案匯入 commit `f375ae675` 時即已存在；此後累積增修（如 relatedTo 方向性裁決、context bundle 作為 relatedTo 合法消費端的承認），未見單次外移原始拆分點（可用 `git log --oneline -- references/field-semantics.md` 查證）。初版（1.0.0）提煉自 ANA 多視角審查共識（linux + saffron-system-analyst + basil-hook-architect），據此建立本 SSOT，PC-091 路線（ANA 落地用 children）取代 PC-073；後續版本歷史見 `CHANGELOG.md`。
 
-本檔章節：〈適用範圍〉〈六欄位定義〉〈阻擋語意對照表〉〈用戶情境對照表〉〈欄位選擇決策樹〉〈反模式速查〉〈相關文件〉。
+本檔章節：〈適用範圍〉〈六欄位定義〉〈阻擋語意對照表〉〈用戶情境對照表〉〈欄位選擇決策樹〉〈反模式速查〉〈prepared_commit 與 prepared_fingerprint 欄位語意〉〈相關文件〉。
 
 ---
 
@@ -67,7 +67,7 @@
 | `track-command.md`〈track runqueue〉`--groups` 安全性條件 2 | ANA 預設 `read` 不建衝突邊（約 19.3%／57 個 ANA 宣告樣本中 11 個為假陰性，已知取捨，非本次修復範圍） |
 | `track-command.md`〈track conflicts 子命令〉判定規則第 4 項 | 與 pm-registry 交叉比對時僅採 `write` 集合 |
 | `track-command.md`〈track onboard 子命令〉髒檔歸屬設計 | 髒檔命中依最長匹配前綴特異度歸屬；泛目錄宣告（路徑段數 <= 2）無鑑別力 |
-| `track-command.md`〈track dispatch-readiness 子命令〉閾值 2／檢查 5／6 | 修改檔案數計數、路徑存在性、acceptance 路徑涵蓋性三項啟發式皆讀 `where.files` |
+| `track-command.md`〈track dispatch-readiness 子命令〉閾值 2／檢查 4 至 8 | 閾值 2（檔案數）與檢查 4（測試路徑）、7（寫入宣告）、8（目錄級宣告）讀寫入集，`::read` 不計；檢查 5（路徑存在性）、6（acceptance 路徑涵蓋）讀全部條目 |
 | `create-command.md`〈多值參數格式〉`--where` | `--where` CLI 參數僅支援逗號分隔多值語法；後綴標記語法不在 CLI 建立階段輸入範圍內，須於建票後以 `set-where` 附加（直接 Edit frontmatter 會被 ticket-file-access-guard 擋下） |
 
 原始碼權威：`ticket_system/lib/file_conflict.py`（`parse_file_intent` / `_default_intent` / `is_directory_declaration`）、`ticket_system/commands/track_dispatch.py`（`_directory_declaration_block_message`）。
@@ -295,6 +295,31 @@ Q1: 上游 ticket 的結論「要求」此 ticket 落地嗎？
 非六欄位範疇（不承載血緣/依賴/關聯），獨立記於此因其寫入時機與 `create` 閘門耦合。
 
 `scope_blocker`（單值，選填 string）：版本範圍凍結硬閘門（見 `create-command.md`〈版本範圍凍結硬閘門〉）以 `--scope-blocker "<理由>"` 放行建票時，理由文字持久化於本欄位；未經過該閘門或未放行時為 `null`。供發版側查詢「哪些票是被明確放行進已凍結版本」，`ticket track full` 可直接查看；CLI 不驗證理由語意，語意審查（是否合理）留給後續流程（如版本回顧）。
+
+---
+
+## prepared_commit 與 prepared_fingerprint 欄位語意
+
+非六欄位範疇。兩個鍵記錄實作票在哪個 commit 核對過、核對了什麼內容，供讀取時計算備妥狀態。
+
+| 鍵 | 值 |
+|----|----|
+| `prepared_commit` | 核對時的基準 commit，40 位十六進位 |
+| `prepared_fingerprint` | `<票面段>.<紀錄段>`，各為 SHA-256 十六進位的前 16 位 |
+
+- **寫入者**：只由 `ticket track mark-prepared` 寫入與移除（`--clear`），不手改。未標記過的票沒有這兩個鍵，不是空值。沒有 `prepared_commit` 判為無狀態；有這個鍵但值無效，或缺 `prepared_fingerprint`，判為格式錯誤。
+- **形狀**：皆為平鋪的純量，不放進巢狀結構，逐行讀 frontmatter 的程式也讀得到。
+- **票面段的輸入**：`what`、`where.files`（不計順序）、`how.strategy`、`acceptance`（不計勾選狀態）。
+- **紀錄段的輸入**：〈備妥核對〉子節的紀錄內容，不含基準、核對者、時間三行。
+- **狀態不儲存**：備妥、有變動、過期等狀態由 `ticket_system/lib/prepared_state.py` 的 `evaluate_prepared_state` 在讀取時計算。主線一前進，狀態就可能改變，存進票面的值會立刻落後。代號與條件見 `track-command-dispatch.md`〈track prepared-status 子命令〉。
+
+與兩個既有概念的區別：
+
+| 概念 | 回答的問題 |
+|------|-----------|
+| 備妥狀態 | 票面是否逐項核對過，核對後有沒有失效 |
+| `stale` 提示、`stale-list` | 票建立了多久 |
+| `dispatch-readiness` | 任務大小與票面機械一致性，不記錄結果到 frontmatter |
 
 ---
 

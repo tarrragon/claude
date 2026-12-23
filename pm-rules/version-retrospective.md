@@ -29,7 +29,7 @@
 
 | 素材來源 | 收集方式 | 重點 |
 |---------|---------|------|
-| Error Patterns | `ls .claude/error-patterns/` | 本版本新增的模式 |
+| Error Patterns | `git log --diff-filter=A --name-only --format= --since=<上一版發版日> -- .claude/error-patterns` | 本版本新增的模式 |
 | Ticket 執行日誌 | `ticket track list --version X.Y.Z` | 失敗、阻擋、重試記錄 |
 | Session 教訓 | Memory 系統 | 跨 session 累積的教訓 |
 | 測試結果 | 區塊測試記錄 | 重複失敗的測試類型 |
@@ -68,6 +68,36 @@
 | 退役 | 職責已被其他代理人涵蓋，或定義已 DEPRECATED | 自 registry `agents` 與 `index` 移除；定義檔依 `agent-definition-standard` 保留重定向 |
 
 **資料來源不可只看本 repo**：本 repo 沒有產品碼，TDD 階段與語言實作代理人在這裡不會被派，單看本 repo 紀錄會把它們全判成零派發。已為 `reserve` 的代理人重新被派發時，下次回顧改回 `active`。
+
+### Step 2 補充：讀者問句批次回顧
+
+**規則**：對本版本新增的每一個 error-pattern 補問一次讀者問句，列出答是但沒有送成 blog 材料的筆數。問句的字面與判準見 `.claude/skills/teaching-sync/SKILL.md`〈`/teaching-sync submit` — 送經驗材料到 blog issue〉，本節不重寫。
+
+**Why**：讀者問句在記錄經驗的當下提出，被略過時不會留下任何訊號；版本檢討是固定會執行的時點，能一次看完整版的新增模式。**Consequence**：沒有這一步，值得寫成文章的經驗停在 error-pattern，也沒有人知道問句有沒有被執行。**Action**：依下列步驟執行，並把結果寫入〈版本檢討〉段。
+
+1. 取清單：Step 1 素材表「Error Patterns」列的命令輸出，扣除不是 pattern 的檔（如 `INDEX.md`）。
+2. 逐筆過讀者問句，由 PM 判讀。
+3. 判定是否已送件：以 `grep -rn "blog 送件：" docs/work-logs` 列出本版票目錄下全部送件紀錄（issue 號與來源票），再以 `gh issue view <N> -R tarrragon/blog --json title` 取各 issue 標題，由 PM 對照 pattern 標題判定。gh 不可用時，issue 標題欄記「未查：gh 不可用」，不當作未送件。
+4. 寫入版本檢討：下列格式的表，加一行「通過但未送件：N 筆」。
+
+| pattern ID | 是否通過問句 | 是否已送件 | 處置 |
+|-----------|-------------|-----------|------|
+| `<ID>` | 是／否 | issue 號與 issue 標題／未送件／未查：gh 不可用 | 依 `/teaching-sync submit` 送件，或不送並寫理由 |
+
+處置只有表內兩種。送件照 `/teaching-sync submit` 的流程取得用戶同意；沒有通過問句的 pattern，處置欄寫「不送：未通過問句」。
+
+**teaching-sync 未安裝的專案**：略過本步，版本檢討寫「略過：teaching-sync 未安裝」。
+
+### Step 2 補充：已備妥票的抽樣複核
+
+**規則**：從本版執行期內標記過備妥的實作票抽樣，複核標記當時是否真的對過現行碼。備妥的定義與核對項見 `.claude/references/implementation-ticket-readiness.md`〈核對項〉。
+
+**Why**：備妥標記由核對者填寫，錨點只要求指出一個存在的字串，未讀碼也能填出來；抽樣是發現這種情況的手段。**Consequence**：沒有複核，標記會退化為形式，實作者照樣收到不能照票執行的票。**Action**：依下列步驟執行，並把結果寫入〈版本檢討〉段。
+
+1. 列出母體：本版執行期內標記過備妥的實作票，依票號排序。
+2. 等距取 8 張；母體不足 8 張時全取。
+3. 逐張以核對紀錄的基準 commit 複核：以 `git show <基準>:<檔>` 查錨點與依據是否對得上該檔內容；再查該票執行中有無 NeedsContext、退票、提交範圍被拒。
+4. 把抽樣張數、不合格張數與各張原因寫入版本檢討。
 
 ### Step 3: 多視角審查檢討結論
 
@@ -110,6 +140,8 @@ ticket create --version {目標版本} \
 - [ ] 本版本重複出現的問題是否已寫入規範？
 - [ ] 代理人定義是否需要調整（觸發條件、職責邊界）？
 - [ ] 連續兩個 minor 零派發的代理人是否已列出並判定 active／reserve／退役（Step 2 補充）？
+- [ ] 讀者問句批次回顧是否已執行，「通過但未送件」的筆數與各筆處置是否已寫入〈版本檢討〉（Step 2 補充）？
+- [ ] 已備妥票的抽樣複核是否已執行，不合格張數與原因是否已寫入〈版本檢討〉（Step 2 補充）？
 - [ ] CLAUDE.md 是否反映最新的技術選型？
 - [ ] 測試策略是否需要根據失敗模式調整？
 
@@ -141,7 +173,9 @@ ticket create --version {目標版本} \
 
 ---
 
-**Last Updated**: 2026-11-25
+**Last Updated**: 2026-12-23
+**Version**: 1.4.0 - 新增〈Step 2 補充：讀者問句批次回顧〉：對本版新增的 error-pattern 補問讀者問句，記錄通過但未送件的筆數與處置；Step 1 素材表的 Error Patterns 列改用可重現的列舉命令；檢查清單同步新增一項
+**Version**: 1.3.0 - 新增〈Step 2 補充：已備妥票的抽樣複核〉：從本版標記過備妥的實作票等距抽樣，以核對紀錄的基準 commit 複核錨點與依據，不合格張數與原因寫入版本檢討；檢查清單同步新增一項
 **Version**: 1.2.0 - 新增〈Step 2 補充：零派發盤點〉：連續兩個 minor 零派發的代理人在版本回顧列出並判定 active／reserve／退役，資料來源含本 repo 派發紀錄與 consumer 端觀測；檢查清單同步新增一列（350 S5）。
 **Last Updated**: 2026-12-21
 **Version**: 1.2.0 - Step 2 加證據來源標註（已觀測／只有推導，定義引用前置階段方法論〈推導形狀與已觀測形狀〉）；Step 3 審查問題補「承諾未達成有無回報者原文或真實資料佐證」；Step 4 分流表加證據來源欄，只有推導的承諾未達成改進下一個 minor 候選池並先查基本率

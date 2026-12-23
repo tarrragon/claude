@@ -466,13 +466,15 @@ _ENTRY_VARIANTS = {
 
 _ALL_COMBOS = list(itertools.product(
     (False, True), ("none", "worktree"), tuple(_ENTRY_VARIANTS), (False, True),
-    ("agent", "pm", "none"),
+    ("agent", "pm", "none"), ("complete", "report"),
 ))
 _AGENT_COMBOS = [c for c in _ALL_COMBOS if c[4] == "agent"]
-_COMBO_PARAMS = "hook_scope, isolation, entry_key, red_run, commit_policy"
+_COMBO_PARAMS = "hook_scope, isolation, entry_key, red_run, commit_policy, closing"
 
 
-def _build_combo(hook_scope, isolation, entry_key, red_run, commit_policy="agent") -> str:
+def _build_combo(
+    hook_scope, isolation, entry_key, red_run, commit_policy="agent", closing="complete",
+) -> str:
     module = _load_dispatch_skeleton_module()
     return module.build_skeleton(
         kind="normal",
@@ -484,18 +486,20 @@ def _build_combo(hook_scope, isolation, entry_key, red_run, commit_policy="agent
         isolation=isolation,
         require_red_run=red_run,
         test_entries=_ENTRY_VARIANTS[entry_key],
+        closing=closing,
     )
 
 
 @pytest.mark.parametrize(_COMBO_PARAMS, _ALL_COMBOS)
 def test_every_skeleton_variant_leaves_room_for_pm(
-    hook_scope, isolation, entry_key, red_run, commit_policy,
+    hook_scope, isolation, entry_key, red_run, commit_policy, closing,
 ):
-    skeleton = _build_combo(hook_scope, isolation, entry_key, red_run, commit_policy)
+    skeleton = _build_combo(hook_scope, isolation, entry_key, red_run, commit_policy, closing)
     count = _skeleton_line_count(skeleton)
     assert count <= SKELETON_MAX_LINES, (
         f"骨架組合 hook_scope={hook_scope} isolation={isolation} "
         f"entries={entry_key} red_run={red_run} commit_policy={commit_policy} "
+        f"closing={closing} "
         f"為 {count} 行，超過 {SKELETON_MAX_LINES}；PM 填寫空間不足 {PM_RESERVED_LINES} 行"
     )
 
@@ -513,7 +517,7 @@ _GATE_VARIANTS = {
 @pytest.mark.parametrize("gate_key", tuple(_GATE_VARIANTS))
 @pytest.mark.parametrize(_COMBO_PARAMS, _ALL_COMBOS)
 def test_every_skeleton_variant_with_gate_checks_leaves_room_for_pm(
-    hook_scope, isolation, entry_key, red_run, commit_policy, gate_key,
+    hook_scope, isolation, entry_key, red_run, commit_policy, closing, gate_key,
 ):
     skeleton = _load_dispatch_skeleton_module().build_skeleton(
         kind="normal",
@@ -526,6 +530,7 @@ def test_every_skeleton_variant_with_gate_checks_leaves_room_for_pm(
         require_red_run=red_run,
         test_entries=_ENTRY_VARIANTS[entry_key],
         gate_checks=_GATE_VARIANTS[gate_key],
+        closing=closing,
     )
     count = _skeleton_line_count(skeleton)
     assert count <= SKELETON_MAX_LINES, (
@@ -544,7 +549,7 @@ def test_review_skeleton_leaves_room_for_pm():
 
 @pytest.mark.parametrize(_COMBO_PARAMS, _AGENT_COMBOS)
 def test_every_skeleton_variant_passes_staging_phrase_guard(
-    hook_scope, isolation, entry_key, red_run, commit_policy,
+    hook_scope, isolation, entry_key, red_run, commit_policy, closing,
 ):
     """壓縮後 Commit 區塊仍含 Category A/B/C 片語與 no fallback。"""
     spec = importlib.util.spec_from_file_location(
@@ -553,7 +558,7 @@ def test_every_skeleton_variant_passes_staging_phrase_guard(
     )
     phrase_hook = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(phrase_hook)
-    skeleton = _build_combo(hook_scope, isolation, entry_key, red_run, commit_policy)
+    skeleton = _build_combo(hook_scope, isolation, entry_key, red_run, commit_policy, closing)
     assert phrase_hook._missing_categories(skeleton.lower()) == []
     assert "no fallback" in skeleton
 

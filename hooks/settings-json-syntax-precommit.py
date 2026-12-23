@@ -12,6 +12,8 @@ Why：settings.json 一個逗號錯誤就讓全部 Claude Code hook 不載入，
 呼叫方式：由 git-ref-transaction-guard-install-hook.py 安裝的 pre-commit shim
 呼叫；shim 只在 settings.json 位於 staged 名單時才啟動本腳本。本腳本只用標準
 函式庫，以 python3 直接執行（不經 uv），減少 commit 路徑上的啟動成本與失敗點。
+事件層（`.claude/lib/commit_content_guards.py` 的 `_check_settings_json_syntax`）也
+呼叫本檔的 `find_syntax_error`，涵蓋不經 pre-commit 的提交與合併。
 
 判定：
 - 讀 index 中的內容（`git show :.claude/settings.json`），不讀工作區，

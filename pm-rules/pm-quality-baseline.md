@@ -98,6 +98,8 @@
 
 **沒有第四個選項**：三分流判準與下方升級路徑表全部檢查後仍拿不定，代表資訊尚不成熟，留在 ticket 執行紀錄內待同主題再現時累積判斷，不得以「先寫 memory 保底」迴避——原「memory 即可」與「immature 暫留 memory 待升級」兩分支已隨本次改寫廢除。
 
+**讀者問句（與分流並行，不是第四個目的地）**：記錄經驗時另問「讀者照文章重做，學得到嗎」，正本與判準見 `.claude/skills/teaching-sync/SKILL.md`〈`/teaching-sync submit`〉。答「是」走 `/teaching-sync submit`，pattern 或規則照上表的目的地落地；blog issue 不是分流目的地。
+
 **框架相關內的錯誤學習需先過根因成熟度門檻**：
 
 | 情境 | 目的地 |

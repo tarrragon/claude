@@ -247,8 +247,66 @@ def run_git_command(
         return False, "git command not found"
     except Exception as e:
         error_msg = str(e)
-        print(f"[Error] git command failed: {error_msg}", file=sys.stderr)
+        print(f"[Error] git {args[0] if args else ''} 失敗: {error_msg}", file=sys.stderr)
         return False, error_msg
+
+
+def run_git_command_bytes(
+    args: list[str],
+    cwd: Optional[str] = None,
+    timeout: int = 10
+) -> tuple[bool, bytes | str]:
+    """
+    執行 git 命令並以 bytes 返回 stdout（讀檔案內容用，內容可能不是 UTF-8）
+
+    與 run_git_command 的差異：不帶 text=True，成功時回傳原始 bytes（不去尾端
+    換行），由呼叫端決定解碼；失敗時回傳 str（stderr 以 utf-8 errors=replace
+    解碼後 strip）。結束碼非 0 靜默（新增檔的改前側等屬正常情形）；逾時與泛用
+    例外另寫 stderr 一行，帶子命令與參數（含路徑）。
+
+    Returns:
+        tuple[bool, bytes | str]: 成功 (True, bytes)；失敗 (False, 錯誤訊息 str)
+    """
+    command_text = " ".join(args)
+    try:
+        result = subprocess.run(
+            ["git", "--no-optional-locks", "-c", "core.quotepath=false"] + args,
+            cwd=cwd,
+            capture_output=True,
+            timeout=timeout
+        )
+        if result.returncode == 0:
+            return True, result.stdout
+        return False, result.stderr.decode("utf-8", errors="replace").strip()
+    except subprocess.TimeoutExpired:
+        message = f"Command timed out after {timeout}s"
+    except FileNotFoundError:
+        return False, "git command not found"
+    except Exception as e:
+        message = str(e)
+    print(f"[Error] git {command_text} 失敗: {message}", file=sys.stderr)
+    return False, message
+
+
+_SETTINGS_REL_PATH = ".claude/settings.json"
+
+
+def decode_git_text(raw: bytes, label: Optional[str] = None) -> str:
+    """把 run_git_command_bytes 取得的內容解成文字，正規化與 run_git_command 一致
+    （換行統一為 \\n、去除尾端換行）。
+
+    無法以 UTF-8 解碼時回空字串（fail-open：略過該檔的內容檢查）。label 為
+    路徑時另寫 stderr 一行 `[Info] 略過內容檢查：二進位檔 <path>`；label 為 None
+    （呼叫端自行處理回退）或為 .claude/settings.json（由語法檢查阻擋，不是略過）
+    時不輸出。
+    """
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        if label is not None and label != _SETTINGS_REL_PATH:
+            print(f"[Info] 略過內容檢查：二進位檔 {label}", file=sys.stderr)
+        return ""
+    return text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
 
 
 def _signal_process_group(proc, sig) -> None:

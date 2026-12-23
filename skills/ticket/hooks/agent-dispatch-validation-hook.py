@@ -52,6 +52,7 @@ from lib import (
 # framework 類別清單改由 SSOT 提供（避免與 layer-boundary 雙寫漂移）
 from lib.framework_paths import get_categories as _get_framework_categories
 from lib.ticket_id_pattern import SEARCH_LOOKAROUND_RE, SEARCH_WITH_SUFFIX_RE
+from lib.hook_ticket import find_ticket_file, parse_ticket_frontmatter
 from lib.checkout_identity import (
     is_absolute_path,
     owning_checkout_root,
@@ -314,30 +315,113 @@ _WORKTREE_COMPLETE_WARNING = """[提示] worktree 派發 prompt 偵測到 `track
 他票的收尾記錄等合法情境，可忽略本提示。"""
 
 
-def _emit_worktree_complete_warning(prompt: str, logger) -> None:
+def _emit_worktree_complete_warning(prompt: str, logger, extra_context: Optional[str] = None) -> bool:
     """worktree 派發 prompt 命中 `track complete`/`track finish` → additionalContext 提示（非阻擋）。
 
     輸出走 hookSpecificOutput.additionalContext，不走 stderr——PreToolUse hook
     於 exit 0 時 stderr 不會注入 PM context（見 askuserquestion-reminder-hook.py
     既有寫法）。只在呼叫端已確認 isolation == "worktree" 時呼叫。
+    extra_context（分析先行提示）命中收尾提示時接在其後，維持 stdout 單一 JSON。
+    回傳是否已輸出（呼叫端據此決定分析提示要不要自行輸出）。
     """
     try:
         matched = _has_track_closing(prompt)
     except Exception as exc:  # fail-open：提示判定失敗不得阻擋派發
         sys.stderr.write(f"[agent-dispatch-validation] 收尾提示判定失敗，已放行: {exc}\n")
         logger.error("收尾提示判定失敗（fail-open 放行）: %s", exc)
-        return
+        return False
     if not matched:
-        return
+        return False
+    context = _WORKTREE_COMPLETE_WARNING
+    if extra_context:
+        context = context + "\n\n" + extra_context
     # 只提醒，不帶 permissionDecision：allow 會略過平台的權限提示，等於代用戶核可
     output = {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
-            "additionalContext": _WORKTREE_COMPLETE_WARNING,
+            "additionalContext": context,
         }
     }
     print(json.dumps(output, ensure_ascii=False, indent=2))
     logger.info("提示：worktree 派發 prompt 含收尾類子命令，收尾應止於 track commit")
+    return True
+
+
+# 分析先行提示：目標 IMP 票分析章節仍為 placeholder 時提示 PM（非阻擋）。
+# 字樣清單只收已觀測的 prompt 措辭（子字串比對、英文字母不分大小寫）。
+TICKET_CLI_PROHIBITION_PHRASES = (
+    "不要呼叫 ticket", "不呼叫 ticket", "不得呼叫 ticket",
+    "禁止 ticket CLI", "禁用 ticket CLI", "不跑 ticket 寫入",
+)
+
+_ANALYSIS_HINT = (
+    "[分析先行提示] 票 {ticket_id} 的 {section} 仍是 placeholder。代理人第一次寫產品檔時會被 "
+    "analysis-before-edit-checkpoint 擋下，須先以 ticket track append-log {ticket_id} --section "
+    "\"{section}\" \"<內容>\" 補寫。可在派發前由 PM 先填，或保留由代理人開工時補寫。"
+    "本訊息為提示（非阻擋），派發將繼續進行。"
+)
+_ANALYSIS_CONFLICT_HINT = (
+    "[分析先行提示：與 prompt 互斥] 票 {ticket_id} 的 {section} 仍是 placeholder，"
+    "而 prompt 含「{phrase}」。代理人第一次寫產品檔時會被 analysis-before-edit-checkpoint 擋下，"
+    "又不能以 ticket CLI 補寫，會一開工就停手。請在派發前由 PM 先填："
+    "ticket track append-log {ticket_id} --section \"{section}\" \"<內容>\"。"
+    "本訊息為提示（非阻擋），派發將繼續進行。"
+)
+
+
+def _analysis_ticket_root() -> Path:
+    """票面所在根：主 checkout（worktree 內的票面副本可能落後）；解析失敗用專案根。"""
+    project_root = get_project_root()
+    return get_main_checkout_root(project_root) or Path(project_root)
+
+
+def _first_prohibition_phrase(prompt: str) -> Optional[str]:
+    lowered = prompt.lower()
+    for phrase in TICKET_CLI_PROHIBITION_PHRASES:
+        if phrase.lower() in lowered:
+            return phrase
+    return None
+
+
+def _analysis_pending_hint(prompt, ticket_ids, logger) -> Optional[str]:
+    """prompt 第一個票號的 IMP 票分析章節仍為 placeholder 時回傳提示文字，否則 None。
+
+    判定與 checkpoint hook 共用 pending_section。任何例外都放行（fail-open）。
+    """
+    try:
+        # 匯入放在 try 內：ticket_system 無法匯入時只少一則提示，不讓整支守衛失效
+        skill_root = str(Path(__file__).resolve().parents[1])
+        if skill_root not in sys.path:
+            sys.path.append(skill_root)
+        from ticket_system.lib.analysis_section import pending_section
+
+        if not ticket_ids:
+            return None
+        ticket_id = ticket_ids[0]
+        root = _analysis_ticket_root()
+        path = find_ticket_file(ticket_id, root, logger)
+        if path is None:
+            return None
+        fm = parse_ticket_frontmatter(path, logger) or {}
+        pending = pending_section(path, fm, logger)
+        if pending is None:
+            return None
+        section = pending[0]
+        phrase = _first_prohibition_phrase(prompt)
+        logger.info("分析先行提示：票 %s 章節 %s 為 placeholder，互斥=%s", ticket_id, section, bool(phrase))
+        if phrase:
+            return _ANALYSIS_CONFLICT_HINT.format(ticket_id=ticket_id, section=section, phrase=phrase)
+        return _ANALYSIS_HINT.format(ticket_id=ticket_id, section=section)
+    except Exception as exc:  # fail-open：提示判定失敗不得阻擋派發
+        sys.stderr.write(f"[agent-dispatch-validation] 分析提示判定失敗，已放行: {exc}\n")
+        logger.error("分析提示判定失敗（fail-open 放行）: %s", exc)
+        return None
+
+
+def _emit_analysis_hint(hint: str) -> None:
+    """單獨輸出分析先行提示（只含 hookEventName 與 additionalContext，不帶 permissionDecision）。"""
+    output = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": hint}}
+    print(json.dumps(output, ensure_ascii=False, indent=2))
 
 
 # Ticket ID 偵測：完整 ID、短 ID、子任務 ID 等格式
@@ -1489,11 +1573,17 @@ def main() -> int:
         )
         return 0
 
+    # (1.6) 分析先行提示（非阻擋）：目標 IMP 票分析章節仍為 placeholder
+    #       唯讀派發不寫產品檔，已於 (1.5) 放行，不提示
+    analysis_hint = _analysis_pending_hint(prompt, ticket_ids, logger)
+
     # (2) 已使用 worktree → 放行（先於 ARCH-015，log 才記為 worktree 放行）
     #     涵蓋：主 repo .claude/ + 非 .claude/ + worktree
     #           僅非 .claude/ + worktree、僅主 repo .claude/ + worktree
     if isolation == "worktree":
-        _emit_worktree_complete_warning(prompt, logger)
+        printed = _emit_worktree_complete_warning(prompt, logger, extra_context=analysis_hint)
+        if analysis_hint and not printed:
+            _emit_analysis_hint(analysis_hint)
         logger.info("通過：%s 使用 worktree 隔離", subagent_type)
         return 0
 
@@ -1505,6 +1595,8 @@ def main() -> int:
             "（main_claude=%s external=%s other=%s）",
             subagent_type, has_main_repo_claude, has_external_claude, has_other,
         )
+        if analysis_hint:
+            _emit_analysis_hint(analysis_hint)
         return 0
 
     # (3) 僅主 repo .claude/ 且無其他路徑 → 放行（ARCH-015 豁免 worktree）
@@ -1514,6 +1606,8 @@ def main() -> int:
             "放行：%s 目標僅在主 repo .claude/（ARCH-015 豁免 worktree）",
             subagent_type,
         )
+        if analysis_hint:
+            _emit_analysis_hint(analysis_hint)
         return 0
 
     # (4) 其餘情況（has_other 無 worktree、空 prompt 無 worktree）→ 阻擋

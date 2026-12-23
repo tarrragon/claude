@@ -37,6 +37,13 @@ from ticket_system.lib.tdd_sequence import suggest_tdd_sequence
 from ticket_system.lib.ui_constants import SEPARATOR_PRIMARY
 from ticket_system.lib.file_conflict import where_files as _where_files
 from ticket_system.lib.file_conflict import write_files as _write_files
+from ticket_system.lib.managed_subsections import (
+    CLI_MANAGED_H3_HEADINGS,
+    CREATE_GENERATED_H3_HEADINGS,
+    find_h3_subsection,
+)
+from ticket_system.lib.section_locator import find_section
+from ticket_system.lib.ticket_validator import _is_placeholder
 
 
 def extract_where_files(ticket_data: Optional[Dict[str, Any]]) -> List[str]:
@@ -109,6 +116,9 @@ def print_create_checklist(
 
     # 變更 5：strategy 完整度檢查（PC-040 引導）
     _print_strategy_completeness_check(new_ticket)
+
+    # ANA 分析章節仍是佔位時，提示當下補寫查證結果
+    _print_ana_problem_analysis_hint(ticket_id, new_ticket)
 
     # SRP 偵測
     if new_ticket:
@@ -306,6 +316,34 @@ def _print_cognitive_load_assessment(
         print(format_warning(
             CreateMessages.COGNITIVE_LOAD_FILE_THRESHOLD_WARNING,
             threshold=COGNITIVE_LOAD_FILE_THRESHOLD
+        ))
+
+
+def _strip_cli_generated_subsections(section_content: str) -> str:
+    """移除 CLI 自動寫入的 H3 子節（查重紀錄等），留下人寫內容與佔位。"""
+    for heading in (*CLI_MANAGED_H3_HEADINGS, *CREATE_GENERATED_H3_HEADINGS):
+        subsection = find_h3_subsection(section_content, heading)
+        if subsection:
+            start, _, end, _ = subsection
+            section_content = section_content[:start] + section_content[end:]
+    return section_content
+
+
+def _print_ana_problem_analysis_hint(
+    ticket_id: str,
+    new_ticket: Optional[Dict[str, Any]],
+) -> None:
+    """ANA 票的 Problem Analysis 仍是佔位時，提示以 append-log 補寫（不阻擋）。"""
+    if not new_ticket or new_ticket.get("type") != "ANA":
+        return
+
+    section = find_section(new_ticket.get("_body") or "", "Problem Analysis")
+    if not section.found:
+        return
+
+    if _is_placeholder(_strip_cli_generated_subsections(section.content)):
+        print(format_msg(
+            CreateMessages.ANA_PROBLEM_ANALYSIS_PLACEHOLDER_HINT, ticket_id=ticket_id
         ))
 
 

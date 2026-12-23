@@ -168,7 +168,7 @@ PM 填寫三份 UC 的 GWT 場景，更新 traceability 映射（spec FR → UC 
 判準依據句：
   SKILL.md Step 4.5 順序表：1 i18n、2 design-system、3 UX 審查、
     3.5（銜接，不計入四塊）元件契約、4 元件庫
-  SKILL.md Step 4.5 PM 工作句：「i18n 與 design-system 可並行；……
+  references/step-details.md〈Step 4.5：地基波〉PM 工作句：「i18n 與 design-system 可並行；……
     元件契約依賴 UX 審查；元件庫依賴前三塊與元件契約為 blockedBy」
 ```
 

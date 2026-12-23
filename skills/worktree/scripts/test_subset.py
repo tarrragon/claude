@@ -33,7 +33,10 @@ _SKIP_DIRS = {".git", ".venv", "node_modules", "worktrees", ".dart_tool", "build
 
 TEST_SUBSET_IMPORT_DEPTH = 2
 _SOURCE_SCAN_ROOT = ".claude"
-_PY_IMPORT = re.compile(r"^\s*(?:from\s+([.\w]+)\s+import\s+([^\n#]+)|import\s+([^\n#]+))", re.MULTILINE)
+# from 匯入的名稱可為多行括號（內含註解）、反斜線續行或單行
+_PY_IMPORT = re.compile(
+    r"^\s*(?:from\s+([.\w]+)\s+import\s+(\((?:[^()#]|#[^\n]*\n)*\)|(?:\\\n|[^\n#])+)|import\s+([^\n#]+))", re.MULTILINE)
+_IMPORT_NOISE = re.compile(r"#[^\n]*|[()\\]")
 
 
 def scan_sources(root: str, read_text: Optional[Callable[[Path], str]] = None) -> tuple:
@@ -78,7 +81,7 @@ def _parse_imports(text: str, path: str) -> set:
             mods.update(n for n in (i.strip().split(" as ")[0].strip() for i in m.group(3).split(",")) if n)
             continue
         src = m.group(1)
-        names = [n.strip().split(" as ")[0].strip(" ()") for n in m.group(2).replace("(", "").split(",")]
+        names = [n.split(" as ")[0].strip() for n in _IMPORT_NOISE.sub("", m.group(2)).split(",")]
         if src.startswith("."):
             dots = len(src) - len(src.lstrip("."))
             rest = src.lstrip(".")
@@ -191,14 +194,18 @@ def select_test_files(changed_paths: list, root: str, depth: Optional[int] = TES
 def main(argv: Optional[list] = None) -> int:
     """本機命令入口：輸入改動路徑（repo 相對），逐行輸出 select_test_files 選中的測試檔。"""
     import argparse
+    import sys
 
     parser = argparse.ArgumentParser(description="列出合併閘門會為這些改動路徑選中的測試檔")
     parser.add_argument("paths", nargs="+", help="改動檔（repo 相對路徑）")
     parser.add_argument("--root", default=".", help="repo 根目錄（預設當前目錄）")
     parser.add_argument("--depth", type=int, default=TEST_SUBSET_IMPORT_DEPTH, help="匯入遞移層數（預設同閘門）")
     args = parser.parse_args(argv)
-    for path in select_test_files(args.paths, args.root, depth=args.depth):
+    selected = select_test_files(args.paths, args.root, depth=args.depth)
+    for path in selected:
         print(path)
+    if not selected:
+        sys.stderr.write("選中 0 個測試檔；合併閘門遇到 0 檔會退回該套件的全套件，不是免跑\n")
     return 0
 
 

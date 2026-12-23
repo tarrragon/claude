@@ -150,11 +150,10 @@ PM 收尾步驟與身份：
 
 ```bash
 # 合併 worktree 分支並確認測試通過後，於主 checkout 執行
-ticket track set-who <ticket-id> --current rosemary-project-manager
 ticket track complete <ticket-id> --as rosemary-project-manager
 ```
 
-`set-who` 使 who.history 保留實作者與交接時間、Executing Agent 欄保留實作者，who.current 記錄收尾者。PM 只執行 complete，不代填自檢。身份做法的比較與依據見 `.claude/references/agent-definition-standard-details.md`〈隔離派發的收尾界線〉。上方「收尾義務標準段」與「收尾 --as 全覆蓋」章節的範例套用於隔離派發時，刪去末步 complete 即可。
+`complete --as rosemary-project-manager` 自動把 who.current 交接給 PM，原執行者與交接時間記入 who.history，Executing Agent 欄保留實作者。PM 只執行 complete，不代填自檢。身份做法的比較與依據見 `.claude/references/agent-definition-standard-details.md`〈隔離派發的收尾界線〉。上方「收尾義務標準段」與「收尾 --as 全覆蓋」章節的範例套用於隔離派發時，刪去末步 complete 即可。
 
 ---
 

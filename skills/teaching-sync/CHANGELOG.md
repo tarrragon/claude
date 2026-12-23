@@ -2,6 +2,12 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 3.2.0（2026-12-23）— `submit` 送件成功後附帶列出本專案既有送件的待回覆更正（issue 號與則數），指向 `/teaching-sync correct`。判定沿用 `scripts/correction.py`；0 則時不輸出，留言讀取失敗時 stderr 印「待回覆更正：未查」。此段不改變 `submit` 的結束碼，也不擋住回寫來源票；`--dry-run`、拒送與 gh 不可用時不查。
+
+**Version**: 3.1.0（2026-12-23）— 修正 `correct list` 在兩端共用同一個 gh 帳號時回報 0 則：待回覆改以回覆標記判定，不再比對作者帳號，也不再讀取 gh 登入帳號。`correct reply` 在機械掃描通過後，於留言結尾附一行 `<!-- teaching-sync:reply -->`；`list` 列出最後一則帶標記的留言之後、不帶標記的全部留言。相容行為：改版前發出的回覆不帶標記，改版後會被列為待回覆，再以 `reply` 回覆一次即帶標記。
+
+**Version**: 3.0.3（2026-12-23）— 〈`/teaching-sync submit`〉的觸發段標明讀者問句「讀者照文章重做，學得到嗎」以本節為正本，其他文件只引用。問句字面與送件流程不變。
+
 **Version**: 3.0.2 — 修正來源專案名的漏收與誤擋：掃描前對全文做 NFKC 正規化並移除零寬字元，改為全文比對（跨行可命中，行號取命中起點）；多詞專案名依分隔符與駝峰拆詞，詞間允許任意分隔或不分隔（`acme_shop`、`acme shop`、`AcmeShop`、`AcmeShopApp`、跨行、全形、零寬字元皆擋），單一詞以詞界比對。新增來源專案名判定：材料位於 cwd 以外的 repo 時須 `--project-name`，並把該 repo 的名稱一併收進掃描；自動偵測到單一詞名稱（`app`、`claude` 等）時須 `--project-name`，指定後不再自動套用單一詞。主 checkout 名改以 `rev-parse --git-common-dir` 相對輸出解析，不再依賴 git 2.31 才有的 `--path-format`，取不到時寫 stderr；實際收集到的名稱印在 stderr。`correct` 共用同一套名稱比對；其來源專案名判定（cwd 與單一詞）尚未接入，已另建票追蹤。
 
 **Version**: 3.0.1 — 修正送件機械掃描漏擋七類：邊界改用 ASCII 字元類別（Python `\b` 與 `\w` 在中文緊鄰時落空，ticket ID 與 `tarrragon/<repo>` 緊鄰中文即漏擋）；blog 豁免改為 blog 之後不得再接名稱字元（`tarrragon/blog-private` 原被當成 blog 放行）；本機路徑補 `/private/`、`/opt/`、`/Volumes/`、`/mnt/`、`~/` 與 Windows 磁碟路徑，並排除 URL 路徑段（`example.com/home/...`）；repo 名補 gitlab、bitbucket、codeberg 等託管主機與 `git.`／`gitlab.` 開頭的自架主機，以及帶 `.git` 或 `#N` 的裸 owner/repo；新增 user@host（排除 `foo@latest`、`checkout@v4` 等版本標記）與 SSH URL 規則。不帶 `.git`／`#N` 的裸 owner/repo 不判定：與散文的「A/B」寫法同形。`correct` 共用同一套掃描，一併收緊。

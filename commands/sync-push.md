@@ -18,11 +18,17 @@ description: 推送 .claude 配置到獨立 repo (https://github.com/tarrragon/c
 
 腳本在推送前（含 `--dry-run`）讀專案根目錄 `CLAUDE.md`，判定推送者角色並印出（角色定義見 `.claude/skills/framework-issue/references/escalation-flow.md`〈角色：主控方與 consumer〉）：
 
-- `master`：`CLAUDE.md` 含「本 repo／本專案 是／為 (框架的)主控方」宣告，照常進行。
-- `consumer`：無該宣告。exit 1，不 clone、不建 commit、不打 tag。
-- `unknown`：`CLAUDE.md` 缺檔或讀不了。fail-closed，同 consumer 處置。
+- `master`：`CLAUDE.md` 第一行是 `<!-- claude-framework-role: master -->`（常數 `MASTER_ROLE_MARKER`，定義在 `.claude/lib/framework_role.py`），照常進行。這行標記供工具判定角色；內文的散文宣告不決定角色。
+- `consumer`：第一行不是該標記。exit 1，不 clone、不建 commit、不打 tag。
+- `unknown`：`CLAUDE.md` 缺檔或不是 UTF-8。fail-closed，同樣 exit 1。
 
-被拒時的處置：consumer 回報框架問題走 framework-issue（建 issue 或 observe 附加既有 issue，附 `.claude/VERSION`）；宣告為某 skill 開發上游的 consumer 改用 `skill-sync push`。dry-run 在非主控方只印判定與「正式推送會被擋」，不連線發佈庫。
+被拒時的處置（拒絕說明印在 stderr）：
+
+- 確為主控方但第一行缺標記：判定行會提示缺標記，加上標記後重跑。
+- `unknown`：確認 `CLAUDE.md` 存在且為 UTF-8 後重跑。
+- consumer：回報框架問題走 framework-issue（建 issue 或 observe 附加既有 issue，附 `.claude/VERSION`）；宣告為某 skill 開發上游的 consumer 改用 `skill-sync push`。
+
+dry-run 在非主控方只印判定與「正式推送會被擋」，exit 1，不連線發佈庫。
 
 ## 檢查清單
 

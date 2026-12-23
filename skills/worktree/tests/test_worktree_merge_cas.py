@@ -370,6 +370,99 @@ class TestExemptRetryReusesCheck:
         assert log.count("[merge-cas] 豁免推進重試") == 2
 
 
+RELAY_HEADER = "[worktree merge] reference-transaction 輸出："
+GUARD_WARNING = "[test-guard] 提醒：命中 1 項 WARN 級發現"
+
+
+def install_ref_hook(repo, body):
+    hook = repo / ".git" / "hooks" / "reference-transaction"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(f'#!/bin/sh\n[ "$1" = prepared ] || exit 0\n{body}\n', encoding="utf-8")
+    hook.chmod(0o755)
+
+
+WARN_HOOK = f"echo '{GUARD_WARNING}' >&2\nexit 0"
+SILENT_HOOK = "exit 0"
+
+
+class TestGuardStderrRelay:
+    """合併成功時印出 update-ref 期間 reference-transaction hook 的 stderr（真實 git hook）。"""
+
+    @staticmethod
+    def _branches(repo, names):
+        for name in names:
+            git(repo, "checkout", "-b", name, "main")
+            commit_file(repo, f"{name}.txt", f"{name}\n", f"add {name}")
+        git(repo, "checkout", "main")
+
+    @staticmethod
+    def _batch(repo, names):
+        items = [mc.BatchItem(n, git(repo, "rev-parse", n), f"Merge {n}") for n in names]
+        return mc.BatchHooks(collect=lambda: items)
+
+    @staticmethod
+    def _print(repo, monkeypatch, capsys, outcome):
+        monkeypatch.setattr(wm, "_main_root", lambda: str(repo))
+        capsys.readouterr()
+        rc = wm._print_merge_outcome(outcome, "T")
+        return rc, capsys.readouterr().out
+
+    @pytest.mark.parametrize("followers", [[], ["t2"]], ids=["single", "batch"])
+    @pytest.mark.parametrize("hook,relayed", [(WARN_HOOK, True), (SILENT_HOOK, False)],
+                             ids=["warn", "silent"])
+    def test_relay_follows_hook_output(self, repo, monkeypatch, capsys, followers, hook, relayed):
+        self._branches(repo, ["t1", *followers])
+        batch = self._batch(repo, followers) if followers else None
+        install_ref_hook(repo, hook)
+
+        out = wm.merge_branch_cas("t1", repo=str(repo), batch=batch)
+        rc, text = self._print(repo, monkeypatch, capsys, out)
+
+        assert out.ok and rc == 0
+        for name in ["t1", *followers]:
+            assert (repo / f"{name}.txt").exists()
+        assert (f"{RELAY_HEADER}\n{GUARD_WARNING}\n" in text) is relayed
+        assert (RELAY_HEADER in text) is relayed
+
+    def test_batch_with_several_writes_relays_each_in_order(self, repo, monkeypatch, capsys):
+        """紅燈分支把一批拆成兩次寫入：標頭一次，兩次寫入的輸出依序串接。"""
+        self._branches(repo, ["t1", "bad", "t3"])
+        batch = self._batch(repo, ["bad", "t3"])
+        install_ref_hook(repo, "echo run >> .git/hook-runs\n"
+                               "echo \"write $(wc -l < .git/hook-runs | tr -d ' ')\" >&2\nexit 0")
+
+        def red_with_bad(commit, ref, old, attempt):
+            tree = git(repo, "ls-tree", "--name-only", commit).splitlines()
+            return mc.CheckResult("bad.txt" not in tree, "紅燈")
+
+        out = wm.merge_branch_cas("t1", repo=str(repo), pre_merge_check=red_with_bad, batch=batch)
+        rc, text = self._print(repo, monkeypatch, capsys, out)
+
+        assert out.ok and rc == 0
+        assert (repo / "t3.txt").exists() and not (repo / "bad.txt").exists()
+        assert f"{RELAY_HEADER}\nwrite 1\nwrite 2\n" in text
+        assert text.count(RELAY_HEADER) == 1
+
+    def test_hook_rejection_output_unchanged(self, repo, monkeypatch, capsys):
+        self._branches(repo, ["t1"])
+        before = head(repo)
+        install_ref_hook(repo, "echo '[test-guard] 阻擋' >&2\nexit 1")
+
+        out = wm.merge_branch_cas("t1", repo=str(repo))
+        rc, text = self._print(repo, monkeypatch, capsys, out)
+
+        assert not out.ok and rc == 1
+        assert head(repo) == before
+        assert "[test-guard] 阻擋" in text
+        assert RELAY_HEADER not in text
+
+    def test_batch_follower_prints_no_relay(self, repo, monkeypatch, capsys):
+        """跟隨者行程沒有執行 update-ref，輸出只出現在領導者行程。"""
+        rc, text = self._print(repo, monkeypatch, capsys,
+                               mc.MergeOutcome(True, commit_sha="abc123", via="批次 b9"))
+        assert rc == 0 and RELAY_HEADER not in text
+
+
 class TestExemptWallClockStartsAfterFirstExempt:
     """豁免牆鐘自第一次 retry_exempt 後起算，第一次嘗試（含合併前檢查）不計入（3.9.0-W1-479）。"""
 

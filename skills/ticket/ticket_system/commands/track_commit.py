@@ -20,18 +20,25 @@ if __name__ == "__main__":
 
 
 import argparse
+import importlib.util
 import json
+import logging
 import os
 import re
 import subprocess
+import sys
 from collections import Counter
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from contextlib import contextmanager
+from pathlib import Path
+from types import ModuleType
+from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from ticket_system.lib.commit_attribution import apply_attribution
 from ticket_system.lib.file_conflict import files_intersect, parse_file_intent, write_files
 from ticket_system.lib.git_ops import (
     FAILURE_CAS,
     FAILURE_GIT_STEP,
+    FAILURE_HOOK_REJECTED,
     AppendSpec,
     commit_files_isolated,
 )
@@ -57,6 +64,22 @@ CRITERIA_REJECTION_GUIDANCE = (
     "[NEXT] 此為範圍判準拒絕，不得改走 fallback（裸 git commit）；"
     "請停手回報 PM，以 set-where 補宣告，或從輸入移除該檔案後重跑本命令。"
 )
+# 事件層守衛中止：同屬判準性，但處置不是補 where.files 宣告，故另設指引。
+# 須對兩種來源都成立：內容檢查命中、合併閘門持有名額。
+HOOK_REJECTION_GUIDANCE = (
+    "[NEXT] 提交被事件層守衛中止；不得改走 fallback，也不要原樣立即重跑；"
+    "依上方守衛訊息處置後重新提交（內容被拒時修正內容，合併閘門持有名額時等名額釋放）。"
+)
+# 提交前檢查（hook 測試、tracking_schema）擋下：同屬判準性，處置是修正內容。
+GATE_REJECTION_GUIDANCE = (
+    "[NEXT] 提交前檢查未通過，未提交；不得改走 fallback（裸 git commit），"
+    "也不要原樣重跑；依上方訊息修正後重新提交。"
+)
+HOOK_TEST_GATE = ".claude/hooks/hooks-test-gate-hook.py"
+SCHEMA_GATE = ".claude/hooks/tracking-schema-json-staleness-guard-hook.py"
+SCHEMA_SOURCE = ".claude/skills/doc/doc_system/core/tracking_schema.py"
+_HOOK_FILE_RE = re.compile(r"\.claude/hooks/([\w.\-]+\.py)")
+GUARD_RELAY_HEADER = "[track commit] reference-transaction 輸出："
 # 環境性失敗：隔離索引機制本身故障，範圍判準已通過。
 ENVIRONMENT_FAILURE_GUIDANCE = (
     "[NEXT] 此為環境性失敗；請先重跑本命令（index.lock／HEAD 競爭通常重跑即成功），"
@@ -340,6 +363,104 @@ def _split_shared_append_files(
     return paths, appends
 
 
+def _load_gate_module(rel: str, repo_root: str) -> Optional[ModuleType]:
+    """以檔案路徑載入 repo_root 內的 hook 模組；檔案不存在時印一行並回傳 None。"""
+    path = os.path.join(repo_root, rel)
+    if not os.path.isfile(path):
+        sys.stderr.write(f"[track commit] {rel} 不存在，略過該項提交前檢查\n")
+        return None
+    name = "track_commit_gate_" + re.sub(r"\W", "_", os.path.basename(rel)[:-3])
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@contextmanager
+def _working_directory(path: str) -> Iterator[None]:
+    """暫時切到 path。ticket shim 的行程 cwd 是 skill 目錄，hook 測試須在專案根執行。"""
+    previous = os.getcwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(previous)
+
+
+def _hook_test_block(files: List[str], repo_root: str) -> Optional[str]:
+    """清單含 `.claude/hooks/` 直接子層的 *.py 時跑其對應測試；應阻擋時回傳訊息。
+
+    判定無法執行（載入失敗、例外）時 fail-closed：無法驗證等同未通過。
+    """
+    touched = {
+        m.group(1) for f in files
+        if (m := _HOOK_FILE_RE.fullmatch(f)) and os.path.isfile(os.path.join(repo_root, f))
+    }
+    if not touched:
+        return None
+    try:
+        gate = _load_gate_module(HOOK_TEST_GATE, repo_root)
+        if gate is None:
+            return None
+        logger = gate.setup_hook_logging(gate.HOOK_NAME)
+        logger.info("track commit 呼叫判定：%s", sorted(touched))
+        with _working_directory(repo_root):
+            blocked, message = gate.evaluate_touched_hooks(touched, repo_root, logger)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 — 無法驗證等同未通過，原因隨阻擋訊息印出
+        return f"hook 測試的判定無法執行，無法驗證等同未通過：{type(exc).__name__}: {exc}"
+    if blocked:
+        return message
+    if message:
+        sys.stderr.write(message + "\n")
+    return None
+
+
+def _schema_block(files: List[str], repo_root: str) -> Optional[str]:
+    """清單含 tracking_schema.py 時比對 JSON 是否過期；應阻擋時回傳訊息。
+
+    預期值無法計算、判定無法執行時 fail-open：放行並在 stderr 印原因。
+    """
+    if SCHEMA_SOURCE not in files:
+        return None
+    # hook 的 logger 只把 CRITICAL 送 stderr；放行原因是 WARNING，另掛輸出
+    relay = logging.StreamHandler(sys.stderr)
+    relay.setLevel(logging.WARNING)
+    relay.setFormatter(logging.Formatter("[track commit] %(message)s"))
+    try:
+        gate = _load_gate_module(SCHEMA_GATE, repo_root)
+        if gate is None:
+            return None
+        logger = gate.setup_hook_logging(gate.HOOK_NAME)
+        logger.info("track commit 呼叫判定：%s", SCHEMA_SOURCE)
+        logger.addHandler(relay)
+        try:
+            return gate.evaluate_schema_staleness(Path(repo_root), logger)
+        finally:
+            logger.removeHandler(relay)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 — 沿用原 hook 的 fail-open，原因寫 stderr
+        sys.stderr.write(
+            f"[track commit] tracking_schema 過期檢查無法執行，放行：{type(exc).__name__}: {exc}\n")
+        return None
+
+
+def _pre_commit_blocks(files: List[str], repo_root: str) -> List[str]:
+    """提交前檢查的阻擋訊息；全部通過或清單不含相關檔案時為空清單。
+
+    這兩類檔在 `git commit` 路徑由 PreToolUse hook 檢查；本命令不含該字面，
+    故以自己的檔案清單直接呼叫同一判定函式。
+    """
+    blocks = (_hook_test_block(files, repo_root), _schema_block(files, repo_root))
+    return [b for b in blocks if b]
+
+
+def _relay_guard_stderr(guard_stderr: str) -> None:
+    """提交成功時把 reference-transaction 的 stderr 全文轉印；無輸出時不印標頭。"""
+    if not guard_stderr.strip():
+        return
+    sys.stderr.write(f"{GUARD_RELAY_HEADER}\n{guard_stderr.rstrip()}\n")
+
+
 def execute_commit(args: argparse.Namespace, version: str) -> int:
     """`ticket track commit <ticket-id> -m <msg> -- <files>`：驗證 files
     為 where.files 寫入子集後，透過 commit_files_isolated 隔離提交。
@@ -477,6 +598,12 @@ def execute_commit(args: argparse.Namespace, version: str) -> int:
             return 1
         normalized_input = [own_md]
 
+    blocks = _pre_commit_blocks(normalized_input, repo_root)
+    if blocks:
+        print("[ERROR] 提交前檢查未通過，拒絕提交：\n" + "\n\n".join(blocks)
+              + "\n" + GATE_REJECTION_GUIDANCE)
+        return 1
+
     message, attribution_warning = apply_attribution(args.message, repo_root)
     if attribution_warning:
         print(attribution_warning)
@@ -488,6 +615,7 @@ def execute_commit(args: argparse.Namespace, version: str) -> int:
         print(f"[OK] 已提交 {result['commit_sha']}")
         for p in list(normalized_input) + list(append_lines):
             print(f"  - {p}")
+        _relay_guard_stderr(result.get("guard_stderr") or "")
         return 0
     if status == "empty":
         # 3-H 案 3：主倉庫 cwd 對 linked worktree 內的變更零感知，未帶
@@ -503,7 +631,10 @@ def execute_commit(args: argparse.Namespace, version: str) -> int:
         return 0
 
     print(f"[ERROR] 提交失敗：{result['error']}")
-    if classify_failure(result.get("failure_kind")) == FAILURE_CRITERIA:
+    failure_kind = result.get("failure_kind")
+    if failure_kind == FAILURE_HOOK_REJECTED:
+        print(HOOK_REJECTION_GUIDANCE)
+    elif classify_failure(failure_kind) == FAILURE_CRITERIA:
         print(CRITERIA_REJECTION_GUIDANCE)
     else:
         print(ENVIRONMENT_FAILURE_GUIDANCE)

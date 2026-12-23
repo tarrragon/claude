@@ -80,7 +80,7 @@
 
 | 派發類型 | isolation 值 | 派發前置 | 收尾指令 | 禁止事項 |
 |---------|-------------|---------|---------|---------|
-| 實作派發，`where.files` 含非豁免路徑 | `isolation: "worktree"`（`.claude/references/parallel-dispatch-worktree-details.md`〈風險分級表〉高風險列） | `git push origin main`（同檔〈worktree 派發注意事項〉worktree base 條；`.claude/references/agent-dispatch-template.md`〈worktree 派發 base 同步指引〉） | 代理人止於 `ticket track commit`（`--worktree`，只提交產品檔）並回報 PM，不執行 complete 與 finish；PM 合併並驗證後於主 checkout `set-who` 再 `complete`（template〈worktree 派發收尾指引：complete 由 PM 於合併後執行〉；`.claude/references/agent-dispatch-decision.md`〈isolation:worktree 派發的 complete 收尾限制〉）；PM 合入依本檔〈PM 側 worktree 合入與驗收三軸（強制）〉 | 不帶 isolation 派到共用主工作樹；代理人或 PM 在共用主工作樹切換或建立分支（下節） |
+| 實作派發，`where.files` 含非豁免路徑 | `isolation: "worktree"`（`.claude/references/parallel-dispatch-worktree-details.md`〈風險分級表〉高風險列） | `git push origin main`（同檔〈worktree 派發注意事項〉worktree base 條；`.claude/references/agent-dispatch-template.md`〈worktree 派發 base 同步指引〉） | 代理人止於 `ticket track commit`（`--worktree`，只提交產品檔）並回報 PM，不執行 complete 與 finish；PM 合併並驗證後於主 checkout 執行 `complete --as rosemary-project-manager`，who 交接由 complete 自動記錄（template〈worktree 派發收尾指引：complete 由 PM 於合併後執行〉；`.claude/references/agent-dispatch-decision.md`〈isolation:worktree 派發的 complete 收尾限制〉）；PM 合入依本檔〈PM 側 worktree 合入與驗收三軸（強制）〉 | 不帶 isolation 派到共用主工作樹；代理人或 PM 在共用主工作樹切換或建立分支（下節） |
 | 實作派發，`where.files` 全為豁免路徑 | 不帶（主 repo cwd，`agent-dispatch-validation-hook.py` 放行豁免路徑目標）；同時修改 `.claude/` 的派發數上限見 worktree-details〈`.claude/` 修改類並行數限 ≤ 2〉 | 無 | 代理人 `ticket track complete <id> --as <agent>`（主 repo cwd 維持原名） | 在共用主工作樹切換或建立分支（下節） |
 | 唯讀審查／分析派發 | 不帶；prompt 首行宣告 `Dispatch-Mode: readonly`（template〈唯讀派發豁免 worktree 強制〉） | 無 | 無 commit；PM 讀取報告後自行落地 | 寫入任何檔案；以 prompt 內文的審查類字眼代替首行宣告 |
 
@@ -112,6 +112,7 @@ PM 前台自己修改檔案時同樣適用本表的禁止事項：豁免路徑�
 - [ ] 檔案無重疊：各任務修改的檔案集合無交集
 - [ ] 測試無衝突：各任務的測試可獨立執行
 - [ ] 依賴無循環：任務之間無先後依賴關係
+- [ ] 跨票組合盤點已填完、沒有空格（見 task-splitting.md〈拆分後檢查清單〉E 小節；執行期才組成的平行批次也要做）；盤點出先後依賴的票分層派發，不放進同一個平行批次
 - [ ] 資源無競爭：不會同時存取相同外部資源
 - [ ] Wave 無跨越：所有任務屬於同一個 Wave
 - [ ] 目標檔案路徑在代理人可編輯範圍（見下方路徑權限）
@@ -447,7 +448,7 @@ Ticket 的 `what` / `how` 含以下任一特徵即屬於驗證類：
 
 ### PM 側 worktree 合入與驗收三軸（強制）
 
-本節定義 PM 收到 worktree 代理人 commit 回報（代理人止於 `ticket track commit`，尚未 complete）後的動作：合入四步、驗收三軸、失效處置；三軸通過後 PM 於主 checkout 執行 `ticket track set-who <id> --current rosemary-project-manager` 與 `ticket track complete <id> --as rosemary-project-manager`（理由：收尾時點在合併之前，票面領先程式碼，故 complete 移到合併並驗證之後）。代理人側的「在 worktree 內 `git merge main`」見 `.claude/references/agent-dispatch-template.md`〈worktree 派發 base 同步指引〉，本節不重複。**Why**：worktree 派發的分支以派發瞬間的 main 為基底，同批其他票與 PM 自己的提交會讓 main 持續前進，直接 fast-forward 必被拒；而代理人回報的「已完成」是記錄平面，票狀態與程式碼是否真的進了歷史要看 git。**Consequence**：不重併就 ff 會反覆被拒或誤走成 merge commit；只信回報會把停在工作區的完成狀態當成已落地，下一個 session 看到的是 in_progress。**Action**：
+本節定義 PM 收到 worktree 代理人 commit 回報（代理人止於 `ticket track commit`，尚未 complete）後的動作：合入四步、驗收三軸、失效處置；三軸通過後 PM 於主 checkout 執行 `ticket track complete <id> --as rosemary-project-manager`，who.current 由 complete 自動交接給 PM，原執行者與交接時間記入 who.history，Executing Agent 保留實作者（理由：收尾時點在合併之前，票面領先程式碼，故 complete 移到合併並驗證之後）。代理人側的「在 worktree 內 `git merge main`」見 `.claude/references/agent-dispatch-template.md`〈worktree 派發 base 同步指引〉，本節不重複。**Why**：worktree 派發的分支以派發瞬間的 main 為基底，同批其他票與 PM 自己的提交會讓 main 持續前進，直接 fast-forward 必被拒；而代理人回報的「已完成」是記錄平面，票狀態與程式碼是否真的進了歷史要看 git。**Consequence**：不重併就 ff 會反覆被拒或誤走成 merge commit；只信回報會把停在工作區的完成狀態當成已落地，下一個 session 看到的是 in_progress。**Action**：
 
 | 步驟 | 命令 | 說明 |
 |------|------|------|
@@ -572,7 +573,7 @@ Ticket 的 `what` / `how` 含以下任一特徵即屬於驗證類：
 | 6 | 驗收需要本線的分支先合併時，由本線自行合併，結果直接傳給驗收方 | `<skill>/SKILL.md` §1〈驗收需要他線的分支先合併〉 |
 | 7 | 非票面的修改一律在 worktree 做；閘門紅燈時先在 main 跑同一個失敗測試，判定是 main 既有回歸還是本分支造成 | `<skill>/SKILL.md` §3；`<skill>/references/shared-resources.md` §1、§4 |
 | 7a | 合併閘門持有名額期間，非票面檔推進 main 會被 reference-transaction 守衛擋下，被擋時等閘門釋放名額；主控通知暫停推送時同樣停推非票面 commit，至主控解除 | `<skill>/references/shared-resources.md` §1〈暫停推送的寫法〉；`.claude/hooks/git-ref-transaction-content-guard.py` |
-| 8 | 合併後在主 checkout 收尾 complete 時以 PM 身份申報（先 set-who，再 complete --as） | 本檔〈PM 側 worktree 合入與驗收三軸（強制）〉 |
+| 8 | 合併後在主 checkout 收尾 complete 時以 PM 身份申報（`complete --as rosemary-project-manager`，who 交接自動記錄） | 本檔〈PM 側 worktree 合入與驗收三軸（強制）〉 |
 | 9 | 階段收尾時在所持票寫〈階段收尾狀態〉並回報主控 | `<skill>/references/wrap-up-and-handoff.md` §1、§2 |
 | 10 | 主軸不變時（續做、轉階段、context 達門檻），收尾後在原 session `/clear`，不關閉重開 | `<skill>/references/session-naming.md` §1、§4 |
 | 11 | 寫有程式讀者的行（等用戶標記、等候標記、解除行）時守格式約定 | `<skill>/references/line-continuity.md` §2 |
@@ -602,7 +603,9 @@ Ticket 的 `what` / `how` 含以下任一特徵即屬於驗證類：
 
 ---
 
-**Last Updated**: 2026-12-22
+**Last Updated**: 2026-12-23
+**Version**: 4.44.0 - 〈並行安全檢查（強制）〉清單新增一項，指向 `task-splitting.md` E 小節的跨票組合盤點
+**Version**: 4.43.0 - 隔離派發收尾條文（〈派發位置判準〉worktree 列、〈PM 側 worktree 合入與驗收三軸〉、檢查表第 8 項）改為 PM 只執行 `complete --as rosemary-project-manager`，who 交接由 complete 自動記錄（用戶裁決，2026-12-22）
 **Version**: 4.42.0 - 〈主題層前置〉補一句：選主題與主題內先後依 `work-selection-priority.md`
 **Version**: 4.41.0 - 第 7a 條改由 reference-transaction 守衛強制：主張改為被擋時等閘門釋放名額，出處加守衛檔，〈第 7a 條與強制層的銜接〉改寫為已落地敘述（豁免範圍、逃生閥、豁免清單單一來源）
 **Last Updated**: 2026-12-04

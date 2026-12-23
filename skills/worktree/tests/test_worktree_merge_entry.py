@@ -94,6 +94,55 @@ class TestPreAcceptance:
         assert "hook 須合併後驗收" in log and "0.1.1-W9-002" in log
 
 
+class TestTicketStatusLine:
+    """驗證結果區塊的票狀態訊息依實際處置：沒有查票時不得寫 checked。"""
+
+    TICKET = "0.1.1-W9-002"
+    BRANCH = "feat/0.1.1-W9-002"
+
+    @pytest.fixture
+    def status_line(self, repo, monkeypatch, capsys):
+        """同一條分支以指定的入口合併一次，回傳票狀態那一行。"""
+        make_branch(repo, self.BRANCH, line_edit(9, "t9"))
+        base = git(repo, "rev-parse", "main")
+        monkeypatch.setattr(
+            wm, "get_worktree_list", lambda: [{"path": str(repo), "branch": self.BRANCH}])
+        monkeypatch.setattr(wm, "_query_ticket_status", lambda _t: "completed")
+        monkeypatch.setattr(wm, "_query_ticket_raw", lambda _t: "---\nid: x\n---\n")
+
+        def run(*args, **kwargs):
+            git(repo, "reset", "--hard", base)
+            git(repo, "clean", "-fdq")  # 前一次合併寫的日誌會使 working tree 檢查不通過
+            capsys.readouterr()
+            assert wm.cmd_merge(*args, **kwargs) == 0
+            lines = [ln for ln in capsys.readouterr().out.splitlines() if "Ticket 狀態：" in ln]
+            assert len(lines) == 1
+            return lines[0].strip()
+        return run
+
+    def test_ticket_id_with_status_query_prints_checked(self, status_line):
+        assert status_line(self.TICKET) == "Ticket 狀態：checked"
+
+    def test_pre_acceptance_prints_not_queried(self, status_line):
+        assert status_line(self.TICKET, pre_acceptance_reason="r") == "Ticket 狀態：未查（--pre-acceptance）"
+
+    def test_branch_prints_not_queried(self, status_line):
+        assert status_line(None, branch=self.BRANCH) == "Ticket 狀態：未查（--branch 不查票狀態）"
+
+    def test_branch_with_pre_acceptance_reports_branch(self, status_line):
+        """兩旗標並用時，不查票的原因是 --branch：拿掉 --pre-acceptance 也不會查。"""
+        assert status_line(None, branch=self.BRANCH, pre_acceptance_reason="r") == (
+            "Ticket 狀態：未查（--branch 不查票狀態）")
+
+    def test_three_entries_print_different_lines(self, status_line):
+        lines = {
+            status_line(self.TICKET),
+            status_line(self.TICKET, pre_acceptance_reason="r"),
+            status_line(None, branch=self.BRANCH),
+        }
+        assert len(lines) == 3
+
+
 class TestBehindBase:
     def test_behind_without_conflict_merges(self, repo, capsys):
         make_branch(repo, AGENT_BRANCH, line_edit(9, "agent9"))
@@ -120,6 +169,22 @@ class TestMergeMessage:
     def _body(self, repo):
         return git(repo, "log", "-1", "--format=%B", "main")
 
+    @pytest.fixture
+    def no_ticket_cli(self, monkeypatch):
+        """--branch 帶 --ticket 會比對 where.files：替換查票與改動檔，且不得啟動 ticket 子行程。"""
+        monkeypatch.setattr(wm, "_query_ticket_raw", lambda _t: "---\nid: x\n---\n")
+        monkeypatch.setattr(wm, "_branch_changed_files", lambda _b: [])
+        started = []
+        real_run = subprocess.run
+
+        def spy(cmd, *args, **kwargs):
+            if isinstance(cmd, (list, tuple)) and cmd and Path(str(cmd[0])).name == "ticket":
+                started.append(cmd)
+            return real_run(cmd, *args, **kwargs)
+        monkeypatch.setattr(subprocess, "run", spy)
+        yield
+        assert started == []
+
     def test_default_message_unchanged(self, repo):
         make_branch(repo, AGENT_BRANCH, line_edit(9, "agent9"))
 
@@ -132,7 +197,7 @@ class TestMergeMessage:
         assert wm.cmd_merge(None, branch=AGENT_BRANCH, message="merge(0.1.1-W9-002): 補測試") == 0
         assert self._body(repo) == "merge(0.1.1-W9-002): 補測試"
 
-    def test_ticket_composes_default_message_with_branch(self, repo):
+    def test_ticket_composes_default_message_with_branch(self, repo, no_ticket_cli):
         make_branch(repo, AGENT_BRANCH, line_edit(9, "agent9"))
 
         assert wm.cmd_merge(None, branch=AGENT_BRANCH, ticket="0.1.1-W9-002") == 0
@@ -149,7 +214,7 @@ class TestMergeMessage:
         assert wm.cmd_merge("0.1.1-W9-002") == 0
         assert self._body(repo) == "Merge branch 'feat/0.1.1-W9-002' (0.1.1-W9-002)"
 
-    def test_message_wins_over_ticket(self, repo):
+    def test_message_wins_over_ticket(self, repo, no_ticket_cli):
         make_branch(repo, AGENT_BRANCH, line_edit(9, "agent9"))
 
         assert wm.cmd_merge(None, branch=AGENT_BRANCH, ticket="0.1.1-W9-002", message="custom") == 0
@@ -166,7 +231,7 @@ class TestMergeMessage:
         assert wm.cmd_merge(None, branch=AGENT_BRANCH, message=msg) == 0
         assert self._body(repo) == msg
 
-    def test_cli_parses_message_and_ticket(self, repo, monkeypatch):
+    def test_cli_parses_message_and_ticket(self, repo, monkeypatch, no_ticket_cli):
         make_branch(repo, AGENT_BRANCH, line_edit(9, "agent9"))
         monkeypatch.setattr(
             sys, "argv",

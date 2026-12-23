@@ -33,16 +33,32 @@ if __name__ == "__main__":
 
 
 import argparse
-import contextlib
-import io
+import json
 import re
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import List, Optional
 
-from ticket_system.commands.track_dispatch_readiness import execute_dispatch_readiness
-from ticket_system.commands.track_dispatch_validate import execute_dispatch_validate
+from ticket_system.commands.track_dispatch_readiness import collect_readiness_items
+from ticket_system.commands.track_dispatch_validate import (
+    check_section_present,
+    collect_validate_items,
+)
+from ticket_system.commands.track_prepared import DECISION_LOG_FILENAME
+from ticket_system.constants import STATUS_PENDING
+from ticket_system.lib.dispatch_common import PrecheckItem, exit_code_for
+from ticket_system.lib.paths import get_project_root, get_ticket_state_root
+from ticket_system.lib.precondition import _resolve_hook_logs_dir
+from ticket_system.lib.prepared_state import (
+    OUTDATED_REASON_TEXT,
+    STATE_INVALID,
+    STATE_NONE,
+    STATE_OUTDATED,
+    STATE_UNKNOWN,
+    PreparedState,
+    evaluate_prepared_state,
+)
 from ticket_system.lib.file_conflict import write_files
 from ticket_system.lib.dispatch_skeleton import (
     GATE_DECLARATION_PATH,
@@ -50,6 +66,7 @@ from ticket_system.lib.dispatch_skeleton import (
     entry_commands_for_files,
     gate_check_commands,
     DRY_RUN_WATERMARK,
+    HOOK_CLOSING_PREREQ_CONTENT,
     HOOK_TICKET_REMINDER,
     SKELETON_TEMPLATE_NORMAL,
     SKELETON_TEMPLATE_REVIEW,
@@ -84,6 +101,7 @@ _CHECKOUT_ROOT = Path(__file__).resolve().parents[5]
 # （不依賴 filelock，hooks 也從那裡匯入）；此處匯入以維持既有引用。
 from ticket_system.lib.managed_subsections import (  # noqa: E402
     CLI_MANAGED_H3_HEADINGS,
+    CLOSING_PREREQ_SECTION,
     COMMIT_SECTION_HEADING,
     DISPATCH_LOG_SECTION,
     find_h3_subsection as _find_h3_subsection,
@@ -141,6 +159,8 @@ def _build_skeleton(args: argparse.Namespace, test_entries=(), gate_checks=()) -
         test_entries=test_entries,
         gate_checks=gate_checks,
         ticket_type=getattr(args, "_ticket_type", "") or "",
+        closing=getattr(args, "closing", None) or "complete",
+        has_context_bundle=getattr(args, "_has_context_bundle", True),
     )
 
 
@@ -212,15 +232,16 @@ def _append_dispatch_note(body: str, note: str) -> str:
     return body[:section_start] + updated_section + body[section_end:]
 
 
-def _ensure_commit_section(body: str, content: str) -> str:
-    """確保「## Problem Analysis」下含「### Commit 規範」子節，內容**冪等
-    覆寫**為 `content`（通常是 `STAGING_PHRASE_AGENT` 全文）。
+def _ensure_managed_section(body: str, heading: str, content: str) -> str:
+    """確保「## Problem Analysis」下含「### {heading}」子節，內容**冪等
+    覆寫**為 `content`。用於「Commit 規範」（`STAGING_PHRASE_AGENT` 全文）與
+    「結案前提」（`HOOK_CLOSING_PREREQ_CONTENT`）。
 
     與 `_append_dispatch_note` 的差異：後者每次 dispatch 累加一筆帶時間戳的
     暫態紀錄；本函式維護的是單一固定區塊，每次呼叫覆寫為最新內容，不隨
-    dispatch 次數增長，代理人 `ticket track full` 讀取到的永遠是與
-    `STAGING_PHRASE_AGENT` 常數同步的全文（骨架瘦身後，骨架本體只留短版
-    指標句指向本節，見 `STAGING_PHRASE_AGENT_PROMPT`）。
+    dispatch 次數增長，代理人 `ticket track full` 讀取到的永遠是與常數同步
+    的全文（骨架瘦身後，骨架本體只留短版指標句，見
+    `STAGING_PHRASE_AGENT_PROMPT`）。
 
     Returns:
         更新後的 body；若既有內容已與 `content` 相同則原樣回傳（呼叫端可用
@@ -231,7 +252,7 @@ def _ensure_commit_section(body: str, content: str) -> str:
         separator = "" if body.endswith("\n\n") else ("\n" if body.endswith("\n") else "\n\n")
         new_block = (
             f"{separator}## {PARENT_SCHEMA_SECTION}\n\n"
-            f"### {COMMIT_SECTION_HEADING}\n\n{content}\n\n---\n\n"
+            f"### {heading}\n\n{content}\n\n---\n\n"
         )
         return body.rstrip("\n") + "\n\n" + new_block.lstrip("\n")
 
@@ -239,36 +260,114 @@ def _ensure_commit_section(body: str, content: str) -> str:
     section_end = parent_match.end
     section_content = parent_match.content
 
-    sub_match = _find_h3_subsection(section_content, COMMIT_SECTION_HEADING)
+    sub_match = _find_h3_subsection(section_content, heading)
     if sub_match:
         sub_start, _sub_content_start, sub_end, existing_text = sub_match
-        new_sub = f"### {COMMIT_SECTION_HEADING}\n\n{content}\n"
+        new_sub = f"### {heading}\n\n{content}\n"
         if existing_text.rstrip("\n") == new_sub.rstrip("\n"):
             return body  # 內容未變，不需重寫（避免無變更也觸發 save）
         updated_content = section_content[:sub_start] + new_sub + section_content[sub_end:]
     else:
-        updated_content = section_content.rstrip("\n") + f"\n\n### {COMMIT_SECTION_HEADING}\n\n{content}\n"
+        updated_content = section_content.rstrip("\n") + f"\n\n### {heading}\n\n{content}\n"
 
     updated_section = body[section_start:parent_match.content_start] + updated_content
     return body[:section_start] + updated_section + body[section_end:]
 
 
-def _run_precheck_exit_codes(ticket_id: str, version: str) -> Tuple[int, int]:
-    """派發前內部呼叫 dispatch-readiness／dispatch-validate，取其 exit code
-    供落派發日誌（3-F M-5：使〈派發前檢查順序〉在票面留下痕跡，PM 不需
-    另跑）。兩命令自身的診斷輸出以 devnull 靜音，僅取 exit code——完整
-    診斷內容 PM 仍可用 `ticket track dispatch-readiness` /
-    `dispatch-validate` 另行查看。
+_RELAYED_STATUSES = ("fail", "warn")
 
-    兩命令皆為唯讀診斷（不修改票、不觸發 file_lock），故可在
-    `execute_dispatch` 既有的 `with file_lock(ticket_path)` 區塊內安全
-    呼叫，不構成鎖重入。
+
+def _collapse_newlines(text: str) -> str:
+    """換行收成單一空格，確保一項只佔一行（避免內文形成假的項目行）。"""
+    return " ".join(text.splitlines())
+
+
+def _relay_precheck_items(
+    ticket_id: str,
+    readiness_items: List[PrecheckItem],
+    validate_items: List[PrecheckItem],
+) -> None:
+    """把前置檢查的 fail、warn 項轉述到 stderr（info、pass 不轉述；無項目不輸出）。
+
+    走 stderr：stdout 是要整段貼入 prompt 的骨架，不能混入其他行。
+    fail 在前、warn 在後，同級依清單順序。
     """
-    precheck_args = argparse.Namespace(ticket_id=ticket_id)
-    with contextlib.redirect_stdout(io.StringIO()):
-        readiness_code = execute_dispatch_readiness(precheck_args, version)
-        validate_code = execute_dispatch_validate(precheck_args, version)
-    return readiness_code, validate_code
+    relayed = [
+        item
+        for status in _RELAYED_STATUSES
+        for item in [*readiness_items, *validate_items]
+        if item.status == status
+    ]
+    if not relayed:
+        return
+    fail_count = sum(1 for item in relayed if item.status == "fail")
+    commands = []
+    if any(item.status in _RELAYED_STATUSES for item in readiness_items):
+        commands.append(f"ticket track dispatch-readiness {ticket_id}")
+    if any(item.status in _RELAYED_STATUSES for item in validate_items):
+        commands.append(f"ticket track dispatch-validate {ticket_id}")
+    lines = [
+        f"[派發前檢查] {ticket_id}：FAIL {fail_count}、WARN {len(relayed) - fail_count}"
+        f"（完整輸出：{'、'.join(commands)}）"
+    ]
+    for item in relayed:
+        line = f"  [{item.status.upper()}] {item.label}：{item.message}"
+        if item.details:
+            line += f"（{'、'.join(str(detail) for detail in item.details[:3])}）"
+        lines.append(_collapse_newlines(line))
+    sys.stderr.write("\n".join(lines) + "\n")
+
+
+# 不在表內的狀態（ok、changed）不提示；changed 只在 prepared-status 看得到
+_PREPARED_HINTS = {
+    STATE_OUTDATED: "備妥核對已過期（{reason}；基準 {base}）；重新核對後以 ticket track mark-prepared 重標",
+    STATE_NONE: "本票已選入但未標記備妥；核對後以 ticket track mark-prepared 標記",
+    STATE_INVALID: "備妥欄位格式錯誤（{reason}）；請以 ticket track mark-prepared 重標",
+    STATE_UNKNOWN: "備妥狀態無法判定（{reason}）",
+}
+
+
+def _evaluate_prepared(ticket: dict) -> Optional[PreparedState]:
+    """已選入或已標記的 pending 實作票回傳備妥狀態，其餘回傳 None。
+
+    提示不阻擋派發：判定的任何例外都視為無法判定，由提示行說明例外類別。
+    """
+    selected = bool(ticket.get("scope_blocker")) or "prepared_commit" in ticket
+    if ticket.get("status") != STATUS_PENDING or ticket.get("type") != "IMP" or not selected:
+        return None
+    try:
+        return evaluate_prepared_state(ticket, get_ticket_state_root())
+    except Exception as error:  # noqa: BLE001 — 見 docstring
+        return PreparedState(STATE_UNKNOWN, type(error).__name__)
+
+
+def _hint_prepared(prepared: Optional[PreparedState]) -> None:
+    """未備妥、過期、格式錯誤、無法判定時在 stderr 提示一行。"""
+    hint = _PREPARED_HINTS.get(prepared.code) if prepared else None
+    if hint is None:
+        return
+    # outdated 的 reason 是代號，其餘狀態的 reason 已是說明文字
+    reason = OUTDATED_REASON_TEXT.get(prepared.reason, prepared.reason)
+    text = hint.format(reason=reason, base=(prepared.base_commit or "")[:7])
+    sys.stderr.write(f"[WARNING] {_collapse_newlines(text)}。不阻擋派發\n")
+
+
+def _log_prepared_decision(ticket_id: str, prepared: PreparedState) -> None:
+    """每次判定寫一筆紀錄；寫入失敗只警告，不影響派發。"""
+    entry = {
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "ticket_id": ticket_id,
+        "command": "dispatch",
+        "code": prepared.code,
+        "reason": prepared.reason,
+    }
+    try:
+        logs_dir = _resolve_hook_logs_dir()
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        with open(logs_dir / DECISION_LOG_FILENAME, mode="a", encoding="utf-8") as log_file:
+            log_file.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError as error:
+        sys.stderr.write(f"[dispatch] 判定紀錄寫入失敗（不影響派發）：{error}\n")
 
 
 def _directory_declaration_block_message(ticket: dict, ticket_id: str, version: str) -> Optional[str]:
@@ -349,6 +448,11 @@ def _touches_hook_protection_scope(ticket: dict) -> bool:
         return False
 
 
+def _is_hook_imp_ticket(ticket: dict) -> bool:
+    """結案閘門會要求 hook 證據與盤點表的票：IMP 且寫入集觸及 hook 防護範圍。"""
+    return ticket.get("type") == "IMP" and _touches_hook_protection_scope(ticket)
+
+
 def _warn_missing_isolation(ticket: dict, args: argparse.Namespace) -> None:
     """未帶 --isolation 且 where.files 含非豁免路徑時，stderr 印 WARNING（不阻擋）。
 
@@ -369,23 +473,6 @@ def _warn_missing_isolation(ticket: dict, args: argparse.Namespace) -> None:
     )
 
 
-def _warn_missing_test_path(ticket: dict) -> None:
-    """acceptance 要求測試而 where.files 無測試路徑時，stderr 印 WARNING（不阻擋）。
-
-    判斷沿用 readiness 檢查 4（`check_acceptance_writeset_consistency`），
-    不另寫一份判準；readiness 其他檢查的輸出維持由 precheck 靜音。
-    """
-    from ticket_system.commands.track_dispatch_readiness import (
-        check_acceptance_writeset_consistency,
-    )
-
-    status, _, msg = check_acceptance_writeset_consistency(
-        ticket.get("acceptance"), write_files(ticket)
-    )
-    if status == "warn":
-        sys.stderr.write(f"[WARNING] {msg}\n")
-
-
 DISPATCH_PUSH_HINT = (
     "[提示] 派發日誌已提交到 local main。worktree 隔離以 origin/main 為基底，"
     "派發前先執行 git push origin main，否則 worktree-commit-before-dispatch-hook "
@@ -403,10 +490,27 @@ def _hint_push_after_dispatch_commit(log_committed: bool, args: argparse.Namespa
         sys.stderr.write(DISPATCH_PUSH_HINT)
 
 
+CLOSING_ISOLATION_CONFLICT_MESSAGE = (
+    "[ERROR] --closing complete 與 --isolation worktree 不能併用：worktree 派發的收尾止於 "
+    "ticket track commit，complete 由 PM 於合併後執行。"
+    "請移除 --closing，或改用 --isolation none。"
+)
+
+
+def _closing_conflicts_with_isolation(args: argparse.Namespace) -> bool:
+    """normal 派發明示 --closing complete 又指定 worktree 隔離時為 True。"""
+    return (
+        args.kind == "normal"
+        and getattr(args, "closing", None) == "complete"
+        and getattr(args, "isolation", None) == "worktree"
+    )
+
+
 def execute_dispatch(args: argparse.Namespace, version: str) -> int:
     """派發即落票：--note 寫入派發日誌章節 + kind="normal" 且
     commit_policy="agent" 時冪等寫入/更新「### Commit 規範」固定章節（骨架
-    瘦身落地：骨架本體只留短版指標句，全文由此章節承載） + 輸出骨架 prompt。
+    瘦身落地：骨架本體只留短版指標句，全文由此章節承載） + hook 類 IMP 票
+    冪等寫入「### 結案前提」子節 + 輸出骨架 prompt。
 
     `--dry-run` 時完全略過票面寫入（不落盤、不觸發 file_lock、不呼叫派發前
     檢查），僅唯讀確認票存在；骨架輸出與非 dry-run 共用同一份
@@ -415,9 +519,12 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
     可自由重複執行，不再需要事後 checkout 還原票面（2026-09-02 新增），且
     貼入 prompt 後仍可辨識是否曾落票。
 
-    非 dry-run 落票時，一律（不論是否帶 `--note`）內部呼叫
-    dispatch-readiness／dispatch-validate 並將兩者 exit code 記入派發日誌
-    （3-F M-5），使〈派發前檢查順序〉留下痕跡，PM 不需另跑。
+    非 dry-run 落票時，一律（不論是否帶 `--note`）取 dispatch-readiness／
+    dispatch-validate 的結構化檢查結果，將兩者 exit code 記入派發日誌
+    （3-F M-5），並把 FAIL、WARN 項轉述到 stderr（骨架與結束碼不受影響）。
+
+    已選入或已標記的 pending 實作票另判定一次備妥狀態：未備妥或過期時在
+    stderr 提示（含 `--dry-run`），非 dry-run 時代號記入派發日誌。
 
     Args:
         args: 需含 ticket_id / as_agent / note / kind / task_summary /
@@ -427,6 +534,10 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
     Returns:
         0 成功；1 票不存在或 body 缺失
     """
+    if _closing_conflicts_with_isolation(args):
+        sys.stderr.write(CLOSING_ISOLATION_CONFLICT_MESSAGE + "\n")
+        return 1
+
     ticket_path = get_ticket_path(version, args.ticket_id)
     commit_policy = getattr(args, "commit_policy", "agent") or "agent"
     dry_run = getattr(args, "dry_run", False)
@@ -441,6 +552,7 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
         if not ticket:
             print(format_error(ErrorMessages.TICKET_NOT_FOUND, ticket_id=args.ticket_id))
             return 1
+        prepared = _evaluate_prepared(ticket)
     else:
         with file_lock(ticket_path):
             ticket = load_ticket(version, args.ticket_id)
@@ -453,14 +565,30 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
                 print(format_error(ErrorMessages.BODY_CONTENT_NOT_FOUND, ticket_id=args.ticket_id))
                 return 1
 
-            readiness_code, validate_code = _run_precheck_exit_codes(args.ticket_id, version)
-            precheck_note = f"readiness={readiness_code} validate={validate_code}"
+            readiness_items = collect_readiness_items(
+                ticket, body, get_project_root(), ticket_id=args.ticket_id
+            )
+            validate_items = collect_validate_items(
+                ticket, body, get_project_root(), ticket_id=args.ticket_id
+            )
+            precheck_note = (
+                f"readiness={exit_code_for(readiness_items)} "
+                f"validate={exit_code_for(validate_items)}"
+            )
+            prepared = _evaluate_prepared(ticket)
+            if prepared:
+                precheck_note += f" prepared={prepared.code}"
+                _log_prepared_decision(args.ticket_id, prepared)
             if args.note:
                 precheck_note = f"{args.note}｜{precheck_note}"
 
             updated_body = _append_dispatch_note(body, precheck_note)
             if needs_commit_section:
-                updated_body = _ensure_commit_section(updated_body, STAGING_PHRASE_AGENT)
+                updated_body = _ensure_managed_section(
+                    updated_body, COMMIT_SECTION_HEADING, STAGING_PHRASE_AGENT)
+            if _is_hook_imp_ticket(ticket):
+                updated_body = _ensure_managed_section(
+                    updated_body, CLOSING_PREREQ_SECTION, HOOK_CLOSING_PREREQ_CONTENT)
 
             if updated_body != body:
                 ticket["_body"] = updated_body
@@ -472,18 +600,20 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
                 )
                 log_committed = not commit_failed
 
+            _relay_precheck_items(args.ticket_id, readiness_items, validate_items)
+
     block_message = _directory_declaration_block_message(ticket, args.ticket_id, version)
     if block_message:
         print(block_message)
         return 1
 
     _warn_missing_isolation(ticket, args)
-    _warn_missing_test_path(ticket)
     args._ticket_type = ticket.get("type")
+    # 與 dispatch-validate 的 validate.context-bundle-present 同一個檢查函式，
+    # 只取回傳的第一個元素；不呼叫整份 collect_validate_items（dry-run 不跑前置檢查）
+    args._has_context_bundle = check_section_present(ticket.get("_body", "") or "")[0]
     # hook 類提醒對應 hook_protection checker（只適用 IMP），ANA/DOC 不顯示
-    args._touches_hook_scope = (
-        ticket.get("type") == "IMP" and _touches_hook_protection_scope(ticket)
-    )
+    args._touches_hook_scope = _is_hook_imp_ticket(ticket)
     args._require_red_run = requires_red_run(
         ticket.get("type"), ticket.get("acceptance")
     )
@@ -494,6 +624,7 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
     skeleton = _build_skeleton(args, test_entries, gate_checks)
     if dry_run:
         skeleton = f"{DRY_RUN_WATERMARK}\n{skeleton}"
+    _hint_prepared(prepared)
     print(skeleton)
     _hint_push_after_dispatch_commit(log_committed, args)
     return git_utils.EXIT_AUTO_COMMIT_FAILED if commit_failed else 0
@@ -563,6 +694,16 @@ def register_dispatch_command(subparsers: "argparse._SubParsersAction") -> None:
         help=(
             "派發位置：worktree（收尾止於 ticket track commit 並回報 PM，complete 由 PM 於合併後執行）/ none（主工作樹，"
             "收尾 complete；未帶且 where.files 含非豁免路徑時 stderr 警告）"
+        ),
+    )
+    p_dispatch.add_argument(
+        "--closing",
+        dest="closing",
+        choices=["complete", "report"],
+        default=None,
+        help=(
+            "收尾模式：complete 為代理人執行 ticket track complete，report 為收尾到 commit 為止並回報 PM、"
+            "complete 由 PM 執行；未帶時照 --isolation 的既有收尾"
         ),
     )
     p_dispatch.add_argument(

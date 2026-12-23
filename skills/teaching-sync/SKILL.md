@@ -3,7 +3,7 @@ name: teaching-sync
 description: "實作端 → blog 的經驗送件：撞牆、設計時的教學缺口、blog 端要求的實作驗證，一律去專案細節寫成材料，送到公開 blog issue，並回覆 blog 端的更正留言；不直接修改 blog repo。觸發詞：teaching-sync、教學同步、撞牆記錄、challenge、教學缺口、blog sync、blog 送件、經驗回饋 blog、blog 更正。Use when: 實作撞牆、教學覆蓋不足、經驗值得寫成 blog 材料、blog 端要求實作驗證、blog 端回報材料有誤。"
 license: MIT
 metadata:
-  version: 3.0.2
+  version: 3.2.0
   category: knowledge-management
 ---
 
@@ -35,7 +35,7 @@ metadata:
 
 把值得寫成 blog 文章的經驗，去掉專案細節後送到公開的 `tarrragon/blog` issue。blog session 以 `gh issue list` 查待寫題目，寫成文章後 close。本指令只發 issue，不寫 blog repo。
 
-**觸發**：用戶下指令要記錄，或記錄經驗時判斷「讀者照文章重做，學得到嗎」答是。
+**觸發**：用戶下指令要記錄，或記錄經驗時判斷「讀者照文章重做，學得到嗎」答是。這句問句以本節為正本，其他文件引用本節，不另寫判準。
 
 **為何關卡放在送出前**：blog 是公開 repo，issue 公開後刪除收不回（可能已被索引）。材料由送件端去細節，送件命令在發出前檢查，命中即拒送。
 
@@ -50,6 +50,8 @@ metadata:
    ```
 
 3. 送件成功後，命令把 `blog 送件：tarrragon/blog#N` 回寫到來源票的 Solution；公開 issue 不帶來源票與專案識別。之後 blog 端在 issue 留言回報差異時，以來源票記錄的 issue 號找回
+
+送件成功後，命令會附帶列出本專案既有送件的待回覆更正（issue 號與則數），依 `/teaching-sync correct` 處理；0 則時不列，留言讀取失敗時在 stderr 印「待回覆更正：未查」，兩者都不影響結束碼。
 
 **送出前關卡**（任一道不通過即拒送，列出行號與類別，結束碼 1）：
 
@@ -71,7 +73,7 @@ blog 端寫文章時發現材料與事實不符，會在 issue 留言回報差�
 
 **流程**：
 
-1. 列出待回覆的留言。命令會掃票面上 `submit` 回寫的 `blog 送件：tarrragon/blog#N` 行來找 issue；「待回覆」指最後一則自己的留言之後，他人寫的留言：
+1. 列出待回覆的留言。命令會掃票面上 `submit` 回寫的 `blog 送件：tarrragon/blog#N` 行來找 issue；「待回覆」指最後一則帶回覆標記的留言之後，不帶標記的全部留言，更正以外的留言（例：已發佈通知）也算。標記由第 3 步的 `reply` 自動附在留言結尾，判定不看作者帳號，因為兩端可能共用同一個 gh 登入。不經 `reply` 發出的回覆沒有標記，會被列為待回覆：
 
    ```bash
    python3 .claude/skills/teaching-sync/scripts/correction.py list

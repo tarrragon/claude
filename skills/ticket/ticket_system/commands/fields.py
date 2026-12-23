@@ -19,6 +19,7 @@ if __name__ == "__main__":
 
 
 import argparse
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -184,6 +185,30 @@ def _apply_hook_template_to_ticket(ticket: Dict[str, Any], files: Optional[list]
     return touches
 
 
+def _warn_hook_inventory_format(ticket: Dict[str, Any], strategy: str) -> None:
+    """hook 類票寫入 how.strategy 後，盤點表格式不符 gate 時寫 stderr 警告（不阻擋）。
+
+    適用條件與建票端的 apply_hook_acceptance_template 相同：票型在驗證端
+    APPLICABLE_TYPES 內，且寫入集（``::read`` 不計）觸及 hook 防護範圍。
+    """
+    from ticket_system.commands.create import (
+        _load_hook_protection_checker,
+        describe_path_inventory_problem,
+    )
+    from ticket_system.lib.file_conflict import write_files
+
+    checker = _load_hook_protection_checker()
+    if checker is None:
+        return
+    if str(ticket.get("type") or "").strip().upper() not in checker.APPLICABLE_TYPES:
+        return
+    if not any(checker.touches_hook_protection_scope(f) for f in write_files(ticket)):
+        return
+    problem = describe_path_inventory_problem(checker, strategy)
+    if problem:
+        sys.stderr.write(problem)
+
+
 def _get_str_arg(args: argparse.Namespace, name: str) -> Optional[str]:
     """安全讀取可選 CLI flag 的字串值。
 
@@ -264,6 +289,8 @@ def _execute_set_dict_subfields(
         from ticket_system.commands.create import print_hook_ticket_reminder
 
         print_hook_ticket_reminder()
+    if field_name == "how" and "strategy" in applied:
+        _warn_hook_inventory_format(ticket, applied["strategy"])
 
     # 目錄級 where.files 宣告 WARNING（PC-BAL-040）：--files 子欄位路徑不經過
     # execute_set_field 的 _sync_where_files 啟發式，需在此另行檢查。

@@ -78,6 +78,7 @@ rename 檔案（含純 rename 與 rename 併內容變更）不略過，改以 `g
 | 10| suggest-compact.py                                      | （無對應函式）                | 排除：純 session 步調建議（tool-call 計數），與檔案內容正確性無關，非 commit 補網範疇 |
 | 11| ticket-path-guard-hook.py（skills/ticket）              | `_check_ticket_path`         | 完整重用（is_forbidden_ticket_path） |
 | 12| wrap-skill-yaml-consistency-hook.py（skills/wrap-decision）| `_check_wrap_skill_yaml`  | 完整重用（`_is_watched` + `check_version_no_regress`，皆讀磁碟現況，不依賴 tool_input） |
+| — | settings-json-syntax-precommit.py（不屬原分組）         | `_check_settings_json_syntax` | 重用 `find_syntax_error`；來源是 git pre-commit 閘門，非 Edit/Write guard，不計入「12 支」 |
 
 第 3、10 項無實際攔截邏輯可轉呼（原 hook 從不 deny／與內容無關），計入
 「12 支」是因來源分析票原始分組清單即含此二者；本票如實記錄其 no-op
@@ -114,8 +115,10 @@ from lib.checkout_identity import same_repo  # noqa: E402
 from lib.git_command_parse import find_git_invocations, contains_git_word  # noqa: E402
 from lib.git_utils import (  # noqa: E402
     get_project_root,
+    decode_git_text,
     parse_name_status_z,
     run_git_command,
+    run_git_command_bytes,
 )
 from lib.commit_content_guards import (  # noqa: E402
     Finding,
@@ -184,10 +187,10 @@ def _get_staged_rename_map(project_root: Path) -> Dict[str, str]:
 
 def _git_show(rev_spec: str, project_root: Path) -> str:
     """`git show <rev_spec>`，失敗（檔案不存在等）回傳空字串。"""
-    success, output = run_git_command(["show", rev_spec], cwd=str(project_root))
+    success, raw = run_git_command_bytes(["show", rev_spec], cwd=str(project_root))
     if not success:
         return ""
-    return output
+    return decode_git_text(raw, rev_spec.split(":", 1)[-1])
 
 
 def _merge_in_progress(project_root: Path) -> bool:
@@ -219,8 +222,11 @@ def _get_added_text(
     if old_path is not None:
         diff_args.append(old_path)
     diff_args.append(rel_path)
-    success, output = run_git_command(diff_args, cwd=str(project_root))
-    if not success or not output:
+    success, raw = run_git_command_bytes(diff_args, cwd=str(project_root))
+    if not success:
+        return ""
+    output = decode_git_text(raw, rel_path)
+    if not output:
         return ""
     added_lines = [
         line[1:]

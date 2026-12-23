@@ -1112,12 +1112,22 @@ def _merge_validate_ticket_status(ticket_id: str) -> tuple[bool, str]:
 
 
 
+def _merge_ticket_status_line(branch: Optional[str], pre_acceptance_reason: Optional[str]) -> str:
+    """驗證結果區塊的票狀態訊息。判斷順序同 _merge_resolve_target：--branch 一律不查票。"""
+    if branch:
+        return MergeMessages.VERIFICATION_TICKET_STATUS_BRANCH
+    if pre_acceptance_reason:
+        return MergeMessages.VERIFICATION_TICKET_STATUS_PRE_ACCEPTANCE
+    return MergeMessages.VERIFICATION_TICKET_STATUS
+
+
 def _merge_build_output(
     ticket_id: str,
     branch_name: str,
     ahead: int,
     behind: int,
-    warnings: list[str]
+    warnings: list[str],
+    status_line: str,
 ) -> None:
     """
     輸出驗證結果和相關提示訊息
@@ -1128,10 +1138,11 @@ def _merge_build_output(
         ahead: 分支領先 main 的 commit 數
         behind: 分支落後 main 的 commit 數
         warnings: 需要顯示的警告訊息列表（可為空）
+        status_line: 票狀態訊息，由 _merge_ticket_status_line 依合併路徑選出
     """
     print(MergeMessages.VERIFICATION_IN_PROGRESS)
     print()
-    print(MergeMessages.VERIFICATION_TICKET_STATUS)
+    print(status_line)
     print(MergeMessages.VERIFICATION_WORKING_TREE)
     print(f"  領先 main：{ahead} 個 commit")
     print(f"  落後 main：{behind} 個 commit")
@@ -1432,7 +1443,8 @@ def cmd_merge(
     兩者皆無時維持預設訊息。
 
     對象由 ticket_id 或 branch 指定（branch 用於萃取不到 ticket ID 的 worktree-agent-<id>，
-    不查票狀態）。預設要求票 completed 且 working tree 乾淨；pre_acceptance_reason 非空時
+    不查票狀態）。有票號時（ticket_id，或 branch 帶 ticket）比對該票 where.files，只提示不阻擋。
+    預設要求票 completed 且 working tree 乾淨；pre_acceptance_reason 非空時
     允許票未 completed（合併前驗收），旗標與理由寫入日誌。落後 base 僅提示，不阻擋；
     衝突由 merge_branch_cas 中止且 ref 不變。pre_merge_check 為可注入的合併前檢查掛點；
     未注入時預設掛上合併前全套件閘門（merge_gate.MergeGate，gate_runner 可替換套件執行器），
@@ -1453,15 +1465,17 @@ def cmd_merge(
     elif ticket_id and not branch:
         _, status_msg = _merge_validate_ticket_status(ticket_id)
         warnings = _merge_build_warnings_list(ahead, behind, status_msg or "")
-    if ticket_id and not branch:
-        _merge_hint_missing_where_files(ticket_id, branch_name)
+    scope_ticket = ticket if branch else ticket_id
+    if scope_ticket:
+        _merge_hint_missing_where_files(scope_ticket, branch_name)
     if behind > 0:
         warnings.append(
             f"[提示] 分支落後 {DEFAULT_BASE_BRANCH} {behind} 個 commit，"
             "由三方合併處理；衝突時將中止且 ref 不變。"
         )
 
-    _merge_build_output(label, branch_name, ahead, behind, warnings)
+    _merge_build_output(label, branch_name, ahead, behind, warnings,
+                        _merge_ticket_status_line(branch, pre_acceptance_reason))
     print()
     print(MergeMessages.MERGE_EXECUTING.format(branch=branch_name, base=DEFAULT_BASE_BRANCH))
     merge_message = _compose_merge_message(branch_name, message, ticket or ticket_id)
@@ -1503,6 +1517,7 @@ def _compose_merge_message(branch_name: str, message: Optional[str], ticket: Opt
 
 
 _BATCH_LANDED = "[合併] 分支已由 {via} 寫入 {commit}；本行程不重複同步共用 checkout"
+_GUARD_RELAY_HEADER = "[worktree merge] reference-transaction 輸出："
 
 
 def _merge_through_gate(
@@ -1572,6 +1587,8 @@ def _print_merge_outcome(outcome: MergeOutcome, cleanup_args: str) -> int:
         print(MergeMessages.CAS_PLANE_MISMATCH.format(path=path))
     for path in transient:
         print(MergeMessages.CAS_PLANE_TRANSIENT.format(path=path))
+    if outcome.guard_stderr.strip():
+        print(f"{_GUARD_RELAY_HEADER}\n{outcome.guard_stderr.rstrip()}")
     print(MergeMessages.MERGE_SUCCESS.format(cleanup_args=cleanup_args))
     return 0
 

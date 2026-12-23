@@ -81,7 +81,7 @@ import tempfile
 import time
 from time import time as _wall_clock  # 牆鐘（跨程序比對用；與 monotonic 分開引用）
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, NamedTuple, Optional, Set
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -718,17 +718,19 @@ def _build_verification_error_message(exc: BaseException) -> str:
     )
 
 
-def _verify_touched_hooks(
-    touched,
-    host_root: str,
-    input_data: dict,
-    logger,
-    extra_reminders: Optional[List[str]] = None,
-) -> int:
-    """驗證階段：解析對應測試、執行、輸出判定。例外由 main 統一轉 deny。
+class Verdict(NamedTuple):
+    """blocked 為真時 message 是阻擋訊息；否則是放行時的提醒，沒有提醒為空字串。"""
 
-    extra_reminders：偵測階段累積的提醒（如 staged 清單讀取失敗），
-    與本階段提醒合併為單一 additional_context 輸出。
+    blocked: bool
+    message: str
+
+
+def evaluate_touched_hooks(touched, host_root: str, logger) -> Verdict:
+    """驗證階段：解析對應測試、執行、回傳判定，不輸出。
+
+    touched：`.claude/hooks/` 直接子層仍存在的 `*.py` 檔名集合。
+    無法驗證時的例外由呼叫端轉為阻擋。
+    呼叫端：本檔 `_verify_touched_hooks` 與 `ticket track commit`。
     """
     hooks_dir = Path(host_root) / ".claude" / "hooks"
     tested, untested = _resolve_test_paths(touched, hooks_dir)
@@ -763,17 +765,11 @@ def _verify_touched_hooks(
             "目標測試未通過，阻擋 commit: %s wallclock=%s",
             sorted(failing.items()), sorted(wallclock_failing.items()),
         )
-        emit_hook_output(
-            "PreToolUse",
-            permission_decision="deny",
-            permission_decision_reason=_build_deny_message(
-                tested, results, _build_wallclock_deny_block(wallclock_results)
-            ),
-            input_data=input_data,
-        )
-        return 0
+        return Verdict(True, _build_deny_message(
+            tested, results, _build_wallclock_deny_block(wallclock_results)
+        ))
 
-    reminders = list(extra_reminders or [])
+    reminders: List[str] = []
     if unverified:
         logger.warning("總預算耗盡，放行但以下檔案未驗證: %s", unverified)
         reminders.append(_build_unverified_reminder(tested, unverified))
@@ -787,15 +783,40 @@ def _verify_touched_hooks(
     if untested:
         logger.info("以下觸及的 hook 檔無對應測試: %s", sorted(untested))
         reminders.append(_build_untested_reminder(untested))
+    if not reminders:
+        logger.debug("所有觸及的 hook 檔對應測試皆通過，允許")
+    return Verdict(False, "\n\n".join(reminders))
+
+
+def _verify_touched_hooks(
+    touched,
+    host_root: str,
+    input_data: dict,
+    logger,
+    extra_reminders: Optional[List[str]] = None,
+) -> int:
+    """`git commit` 路徑：把判定結果輸出為 hook 決策。例外由 main 統一轉 deny。
+
+    extra_reminders：偵測階段累積的提醒（如 staged 清單讀取失敗），
+    與判定的提醒合併為單一 additional_context 輸出。
+    """
+    verdict = evaluate_touched_hooks(touched, host_root, logger)
+    if verdict.blocked:
+        emit_hook_output(
+            "PreToolUse",
+            permission_decision="deny",
+            permission_decision_reason=verdict.message,
+            input_data=input_data,
+        )
+        return 0
+
+    reminders = [*(extra_reminders or []), *([verdict.message] if verdict.message else [])]
     if reminders:
         emit_hook_output(
             "PreToolUse",
             additional_context="\n\n".join(reminders),
             input_data=input_data,
         )
-        return 0
-
-    logger.debug("所有觸及的 hook 檔對應測試皆通過，允許")
     return 0
 
 

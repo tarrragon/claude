@@ -57,22 +57,12 @@ from lib.hook_ticket import (  # noqa: E402
 _TICKET_SKILL_DIR = Path(__file__).resolve().parent.parent / "skills" / "ticket"
 if str(_TICKET_SKILL_DIR) not in sys.path:
     sys.path.insert(0, str(_TICKET_SKILL_DIR))
-from ticket_system.lib.dispatch_skeleton import RED_RUN_LINE, requires_red_run  # noqa: E402
-from ticket_system.lib.section_locator import find_section  # noqa: E402
-from ticket_system.lib.ticket_validator import _is_placeholder  # noqa: E402
-from ticket_system.lib.managed_subsections import (  # noqa: E402
-    CLI_MANAGED_H3_HEADINGS,
-    CREATE_GENERATED_H3_HEADINGS,
-    find_h3_subsection,
-)
+from ticket_system.lib.analysis_section import pending_section  # noqa: E402
 
 HOOK_NAME = "analysis-before-edit-checkpoint-hook"
 EXIT_SUCCESS = 0
-TICKET_TYPE_IMP = "IMP"
 
 FILE_TOOLS = ("Edit", "Write")
-SECTION_TEST_RESULTS = "Test Results"
-SECTION_PROBLEM_ANALYSIS = "Problem Analysis"
 WORKTREES_SEGMENT = os.sep + ".claude" + os.sep + "worktrees"
 
 _TEMP_PREFIXES = ("/tmp/", "/private/tmp/")
@@ -85,9 +75,6 @@ _TEST_FILE_PATTERNS = (
 )
 _IN_PROGRESS_LINE = re.compile(r"^status:\s*['\"]?in_progress['\"]?\s*$", re.MULTILINE)
 _FRONTMATTER_HEAD_BYTES = 4096
-
-GUIDANCE_T = "先實跑新增測試，把紅燈輸出寫入 Test Results。" + RED_RUN_LINE
-GUIDANCE_P = "先讀票面與相關程式碼，把問題根因與預計修改點寫入 Problem Analysis。"
 
 DENY_TEMPLATE = (
     "[分析先行檢查點] 票 {ticket_id} 的 {section} 仍是 placeholder，這次寫入的產品檔（{target}）已擋下。"
@@ -175,39 +162,6 @@ def matching_tickets(target: str, root: Path, logger) -> List[Tuple[Path, Dict]]
         if any(_target_matches(target, f) for f in files):
             hits.append((path, fm))
     return hits
-
-
-def _strip_cli_generated(content: str) -> str:
-    """移除 CLI 自動寫入的子節（查重紀錄、派發日誌、Commit 規範）。
-
-    這些子節由 ticket create／dispatch 寫入，不代表執行者已做分析；不先移除，
-    分析未填的票會被判成已填而放行。子節清單取自 ticket_system 的單一定義。
-    """
-    for heading in (*CLI_MANAGED_H3_HEADINGS, *CREATE_GENERATED_H3_HEADINGS):
-        sub = find_h3_subsection(content, heading)
-        if sub:
-            content = content[: sub[0]] + content[sub[2]:]
-    return content
-
-
-def pending_section(path: Path, fm: Dict, logger) -> Optional[Tuple[str, str]]:
-    """回傳 (章節名, 補寫指引)；章節已填、不存在或非 IMP 時回傳 None。"""
-    ticket_type = fm.get("type")
-    if ticket_type != TICKET_TYPE_IMP:
-        # 證據只來自實作票；DOC／ANA 的分析章節為選填，且 .claude/**/*.md 皆屬產品檔
-        logger.info("非 IMP 票（%s），放行: %s", ticket_type, path.name)
-        return None
-    form_t = requires_red_run(ticket_type, fm.get("acceptance"))
-    section, guidance = (
-        (SECTION_TEST_RESULTS, GUIDANCE_T) if form_t else (SECTION_PROBLEM_ANALYSIS, GUIDANCE_P)
-    )
-    match = find_section(path.read_text(encoding="utf-8"), section)
-    if not match.found:
-        logger.info("票面無 %s 章節，放行: %s", section, path.name)
-        return None
-    if not _is_placeholder(_strip_cli_generated(match.content)):
-        return None
-    return section, guidance
 
 
 def evaluate(input_data: dict, root: Path, logger) -> Tuple[Optional[str], Optional[str]]:

@@ -1,7 +1,7 @@
 """CLI 自動寫入的 H3 子節定義（單一來源，不依賴 filelock）。
 
-ticket create／dispatch 會在 `## Problem Analysis` 下寫入 H3 子節，這些內容不是
-執行者寫的分析。三方共用同一份清單：
+ticket create／dispatch／mark-prepared 會在 `## Problem Analysis` 下寫入 H3 子節，
+這些內容不是執行者寫的分析。三方共用同一份清單：
 - `track_dispatch`：dispatch 寫入與 `append-log --replace` 保留
 - `track_acceptance`：`append-log --replace` 覆寫前切出自動產生內容；非 --replace
   時把補寫插在這些子節之前（`insert_before_generated`），補寫不會落進子節而被下一項剝除
@@ -20,8 +20,19 @@ DISPATCH_LOG_SECTION = "派發日誌"
 # Commit 規範：dispatch 每次冪等覆寫的固定 staging 制式句
 COMMIT_SECTION_HEADING = "Commit 規範"
 
-# dispatch 管理的 H3 子節（append-log --replace 取代 Problem Analysis 時保留）
-CLI_MANAGED_H3_HEADINGS = (DISPATCH_LOG_SECTION, COMMIT_SECTION_HEADING)
+# 備妥核對：mark-prepared 每次冪等覆寫的核對紀錄（文法見 prepared_record）
+PREPARED_SECTION_HEADING = "備妥核對"
+
+# 結案前提：dispatch 對 hook 類 IMP 票冪等覆寫的盤點表欄名與證據形式
+CLOSING_PREREQ_SECTION = "結案前提"
+
+# dispatch 與 mark-prepared 管理的 H3 子節（append-log --replace 取代 Problem Analysis 時保留）
+CLI_MANAGED_H3_HEADINGS = (
+    DISPATCH_LOG_SECTION,
+    COMMIT_SECTION_HEADING,
+    PREPARED_SECTION_HEADING,
+    CLOSING_PREREQ_SECTION,
+)
 
 # ticket create 寫入的 H3 子節（與 CLI_MANAGED_H3_HEADINGS 同語意，產生者為 create）
 CREATE_GENERATED_H3_HEADINGS = ("查重紀錄",)

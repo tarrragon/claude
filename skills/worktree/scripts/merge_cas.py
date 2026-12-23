@@ -70,12 +70,22 @@ _ISOLATED_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 _LOG_FILE = os.path.join(".claude", "logs", "worktree-merge.log")  # 與 merge_gate._LOG_FILE 同一份日誌
 
 
+# 未判定：套件卡住或總時長逾時，測試沒有跑出紅燈或綠燈。理由文字以此標記起頭，批次與單票路徑靠它辨識
+UNDETERMINED_MARKER = "[未判定]"
+
+
 @dataclass(frozen=True)
 class CheckResult:
     """合併前檢查的回傳值。passed 為 False 時 reason 會被印出，合併中止且不寫任何 ref。"""
 
     passed: bool
     reason: str = ""
+    undetermined: bool = False  # 未判定（卡住或總時長逾時）：不是紅燈，不對半、不歸咎任何一張票
+
+
+def is_undetermined(reason: str) -> bool:
+    """理由是否為未判定：標記必須在某一行的開頭（暫停說明等前綴行之後仍算）。"""
+    return any(line.startswith(UNDETERMINED_MARKER) for line in (reason or "").splitlines())
 
 
 # 簽名：(merge_commit_sha, target_ref, expected_old_sha, attempt) -> CheckResult
@@ -96,6 +106,7 @@ class MergeOutcome:
     attempts: int = 0
     own_files: Optional[list] = None  # 本批（呼叫端自己的分支）的檔；None＝未知，三平面核對全部視為本批
     via: str = ""  # 非空：由批次領導者（或閘門外的合併）寫入，本行程不重複同步；內容為來源說明
+    guard_stderr: str = ""  # 成功寫入時 reference-transaction hook 的 stderr 原文；批次依寫入順序串接
 
 
 @dataclass
@@ -251,8 +262,14 @@ def _run_pre_merge_check(
     try:
         result = check(commit, ref, expected_old, attempt)
     except Exception as exc:  # 檢查端故障不可放行合併；理由經 MergeOutcome.error 輸出
-        return MergeMessages.CAS_CHECK_RAISED.format(error=exc)
-    return "" if result.passed else (result.reason or MergeMessages.CAS_CHECK_FAILED)
+        # 例外文字不可信：其中以標記起頭的行會被當成未判定，改寫後只信旗標與閘門自己產生的理由
+        return MergeMessages.CAS_CHECK_RAISED.format(error=str(exc).replace(UNDETERMINED_MARKER, "[未判定標記已改寫]"))
+    if result.passed:
+        return ""
+    reason = result.reason or MergeMessages.CAS_CHECK_FAILED
+    if result.undetermined and not is_undetermined(reason):  # 只設旗標時補上標記，下游只認文字
+        reason = f"{UNDETERMINED_MARKER} {reason}"
+    return reason
 
 
 def _trial_merge(branch: str, base: str, repo: str):
@@ -320,6 +337,7 @@ def _cas_attempt(branch: str, base: str, repo: str, check: Optional[PreMergeChec
             return "retry_exempt", box["last_retry_error"]
         return "retry", box["last_retry_error"]
     box["commit"], box["old_head"] = commit, old_head
+    box["guard_stderr"] = proc.stderr.decode("utf-8", "replace")
     return "done", ""
 
 
@@ -455,6 +473,7 @@ class _BatchRun:
         self.written: dict = {}
         self.leader_error = ""
         self.last_error = ""
+        self.guard_stderr = ""  # 各次成功寫入的 hook stderr，依序串接
         self.segments: list = []  # 每次寫入的 (old, new)；外部 commit 落在段與段之間，不併入同步範圍
         self.tip = ""
         self.attempts = 0
@@ -551,11 +570,15 @@ class _BatchRun:
         if not red:
             self.green_ids = {id(u) for u in units}
             return self._write(units, commits, lo, hi)
+        if is_undetermined(red):
+            return self._abandon(units, lo, red)
         while True:
             if hi == lo + 1:
                 return self._reject(units, hi, red)
             mid = (lo + hi) // 2
             reason = self._check(commits, mid, lo)
+            if is_undetermined(reason):  # 已寫入的綠燈前綴保留，其餘成員未判定
+                return self._abandon(units, lo, reason)
             if reason:
                 hi, red = mid, reason
                 continue
@@ -563,6 +586,16 @@ class _BatchRun:
             if status != "ok":
                 return status
             lo = mid
+
+    def _abandon(self, units: list, lo: int, reason: str) -> str:
+        """未判定：units[lo:] 都沒有結果，不對半、不重跑；領導者記理由，跟隨者以裁決檔回報同一理由。"""
+        for unit in units[lo:]:
+            if unit is self.leader:
+                self.leader_error = reason
+            else:
+                self.hooks.on_refused(unit, reason)
+        self.pending = []
+        return "next"
 
     def _reject(self, units: list, hi: int, reason: str) -> str:
         unit = units[hi - 1]
@@ -606,6 +639,7 @@ class _BatchRun:
             self.moved_by_exempt = _moved_by_exempt_only(self.repo, self.ref, commits[lo], self.exempt)
             self.pending = units[lo:]
             return "retry"
+        self.guard_stderr += proc.stderr.decode("utf-8", "replace")
         self.segments.append((commits[lo], commits[hi]))
         self.tip = commits[hi]
         for offset, unit in enumerate(units[lo:hi]):
@@ -639,7 +673,8 @@ def _merge_batch(leader: BatchItem, followers: list, repo: str, base: str,
             skipped += seg_skipped
     if leader.branch in run.written:
         commit = run.written[leader.branch]
-        return MergeOutcome(True, "", commit, synced, skipped, attempts, own_files=_own_files(repo, commit))
+        return MergeOutcome(True, "", commit, synced, skipped, attempts, own_files=_own_files(repo, commit),
+                            guard_stderr=run.guard_stderr)
     reason = run.leader_error or error or MergeMessages.CAS_CHECK_FAILED
     return MergeOutcome(False, reason, "", synced, skipped, attempts)
 
@@ -700,4 +735,5 @@ def merge_branch_cas(
     if status != "done":
         return MergeOutcome(ok=False, error=error, attempts=attempts)
     synced, skipped = _sync_shared_checkout(repo, base, box["old_head"], box["commit"])
-    return MergeOutcome(True, "", box["commit"], synced, skipped, attempts, own_files=_own_files(repo, box["commit"]))
+    return MergeOutcome(True, "", box["commit"], synced, skipped, attempts, own_files=_own_files(repo, box["commit"]),
+                        guard_stderr=box["guard_stderr"])

@@ -868,6 +868,7 @@ class TicketLifecycle:
         skip_body_check: bool = False,
         force: bool = False,
         no_stage: bool = False,
+        as_agent: Optional[str] = None,
     ) -> int:
         """
         完成 Ticket - 使用「先查後做」驗證流程
@@ -883,6 +884,7 @@ class TicketLifecycle:
         Args:
             ticket_id: Ticket ID，例如 "<ticket-id>"
             yes_spawned: 非互動環境下旁路 ANA spawned 非 terminal 的 confirmation
+            as_agent: --as 申報的身份；為 PM 時自動把 who.current 交接給 PM
 
         Returns:
             0 表示成功，2 表示 spawned 阻擋/取消，其他非 0 表示失敗
@@ -1028,6 +1030,7 @@ class TicketLifecycle:
                 return children_exit
 
             # Step 4：執行完成操作
+            _handoff_who_to_pm_on_complete(ticket, as_agent)  # 驗證全部通過後才改 who
             ticket["status"] = STATUS_COMPLETED
             ticket["completed_at"] = datetime.now().isoformat(timespec="seconds")
             _advance_tdd_phase_on_complete(ticket)
@@ -2879,6 +2882,27 @@ def reassign_who_from_pm_if_takeover(
     return True
 
 
+def _handoff_who_to_pm_on_complete(ticket: Dict[str, Any], as_agent: Optional[str]) -> bool:
+    """PM 以 --as 完成具名執行者持有的票時，把 who.current 交接給 PM（原地修改，不存檔）。
+
+    結果與先手動 set-who 再 complete 相同：原執行者與交接時間記入 history，
+    Executing Agent 仍由 last_non_pm_executor 取回實作者。佔位值不算具名，不交接。
+
+    Returns:
+        bool: 是否實際交接。
+    """
+    if (as_agent or "").strip() != PM_AGENT_NAME:
+        return False
+    who = ticket.get("who")
+    if not isinstance(who, dict):
+        return False
+    if last_non_pm_executor({"current": who.get("current")}) is None:
+        return False
+    record_who_change(who, PM_AGENT_NAME)
+    who["current"] = PM_AGENT_NAME
+    return True
+
+
 def _apply_auto_tdd_phase(ticket: Dict[str, Any], as_agent: Optional[str]) -> None:
     """claim --as 時依 registry agent -> tdd_phases 對應自動推進 tdd_phase。
 
@@ -3057,6 +3081,7 @@ def execute_complete(args: argparse.Namespace, version: str) -> int:
         skip_body_check=skip_body_check,
         force=force,
         no_stage=no_stage,
+        as_agent=getattr(args, "as_agent", None),
     )
 
 

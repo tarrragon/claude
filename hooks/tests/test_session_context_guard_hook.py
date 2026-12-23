@@ -337,7 +337,7 @@ def test_e1_compact_resets_count_same_prior_count(monkeypatch, capsys, counter, 
     counter.write_text("4")
     rc, out = _session_start(monkeypatch, capsys, source)
     assert rc == 0
-    assert "additionalContext" not in out
+    assert ("additionalContext" in out) is (source == "compact")
     text = _complete_with_session(monkeypatch, capsys)
     assert ("以票數估計" in text) is expect_warning
     assert _count(counter) == (5 if expect_warning else 1)
@@ -371,10 +371,57 @@ def test_compact_reset_unlink_failure_keeps_count(monkeypatch, capsys, counter, 
     assert any("計數器" in w for w in warnings)
 
 
-def test_compact_reset_without_counter_file_is_quiet(monkeypatch, capsys, counter, usage_dir):
+def test_compact_without_counter_file_still_injects_language_reminder(monkeypatch, capsys, counter, usage_dir):
     assert not counter.exists()
     rc, out = _session_start(monkeypatch, capsys, "compact")
-    assert rc == 0 and "additionalContext" not in out
+    assert rc == 0
+    assert _injected_context(out) == _hook.COMPACT_LANGUAGE_REMINDER
+
+
+def _injected_context(out):
+    """SessionStart 輸出的 additionalContext；同時確認事件名稱正確。"""
+    specific = json.loads(out)["hookSpecificOutput"]
+    assert specific["hookEventName"] == "SessionStart"
+    return specific["additionalContext"]
+
+
+def test_compact_injects_language_reminder(monkeypatch, capsys, counter, usage_dir):
+    """compact 後模型可見的提醒逐字等於常數，且為一行、寫明繁體中文"""
+    counter.write_text("4")
+    rc, out = _session_start(monkeypatch, capsys, "compact")
+    assert rc == 0
+    assert _injected_context(out) == _hook.COMPACT_LANGUAGE_REMINDER
+    assert "\n" not in _hook.COMPACT_LANGUAGE_REMINDER
+    assert "繁體中文" in _hook.COMPACT_LANGUAGE_REMINDER
+
+
+def test_compact_without_session_id_still_injects(monkeypatch, capsys):
+    """沒有 session_id 時無計數檔可清，提醒仍要送出（不替換 get_counter_file，走真實解析）"""
+    payload = {"hook_event_name": "SessionStart", "source": "compact"}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    assert _hook.main() == 0
+    assert _injected_context(capsys.readouterr().out) == _hook.COMPACT_LANGUAGE_REMINDER
+
+
+@pytest.mark.parametrize("source", ["startup", "resume", "clear", None])
+def test_other_sources_inject_nothing(monkeypatch, capsys, counter, usage_dir, source):
+    """對照：同一 payload 只差 source，非 compact 時沒有任何輸出"""
+    rc, out = _session_start(monkeypatch, capsys, source)
+    assert rc == 0 and out == ""
+
+
+def test_injection_failure_is_visible_and_counter_already_cleared(monkeypatch, capsys, counter, usage_dir):
+    """注入拋例外：run_hook_safely 以非 0 結束並寫 stderr；計數器在注入之前已清除"""
+    def boom(*args, **kwargs):
+        raise RuntimeError("injected")
+
+    monkeypatch.setattr(_hook, "emit_hook_output", boom)
+    counter.write_text("4")
+    payload = {"session_id": SESSION_ID, "hook_event_name": "SessionStart", "source": "compact"}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    assert _hook.run_hook_safely(_hook.main, _hook.HOOK_NAME) not in (0, 2)
+    assert "injected" in capsys.readouterr().err
+    assert not counter.exists()
 
 
 class _RecordingLogger:

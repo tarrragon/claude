@@ -121,7 +121,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -129,8 +129,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from lib import setup_hook_logging  # noqa: E402
 from lib.git_utils import (  # noqa: E402
     get_project_root,
+    decode_git_text,
     parse_name_status_z,
     run_git_command,
+    run_git_command_bytes,
 )
 from lib.commit_content_guards import (  # noqa: E402
     Finding,
@@ -154,6 +156,7 @@ PREVALIDATE_CLEAN_TOKEN = "PREVALIDATE_CLEAN"
 
 _HEADS_PREFIX = "refs/heads/"
 _HEAD_REF = "HEAD"
+_STATUS_DELETED = "D"  # git diff --name-status 的刪除狀態
 _EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git 內建空樹物件
 
 
@@ -242,9 +245,29 @@ def _rename_map(pre_rev: str, new_rev: str, project_root: Path) -> Dict[str, str
     }
 
 
+def _deleted_paths(pre_rev: str, new_rev: str, project_root: Path) -> Set[str]:
+    """在 new_rev 已不存在的路徑，含改名的舊路徑（不受 diff.renames 設定影響）。"""
+    ok, out = run_git_command(
+        ["diff", "--no-renames", "--name-only", "--diff-filter=D", "-z", pre_rev, new_rev],
+        cwd=str(project_root),
+    )
+    return {path for path in out.split("\0") if path} if ok and out else set()
+
+
+def _commit_message(commit_sha: str, project_root: Path, logger) -> Optional[str]:
+    """commit 的完整訊息；取不到（含無法解碼）回 None，形似字檢查略過，其他檢查照跑。"""
+    ok, out = run_git_command(["log", "-1", "--format=%B", commit_sha], cwd=str(project_root))
+    if ok:
+        return out
+    msg = f"讀不到 commit {commit_sha[:12]} 的訊息，形似字檢查略過：{out}"
+    sys.stderr.write(f"[git-ref-transaction-content-guard] {msg}\n")
+    logger.warning(msg)
+    return None
+
+
 def _git_show(rev_spec: str, project_root: Path) -> str:
-    ok, out = run_git_command(["show", rev_spec], cwd=str(project_root))
-    return out if ok else ""
+    ok, raw = run_git_command_bytes(["show", rev_spec], cwd=str(project_root))
+    return decode_git_text(raw, rev_spec.split(":", 1)[-1]) if ok else ""
 
 
 def _added_text(
@@ -261,8 +284,11 @@ def _added_text(
     if old_path is not None:
         args.append(old_path)
     args.append(rel_path)
-    ok, out = run_git_command(args, cwd=str(project_root))
-    if not ok or not out:
+    ok, raw = run_git_command_bytes(args, cwd=str(project_root))
+    if not ok:
+        return ""
+    out = decode_git_text(raw, rel_path)
+    if not out:
         return ""
     return "\n".join(
         line[1:]
@@ -277,13 +303,15 @@ def _build_commit_scan_file(
     new_rev: str,
     project_root: Path,
     rename_map: Dict[str, str],
+    deleted_paths: Set[str],
 ) -> StagedFile:
     old_path = rename_map.get(rel_path)
     pre_path = old_path if old_path is not None else rel_path
     pre_text = _git_show(f"{pre_rev}:{pre_path}", project_root)
     post_text = _git_show(f"{new_rev}:{rel_path}", project_root)
     added_text = _added_text(pre_rev, new_rev, rel_path, project_root, old_path=old_path)
-    return StagedFile(rel_path, pre_text, post_text, added_text)
+    return StagedFile(
+        rel_path, pre_text, post_text, added_text, deleted=rel_path in deleted_paths)
 
 
 def _build_scan_files_legacy(commit_sha: str, project_root: Path) -> List[StagedFile]:
@@ -298,8 +326,9 @@ def _build_scan_files_legacy(commit_sha: str, project_root: Path) -> List[Staged
     if not changed:
         return []
     rename_map = _rename_map(pre_rev, commit_sha, project_root)
+    deleted_paths = _deleted_paths(pre_rev, commit_sha, project_root)
     return [
-        _build_commit_scan_file(p, pre_rev, commit_sha, project_root, rename_map)
+        _build_commit_scan_file(p, pre_rev, commit_sha, project_root, rename_map, deleted_paths)
         for p in changed
     ]
 
@@ -430,12 +459,8 @@ def _cat_file_batch(specs: List[str], project_root: Path) -> Optional[List[str]]
             size = int(header[2])
             raw = data[pos:pos + size]
             pos += size + 1  # 內容之後固定多一個換行
-            try:
-                text = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                texts.append("")
-                continue
-            texts.append(text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n"))
+            # 無法解碼回 ""，並寫一行略過訊息（settings.json 除外，由語法檢查阻擋）
+            texts.append(decode_git_text(raw, specs[len(texts)].split(":", 1)[-1]))
         elif len(header) == 3 and header[2].isdigit():
             pos += int(header[2]) + 1  # 非 blob（tree 等）：跳過內容，視為空
             texts.append("")
@@ -461,7 +486,12 @@ def _build_scan_files_batched(
             result[commit_sha] = []
             continue
         entries = parse_name_status_z(out)
-        ok, patch = run_git_command(["diff", "-M", pre_rev, commit_sha], cwd=str(project_root))
+        ok, raw_patch = run_git_command_bytes(
+            ["diff", "-M", pre_rev, commit_sha], cwd=str(project_root))
+        # 整體 patch 含非 UTF-8 位元組時 decode_git_text 回 ""（不印訊息，label=None）：
+        # 區段數與條目數不符，退回逐檔實作，由逐檔路徑對無法解碼的檔印略過訊息，
+        # 其餘文字檔照常被檢查。
+        patch = decode_git_text(raw_patch) if ok else ""
         sections = _split_patch_sections(patch) if ok else []
         if len(sections) != len(entries):
             result[commit_sha] = _build_scan_files_legacy(commit_sha, project_root)
@@ -482,10 +512,11 @@ def _build_scan_files_batched(
     cursor = 0
     for commit_sha, _pre_rev, entries, added_texts in pending:
         files = []
-        for (_status, _old_path, new_path), added in zip(entries, added_texts):
+        for (status, _old_path, new_path), added in zip(entries, added_texts):
             pre_text, post_text = texts[cursor], texts[cursor + 1]
             cursor += 2
-            files.append(StagedFile(new_path, pre_text, post_text, added))
+            files.append(StagedFile(
+                new_path, pre_text, post_text, added, deleted=status == _STATUS_DELETED))
         result[commit_sha] = files
     return result
 
@@ -692,6 +723,7 @@ def main() -> int:
                 _run_all_checks(
                     files, project_root, logger,
                     is_merge_commit=merge_flags[commit_sha], branch=written_branch,
+                    commit_message=_commit_message(commit_sha, project_root, logger),
                 )
             )
 

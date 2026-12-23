@@ -11,6 +11,8 @@ related:
     kind: citation
   - id: TEST-LLM-005
     kind: citation
+  - id: PC-LLM-060
+    kind: sibling
 ---
 
 # TEST-LLM-006: 改變驗證機制自身行為的修改，交給該機制驗證：驗證行程跑的是舊碼，共享狀態也沒限定作用對象

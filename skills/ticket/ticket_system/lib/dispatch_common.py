@@ -15,10 +15,34 @@ from __future__ import annotations
 import argparse
 import sys
 from dataclasses import dataclass
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Sequence
 
 from ticket_system.lib.file_conflict import where_files as _where_files
 from ticket_system.lib.parser import load_ticket
+
+
+@dataclass
+class PrecheckItem:
+    """單項派發前檢查結果。`id` 是對外契約，改顯示文字不得改 id。
+
+    `status` ∈ {"pass", "info", "warn", "fail"}；`info` 不影響結束碼。
+    """
+
+    id: str
+    status: str
+    label: str
+    message: str
+    details: List[str]
+
+
+def exit_code_for(items: Sequence[PrecheckItem]) -> int:
+    """有 fail 回 2，否則有 warn 回 1，否則回 0（info 不影響）。"""
+    statuses = {item.status for item in items}
+    if "fail" in statuses:
+        return 2
+    if "warn" in statuses:
+        return 1
+    return 0
 
 
 @dataclass

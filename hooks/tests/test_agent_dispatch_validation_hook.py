@@ -2626,3 +2626,279 @@ class TestFallbackScopedToImplementationAgents:
         assert _hook._resolve_path_classification(
             self._PROMPT, ids
         ) == (False, False, True)
+
+
+# ----------------------------------------------------------------------------
+# 分析先行提示（3.10.0-W1-048）：目標 IMP 票分析章節為 placeholder 時提示 PM
+# ----------------------------------------------------------------------------
+
+_AP_TICKET = "9.9.0-W1-001"
+_AP_PA_PLACEHOLDER = "### 問題根因\n\n（選填：問題如何發現？直接原因是什麼？）\n"
+_AP_PA_FILLED = "### 問題根因\n\n讀票確認：寫入點在 foo.py 的 bar()。\n"
+_AP_TR_PLACEHOLDER = "（必填：測試執行指令、通過數/失敗數或 commit SHA）\n"
+_AP_PROMPT = "Ticket: %s\n請修改 .claude/hooks/foo.py" % _AP_TICKET
+
+_AP_HINT_EXPECTED = (
+    "[分析先行提示] 票 {t} 的 {s} 仍是 placeholder。代理人第一次寫產品檔時會被 "
+    "analysis-before-edit-checkpoint 擋下，須先以 ticket track append-log {t} --section "
+    "\"{s}\" \"<內容>\" 補寫。可在派發前由 PM 先填，或保留由代理人開工時補寫。"
+    "本訊息為提示（非阻擋），派發將繼續進行。"
+)
+_AP_CONFLICT_EXPECTED = (
+    "[分析先行提示：與 prompt 互斥] 票 {t} 的 {s} 仍是 placeholder，而 prompt 含「{p}」。"
+    "代理人第一次寫產品檔時會被 analysis-before-edit-checkpoint 擋下，又不能以 ticket CLI 補寫，"
+    "會一開工就停手。請在派發前由 PM 先填：ticket track append-log {t} --section "
+    "\"{s}\" \"<內容>\"。本訊息為提示（非阻擋），派發將繼續進行。"
+)
+
+
+def _ap_write_ticket(root, *, ticket_type="IMP", acceptance="[ ] 行為正確",
+                     pa=_AP_PA_PLACEHOLDER, tr=_AP_TR_PLACEHOLDER, raw=None):
+    d = root / "docs" / "work-logs" / "v9" / "v9.9" / "v9.9.0" / "tickets"
+    d.mkdir(parents=True, exist_ok=True)
+    text = raw if raw is not None else (
+        "---\nid: %s\ntype: %s\nstatus: in_progress\n"
+        "where:\n  layer: x\n  files:\n  - .claude/hooks/foo.py\n"
+        "acceptance:\n- '%s'\n---\n\n# Execution Log\n\n"
+        "## Problem Analysis\n\n%s\n---\n\n## Solution\n\n---\n\n"
+        "## Test Results\n\n%s\n---\n"
+    ) % (_AP_TICKET, ticket_type, acceptance, pa, tr)
+    (d / ("%s.md" % _AP_TICKET)).write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def ap_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(_hook, "_analysis_ticket_root", lambda: tmp_path)
+    return tmp_path
+
+
+def _ap_run(monkeypatch, capsys, prompt, isolation="worktree"):
+    code = _run_hook(monkeypatch, capsys, {
+        "subagent_type": "thyme-python-developer",
+        "isolation": isolation,
+        "prompt": prompt,
+    })
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def _ap_context(out):
+    return json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_e1_placeholder_emits_single_json_hint(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root)
+    code, out, _ = _ap_run(monkeypatch, capsys, _AP_PROMPT)
+    assert code == 0
+    data = json.loads(out)  # 單一 JSON
+    assert data["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
+    assert "permissionDecision" not in data["hookSpecificOutput"]
+    assert _ap_context(out) == _AP_HINT_EXPECTED.format(t=_AP_TICKET, s="Problem Analysis")
+
+
+def test_e1_filled_section_emits_no_hint(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root, pa=_AP_PA_FILLED)
+    code, out, err = _ap_run(monkeypatch, capsys, _AP_PROMPT)
+    assert code == 0
+    assert out.strip() == ""
+    assert err == ""  # 正常放行不得靠 fail-open 例外達成
+
+
+_PHRASES = ["不要呼叫 ticket", "不呼叫 ticket", "不得呼叫 ticket",
+            "禁止 ticket CLI", "禁用 ticket CLI", "不跑 ticket 寫入"]
+
+
+def test_phrase_constant_matches_ticket_list():
+    assert list(_hook.TICKET_CLI_PROHIBITION_PHRASES) == _PHRASES
+
+
+@pytest.mark.parametrize("phrase", _PHRASES)
+def test_e2_prohibition_phrase_emits_conflict_hint(ap_root, monkeypatch, capsys, phrase):
+    _ap_write_ticket(ap_root)
+    code, out, _ = _ap_run(monkeypatch, capsys, _AP_PROMPT + "\n" + phrase + " CLI")
+    assert code == 0
+    assert _ap_context(out) == _AP_CONFLICT_EXPECTED.format(
+        t=_AP_TICKET, s="Problem Analysis", p=phrase)
+
+
+def test_e2_prohibition_phrase_case_insensitive(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root)
+    _, out, _ = _ap_run(monkeypatch, capsys, _AP_PROMPT + "\n禁用 TICKET cli")
+    assert _ap_context(out).startswith("[分析先行提示：與 prompt 互斥]")
+
+
+def test_e2_phrase_with_filled_section_emits_nothing(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root, pa=_AP_PA_FILLED)
+    code, out, _ = _ap_run(monkeypatch, capsys, _AP_PROMPT + "\n不要呼叫 ticket CLI")
+    assert code == 0
+    assert out.strip() == ""
+
+
+def test_unlisted_phrase_gets_plain_hint(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root)
+    _, out, _ = _ap_run(monkeypatch, capsys, _AP_PROMPT + "\n別碰 ticket 指令")
+    assert _ap_context(out) == _AP_HINT_EXPECTED.format(t=_AP_TICKET, s="Problem Analysis")
+
+
+def test_form_t_placeholder_lists_test_results(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root, acceptance="[ ] E1：傳旗標與不傳旗標產物不同", pa=_AP_PA_FILLED)
+    _, out, _ = _ap_run(monkeypatch, capsys, _AP_PROMPT)
+    assert _ap_context(out) == _AP_HINT_EXPECTED.format(t=_AP_TICKET, s="Test Results")
+
+
+def test_non_imp_ticket_emits_no_hint(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root, ticket_type="DOC")
+    _, out, _ = _ap_run(monkeypatch, capsys, _AP_PROMPT)
+    assert out.strip() == ""
+
+
+def test_readonly_prompt_emits_no_hint(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root)
+    code, out, _ = _ap_run(monkeypatch, capsys, "Dispatch-Mode: readonly\n" + _AP_PROMPT, isolation="")
+    assert code == 0
+    assert out.strip() == ""
+
+
+def test_prompt_without_ticket_id_emits_no_hint(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root)
+    _, out, _ = _ap_run(monkeypatch, capsys, "請修改 .claude/hooks/foo.py")
+    assert out.strip() == ""
+
+
+def test_only_first_ticket_id_is_judged(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root, pa=_AP_PA_FILLED)
+    # 第二張票（引用）為 placeholder：只判第一張，不得因它提示
+    second = ap_root / "docs" / "work-logs" / "v9" / "v9.9" / "v9.9.0" / "tickets" / "9.9.0-W1-002.md"
+    second.write_text(
+        (ap_root / "docs" / "work-logs" / "v9" / "v9.9" / "v9.9.0" / "tickets" / ("%s.md" % _AP_TICKET))
+        .read_text(encoding="utf-8").replace(_AP_PA_FILLED, _AP_PA_PLACEHOLDER).replace(_AP_TICKET, "9.9.0-W1-002"),
+        encoding="utf-8",
+    )
+    _, out, _ = _ap_run(monkeypatch, capsys, "Ticket: %s\n參考 9.9.0-W1-002" % _AP_TICKET)
+    assert out.strip() == ""
+
+
+def test_non_worktree_claude_only_dispatch_emits_hint(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root)
+    code, out, _ = _ap_run(monkeypatch, capsys, _AP_PROMPT, isolation="")
+    assert code == 0
+    assert _ap_context(out) == _AP_HINT_EXPECTED.format(t=_AP_TICKET, s="Problem Analysis")
+
+
+def test_worktree_without_closing_phrase_has_no_warning_text(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root)
+    _, out, _ = _ap_run(monkeypatch, capsys, _AP_PROMPT)
+    assert "[提示] worktree" not in _ap_context(out)
+
+
+def test_worktree_complete_warning_and_hint_in_one_json(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root)
+    prompt = _AP_PROMPT + "\n收尾：ticket track complete %s" % _AP_TICKET
+    code, out, _ = _ap_run(monkeypatch, capsys, prompt)
+    assert code == 0
+    context = _ap_context(out)  # json.loads 成功即單一 JSON
+    assert context == (
+        _hook._WORKTREE_COMPLETE_WARNING + "\n\n"
+        + _AP_HINT_EXPECTED.format(t=_AP_TICKET, s="Problem Analysis")
+    )
+
+
+def test_exception_in_judgement_fails_open_with_stderr(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root)
+
+    def boom(*a, **k):
+        raise RuntimeError("讀票炸了")
+
+    monkeypatch.setattr(_hook, "find_ticket_file", boom)
+    code, out, err = _ap_run(monkeypatch, capsys, _AP_PROMPT)
+    assert code == 0
+    assert out.strip() == ""
+    assert "分析提示判定失敗" in err and "讀票炸了" in err
+
+
+def test_exit_code_same_with_and_without_hint(ap_root, monkeypatch, capsys):
+    _ap_write_ticket(ap_root)
+    with_hint, out_with, _ = _ap_run(monkeypatch, capsys, _AP_PROMPT)
+    assert out_with.strip() != ""  # 確認此組真的有提示，對照才有意義
+    _ap_write_ticket(ap_root, pa=_AP_PA_FILLED)
+    without_hint, _, _ = _ap_run(monkeypatch, capsys, _AP_PROMPT)
+    assert with_hint == without_hint == 0
+
+
+@pytest.mark.parametrize("case", ["missing_file", "broken_yaml", "no_frontmatter", "no_type"])
+def test_unreadable_ticket_variants_emit_no_hint_and_exit_zero(ap_root, monkeypatch, capsys, case):
+    if case == "broken_yaml":
+        _ap_write_ticket(ap_root, raw="---\nid: [unclosed\ntype: : :\n---\n\n## Problem Analysis\n\n\n")
+    elif case == "no_frontmatter":
+        _ap_write_ticket(ap_root, raw="# 無 frontmatter\n")
+    elif case == "no_type":
+        _ap_write_ticket(ap_root, raw="---\nid: 9.9.0-W1-001\n---\n\n## Problem Analysis\n\n\n")
+    code, out, _ = _ap_run(monkeypatch, capsys, _AP_PROMPT)
+    assert code == 0
+    assert out.strip() == ""
+
+
+def test_blocked_path_emits_no_hint(ap_root, monkeypatch, capsys):
+    """placeholder 票 + 非 .claude 路徑 + 不用 worktree：阻擋（exit 2），stdout 不得有提示。"""
+    _ap_write_ticket(ap_root)
+    code, out, _ = _ap_run(
+        monkeypatch, capsys, "Ticket: %s\n請修改 src/foo.py" % _AP_TICKET, isolation="")
+    assert code == 2
+    assert out.strip() == ""
+
+
+def _ap_subprocess_hook(tmp_path, payload):
+    """複製 hook 到沒有 ticket_system 的暫存樹，以子行程實跑（匯入失敗情境）。"""
+    import os
+    import shutil
+    import subprocess
+
+    real_claude = _HOOKS_DIR.parent
+    root = tmp_path / "tree"
+    hook_dir = root / ".claude" / "skills" / "ticket" / "hooks"
+    hook_dir.mkdir(parents=True)
+    (root / ".claude" / "hooks").symlink_to(real_claude / "hooks")
+    (root / ".claude" / "lib").symlink_to(real_claude / "lib")
+    shutil.copy(_TICKET_HOOKS_DIR / "agent-dispatch-validation-hook.py", hook_dir / "hook.py")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    # 受保護分支上的 src/ 路徑才不屬豁免；非 git 目錄會被判豁免而放行
+    subprocess.run(["git", "-C", str(proj), "init", "-q", "-b", "main"], check=True)
+    ticket = proj / "docs" / "work-logs" / "v9" / "v9.9" / "v9.9.0" / "tickets"
+    ticket.mkdir(parents=True)
+    _ap_write_ticket(proj)
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(proj))
+    return subprocess.run(
+        ["uv", "run", "--quiet", "--script", str(hook_dir / "hook.py")],
+        input=json.dumps({"tool_name": "Agent", "tool_input": payload}),
+        capture_output=True, text=True, env=env, timeout=120,
+    )
+
+
+def test_import_failure_still_blocks_violating_dispatch(tmp_path):
+    """ticket_system 無法匯入時，違規派發仍須結束碼 2（守衛不得整支失效）。"""
+    result = _ap_subprocess_hook(tmp_path, {
+        "subagent_type": "thyme-python-developer",
+        # 不放票號：純 .claude/ 票的 where.files 會讓 L3 覆蓋判成合規
+        "prompt": "請修改 src/foo.py",
+    })
+    assert result.returncode == 2, result.stderr
+
+
+def test_import_failure_compliant_dispatch_passes_with_stderr_note(tmp_path):
+    result = _ap_subprocess_hook(tmp_path, {
+        "subagent_type": "thyme-python-developer",
+        "isolation": "worktree",
+        "prompt": _AP_PROMPT,
+    })
+    assert result.returncode == 0, result.stderr
+    assert "分析提示判定失敗" in result.stderr
+    assert result.stdout.strip() == ""
+
+
+def test_non_string_inputs_are_safe(ap_root):
+    _ap_write_ticket(ap_root)
+    log = _hook.logging.getLogger("t")
+    assert _hook._analysis_pending_hint(["x"], ["9.9.0-W1-001"], log) is None
+    assert _hook._analysis_pending_hint("p", [None], log) is None
+    assert _hook._analysis_pending_hint("p", [], log) is None

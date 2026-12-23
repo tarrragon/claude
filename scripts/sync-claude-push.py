@@ -127,6 +127,12 @@ from lib.sync_commit_summary import (  # noqa: E402
     suggest_version_bump,
     generate_commit_summary,
 )
+from lib.framework_role import (  # noqa: E402
+    MASTER_ROLE_MARKER,
+    MISSING_MARKER_HINT,
+    detect_pusher_role,
+    format_role,
+)
 from lib.framework_smoke_test import (  # noqa: E402
     FRAMEWORK_CORE_PACKAGE_DIR,
     FRAMEWORK_CORE_PACKAGE_NAME,
@@ -278,37 +284,36 @@ def find_project_root() -> Path:
     sys.exit(1)
 
 
-# 主控方宣告：專案 CLAUDE.md 須有「本 repo／本專案 是／為 (框架的)主控方」句式
-# （角色判定見 .claude/skills/framework-issue/references/escalation-flow.md
-# 〈角色：主控方與 consumer〉）。「不是」「非」等否定句式不匹配。
-_MASTER_DECLARATION_RE = re.compile(r"本\s*(?:repo|專案)\s*(?:是|為)\s*框架(?:的)?\s*主控方")
-
-
-def detect_pusher_role(project_root: Path) -> tuple[str, str]:
-    """判定推送者角色，傳回 (role, 說明)；role 為 master / consumer / unknown。
-
-    unknown（CLAUDE.md 缺檔或讀取失敗）與 consumer 一樣拒絕推送（fail-closed）。
-    後續項：抽成 .claude/lib 共用函式供 error-pattern add 步驟 6b 沿用。
-    """
-    claude_md = project_root / "CLAUDE.md"
-    try:
-        text = claude_md.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        return "unknown", f"無法讀取 {claude_md}（{exc}），判讀不了角色"
-    if _MASTER_DECLARATION_RE.search(text):
-        return "master", "CLAUDE.md 宣告本專案為框架主控方"
-    return "consumer", "CLAUDE.md 未宣告本專案為框架主控方"
+def _role_guidance(role: str, reason: str) -> str:
+    """非主控方的處置指引：判讀不了、疑似漏加標記、一般 consumer 各自不同。"""
+    if role == "unknown":
+        return (
+            "處置：確認專案根的 CLAUDE.md 存在且為 UTF-8，修正後重跑；"
+            "這不代表本專案是 consumer。"
+        )
+    if MISSING_MARKER_HINT in reason:
+        return (
+            f"處置：確為框架主控方時，在 CLAUDE.md 第一行加上 {MASTER_ROLE_MARKER} 後重跑；"
+            "不是主控方則不要加，回報框架問題走 framework-issue。"
+        )
+    return (
+        "處置：consumer 回報框架問題請走 framework-issue（建 issue 或 observe 附加既有 issue）；"
+        "skill 開發上游的例外只走 skill-sync push"
+        "（見 escalation-flow.md〈角色：主控方與 consumer〉）。"
+    )
 
 
 def require_master_role(project_root: Path) -> bool:
-    """印出角色判定；非主控方印拒絕說明並傳回 False。"""
+    """印出角色判定；非主控方（含 unknown，fail-closed）在 stderr 印拒絕說明並傳回 False。"""
     role, reason = detect_pusher_role(project_root)
-    print_color(f"推送者角色判定: {role}（{reason}）", "green" if role == "master" else "red")
+    print_color(format_role(role, reason), "green" if role == "master" else "red")
     if role == "master":
         return True
-    print("sync-push 只由框架主控方在發版時執行；本次拒絕推送，未建立 commit 與 tag。")
-    print("consumer 回報框架問題請走 framework-issue（建 issue 或 observe 附加既有 issue）；")
-    print("skill 開發上游的例外只走 skill-sync push（見 escalation-flow.md〈角色：主控方與 consumer〉）。")
+    print(
+        "sync-push 只由框架主控方在發版時執行；本次拒絕推送，未建立 commit 與 tag。",
+        file=sys.stderr,
+    )
+    print(_role_guidance(role, reason), file=sys.stderr)
     return False
 
 
@@ -1837,8 +1842,8 @@ def run_dry_run(ref: str = "HEAD") -> None:
     )
     project_root = find_project_root()
     if not require_master_role(project_root):
-        print_color("[DRY-RUN] 正式推送會被擋（非主控方）", "red")
-        return
+        print("[DRY-RUN] 正式推送會被擋（非主控方）", file=sys.stderr)
+        sys.exit(1)
     claude_dir = project_root / ".claude"
     last_sync: str | None = None
     temp_dir = Path(tempfile.mkdtemp())

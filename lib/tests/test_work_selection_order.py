@@ -1,11 +1,31 @@
 """work_selection_order：選票排序與前置排除。"""
 
-from lib.work_selection_order import order_candidates
+from lib.work_selection_order import order_all, order_candidates
 
 
 def _t(status="pending", priority="P2", scope=None, blocked=None):
     return {"status": status, "priority": priority, "scope_blocker": scope,
             "blockedBy": blocked or []}
+
+
+def test_order_all_keeps_blocked_and_matches_order_candidates_on_startable():
+    a, b, c, d = (f"1.0.0-W1-00{i}" for i in range(1, 5))
+    tickets = {
+        a: _t(),
+        b: _t(blocked=[a], scope="擋發版"),
+        c: _t(priority="P1"),
+        d: _t(blocked=[b]),
+    }
+    assert order_all(tickets, tickets) == [b, c, a, d]
+    assert order_candidates(tickets, tickets) == [c, a]
+    assert order_all([a, c], tickets) == order_candidates([a, c], tickets)
+
+
+def test_order_all_treat_done_drops_finished_dependents_from_count():
+    a, b, c = (f"1.0.0-W1-00{i}" for i in range(1, 4))
+    tickets = {a: _t(), b: _t(), c: _t(blocked=[b])}
+    assert order_all([a, b], tickets) == [b, a]
+    assert order_all([a, b], tickets, treat_done=[c]) == [a, b]
 
 
 def test_scope_blocker_first_and_removing_it_changes_order():

@@ -23,6 +23,7 @@ def test_guidance_constants_differ():
         ("self_verification", tc.FAILURE_CRITERIA),
         ("git_step", tc.FAILURE_ENVIRONMENT),
         ("cas", tc.FAILURE_ENVIRONMENT),
+        ("hook_rejected", tc.FAILURE_CRITERIA),
         (None, tc.FAILURE_CRITERIA),  # fail-closed
         ("unknown_kind", tc.FAILURE_CRITERIA),  # fail-closed
     ],
@@ -63,6 +64,21 @@ def test_environment_failure_carries_retry_guidance(tmp_path, monkeypatch, capsy
     out = capsys.readouterr().out
     assert tc.ENVIRONMENT_FAILURE_GUIDANCE in out
     assert tc.CRITERIA_REJECTION_GUIDANCE not in out
+
+
+@pytest.mark.parametrize(
+    "kind,expected",
+    [("hook_rejected", "HOOK_REJECTION_GUIDANCE"), ("cas", "ENVIRONMENT_FAILURE_GUIDANCE")],
+)
+def test_update_ref_failures_carry_their_own_guidance(
+    tmp_path, monkeypatch, capsys, kind, expected
+):
+    """同為 update-ref 失敗，hook 拒絕與 CAS 失敗的指引互斥。"""
+    result = {"status": "failed", "commit_sha": None, "error": "任意字面", "failure_kind": kind}
+    assert _run(["src/a.py"], tmp_path, monkeypatch, result) == 1
+    out = capsys.readouterr().out
+    names = ("HOOK_REJECTION_GUIDANCE", "ENVIRONMENT_FAILURE_GUIDANCE", "CRITERIA_REJECTION_GUIDANCE")
+    assert [n for n in names if getattr(tc, n) in out] == [expected]
 
 
 def test_self_verification_failure_carries_criteria_guidance(tmp_path, monkeypatch, capsys):

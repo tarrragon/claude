@@ -4,28 +4,29 @@
 （context_bundle_extractor 自動抽取）的第二道防線。與
 `dispatch-check`（活躍派發狀態查詢）職責正交，獨立子命令不互相干擾。
 
-合理性檢查規則（5 項，規則 4 內部再分 4a/4b 兩個子檢查）：
+合理性檢查規則（5 項，規則 4 內部再分 4a/4b 兩個子檢查；規則 3 已移除，
+路徑存在性由 dispatch-readiness 檢查 5 單獨負責）：
 
-1. 欄位非空 — Context Bundle section 必須存在且 content 非全空白
-2. 內容長度 — Context Bundle content >= 50 字元（避免空殼填料）
-3. 檔案存在 — frontmatter `where.files` 列出的檔案在檔案系統存在
+1. 欄位非空 — Context Bundle section 必須存在且 content 非全空白（資訊）
+2. 內容長度 — Context Bundle content >= 50 字元（資訊；章節不存在時為
+   通過，不與規則 1 重複回報）
 4. acceptance：
-   - 4a 項數 — >= 3 項，4V 原則，少於 3 項視為規格不足（啟發式，軟性）
+   - 4a 項數 — >= 3 項，4V 原則，少於 3 項視為規格不足（啟發式，資訊）
    - 4b 樣板偵測 — 任一條目含大括號佔位符 token（如 `{feature_name}`）或與
      建立端 `DEFAULT_ACCEPTANCE_CRITERIA`（`ticket_system.lib.ticket_builder`）
      逐字相同，視為未填（確定性，硬性）
-5. UC 對齊 — acceptance 中 UC 引用的 SSOT 存在性與指紋漂移
+5. UC 對齊 — acceptance 中 UC 引用的 SSOT 存在性與指紋漂移（軟性）
 
-**4a/4b 分軟硬理由**：4a 是啟發式門檻，會有合理誤報空間，故軟；4b 判準是
-「與建立端樣板逐字相同」，沒有中間地帶——命中即代表這張票沒有可驗收的目標，
-偵測到卻放行等於明知不可執行仍放行，故硬。
+**4a/4b 分級理由**：4a 是啟發式門檻，會有合理誤報空間，且 Context Bundle 由
+create／claim 依關聯欄位自動抽取，缺少不代表不可派發，故規則 1、2、4a 只提示
+不計入結束碼；4b 判準是「與建立端樣板逐字相同」，沒有中間地帶——命中即代表
+這張票沒有可驗收的目標，偵測到卻放行等於明知不可執行仍放行，故硬。
 
 Exit code 語意：
 
-- 0: 全部規則通過
-- 1: 軟性警告（規則 2 / 3 / 4a / 5 部分違反，可派發但建議修正）
-- 2: 硬性失敗（規則 1 或規則 4b 違反、ticket 不存在、IO 錯誤；兩者同時違反時
-  訊息列出所有命中的硬性規則名稱，不只回報其中一項）
+- 0: 全部規則通過，或僅有資訊項（規則 1、2、4a）
+- 1: 軟性警告（規則 5 部分違反，可派發但建議修正）
+- 2: 硬性失敗（規則 4b 違反、ticket 不存在、IO 錯誤）
 
 **Exit code 與 dispatch-check 語意不共享**：本命令 exit 1 = 軟性警告 /
 exit 2 = 硬性失敗或 IO 錯誤；既有 dispatch-check exit 1 = 有活躍派發 /
@@ -42,11 +43,10 @@ import argparse
 import json as _json
 import re
 import subprocess
-from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from ticket_system.lib.checkbox_utils import strip_checkbox_prefix
-from ticket_system.lib.dispatch_common import load_and_unpack
+from ticket_system.lib.dispatch_common import PrecheckItem, exit_code_for, load_and_unpack
 from ticket_system.lib.paths import get_project_root
 from ticket_system.lib.section_locator import SectionMatch, find_section
 from ticket_system.lib.ticket_builder import DEFAULT_ACCEPTANCE_CRITERIA
@@ -106,39 +106,17 @@ def check_content_length(
     if match is None:
         match = find_section(body or "", _CONTEXT_BUNDLE_SECTION)
     if not match.found:
-        return False, f"Context Bundle section 不存在，無法計算長度（< {min_chars}）"
+        return True, "Context Bundle section 不存在，長度檢查略過（由規則 1 回報）"
     length = len(match.content.strip())
     if length < min_chars:
         return False, f"Context Bundle 內容長度 {length} < {min_chars}（規則 2 違反，疑似空殼填料）"
     return True, f"Context Bundle 內容長度 {length} >= {min_chars}"
 
 
-def check_where_files_exist(
-    where_files: List[str], *, project_root: Path
-) -> Tuple[bool, str]:
-    """規則 3：where.files 列出的檔案在檔案系統存在。
-
-    空清單視為通過（DOC 類 ticket 可能未指定 where.files）。
-    新建檔案路徑（尚未存在於 fs）回 False，由呼叫端決定是否警告。
-    """
-    if not where_files:
-        return True, "where.files 為空（跳過檔案存在檢查）"
-    missing: List[str] = []
-    for rel in where_files:
-        if not rel:
-            continue
-        path = project_root / rel
-        if not path.exists():
-            missing.append(rel)
-    if missing:
-        return False, f"where.files 有 {len(missing)} 個檔案不存在: {missing}"
-    return True, f"where.files {len(where_files)} 個檔案皆存在"
-
-
 def check_acceptance_count(
     acceptance: List, *, min_items: int = _MIN_ACCEPTANCE_ITEMS
 ) -> Tuple[bool, str]:
-    """規則 4a：acceptance 至少含 min_items 項（啟發式，軟性）。"""
+    """規則 4a：acceptance 至少含 min_items 項（啟發式，資訊）。"""
     n = len(acceptance or [])
     if n < min_items:
         return False, f"acceptance 僅 {n} 項 < {min_items}（規則 4a 違反，4V 原則不足）"
@@ -226,9 +204,55 @@ def check_acceptance_uc_alignment(
 # ---------------------------------------------------------------------------
 
 
-def _format_result(label: str, passed: bool, msg: str) -> str:
-    tag = "[PASS]" if passed else "[FAIL]"
-    return f"  {tag} {label}: {msg}"
+_STATUS_TAGS = {
+    "pass": "[PASS]",
+    "info": "[INFO]",
+    "warn": "[WARN]",
+    "fail": "[FAIL]",
+}
+
+
+def _format_result(label: str, status: str, msg: str) -> str:
+    return f"  {_STATUS_TAGS[status]} {label}: {msg}"
+
+
+def _validate_item(
+    item_id: str, label: str, ok: bool, msg: str, unmet_status: str
+) -> PrecheckItem:
+    return PrecheckItem(item_id, "pass" if ok else unmet_status, label, msg, [])
+
+
+def collect_validate_items(
+    ticket: dict, body: str, project_root, ticket_id: Optional[str] = None
+) -> List[PrecheckItem]:
+    """彙整 5 項合理性檢查為結構化清單（純函式：不印出、不改票）。
+
+    規則 4b 未過為 fail；規則 5 未過為 warn；規則 1、2、4a 未過為 info。
+    """
+    ticket = ticket or {}
+    ticket_id = ticket_id or ticket.get("id")
+    acceptance = ticket.get("acceptance") or []
+    # 規則 1 + 規則 2 共用一次 find_section 結果（避免重複解析）
+    cb_match = find_section(body, _CONTEXT_BUNDLE_SECTION)
+
+    r1_ok, r1_msg = check_section_present(body, match=cb_match)
+    r2_ok, r2_msg = check_content_length(body, match=cb_match)
+    r4a_ok, r4a_msg = check_acceptance_count(acceptance)
+    r4b_ok, r4b_msg = check_acceptance_placeholder(acceptance)
+    # 規則 5：acceptance 中 UC 引用對齊（fail-open）
+    r5_ok, r5_msg = check_acceptance_uc_alignment(ticket_id)
+    return [
+        _validate_item("validate.context-bundle-present", "規則 1 欄位非空", r1_ok, r1_msg, "info"),
+        _validate_item("validate.context-bundle-length", "規則 2 內容長度", r2_ok, r2_msg, "info"),
+        _validate_item("validate.acceptance-min-count", "規則 4a acceptance 項數", r4a_ok, r4a_msg, "info"),
+        _validate_item("validate.acceptance-placeholder", "規則 4b 樣板偵測", r4b_ok, r4b_msg, "fail"),
+        _validate_item("validate.uc-alignment", "規則 5 UC 對齊", r5_ok, r5_msg, "warn"),
+    ]
+
+
+def _rule_name(item: PrecheckItem) -> str:
+    """由顯示名稱取規則編號（如「規則 4b」）。"""
+    return " ".join(item.label.split()[:2])
 
 
 def execute_dispatch_validate(args: argparse.Namespace, version: str) -> int:
@@ -240,64 +264,33 @@ def execute_dispatch_validate(args: argparse.Namespace, version: str) -> int:
     loaded = load_and_unpack(args, version)
     if loaded.error_exit_code is not None:
         return loaded.error_exit_code
-    body = loaded.body
-    where_files = loaded.where_files
-    acceptance = loaded.acceptance
     ticket_id = args.ticket_id
-
-    project_root = get_project_root()
-
-    # 規則 1 + 規則 2 共用一次 find_section 結果（避免重複解析）
-    cb_match = find_section(body, _CONTEXT_BUNDLE_SECTION)
-
-    # 規則 1 + 規則 4b 硬性；規則 2/3/4a/5 軟性
-    r1_ok, r1_msg = check_section_present(body, match=cb_match)
-    r2_ok, r2_msg = check_content_length(body, match=cb_match)
-    r3_ok, r3_msg = check_where_files_exist(where_files or [], project_root=project_root)
-    r4a_ok, r4a_msg = check_acceptance_count(acceptance)
-    r4b_ok, r4b_msg = check_acceptance_placeholder(acceptance)
-
-    # 規則 5：acceptance 中 UC 引用對齊（fail-open）
-    r5_ok, r5_msg = check_acceptance_uc_alignment(ticket_id)
+    items = collect_validate_items(
+        loaded.ticket or {}, loaded.body, get_project_root(), ticket_id
+    )
 
     print(f"dispatch-validate {ticket_id}:")
-    print(_format_result("規則 1 欄位非空", r1_ok, r1_msg))
-    print(_format_result("規則 2 內容長度", r2_ok, r2_msg))
-    print(_format_result("規則 3 檔案存在", r3_ok, r3_msg))
-    print(_format_result("規則 4a acceptance 項數", r4a_ok, r4a_msg))
-    print(_format_result("規則 4b 樣板偵測", r4b_ok, r4b_msg))
-    print(_format_result("規則 5 UC 對齊", r5_ok, r5_msg))
+    for item in items:
+        print(_format_result(item.label, item.status, item.message))
 
     # where.files 空時補 INFO 提示（避免靜默通過遮蔽 context bundle 抽取漏掉）
-    if not (where_files or []):
+    if not (loaded.where_files or []):
         print(
-            "  [INFO] where.files 為空：規則 3 自動通過。若本 ticket 應修改檔案，"
+            "  [INFO] where.files 為空。若本 ticket 應修改檔案，"
             "請確認 frontmatter where.files 已正確填寫（DOC 類 ticket 可忽略）"
         )
 
-    # 規則 1 或規則 4b 違反 → 硬性失敗 exit 2。兩者可能同時違反（未填樣板的票
-    # 通常同時缺 Context Bundle），訊息須列出所有命中的硬性規則，不只回報其一。
-    hard_violations = [
-        name for name, ok in (("規則 1", r1_ok), ("規則 4b", r4b_ok)) if not ok
-    ]
-    if hard_violations:
-        print(f"[FAIL] {', '.join(hard_violations)} 違反，視為硬性失敗")
-        return 2
-
-    # 規則 2/3/4a/5 任一違反 → 軟性警告 exit 1
-    soft_violations = [
-        ("規則 2", r2_ok),
-        ("規則 3", r3_ok),
-        ("規則 4a", r4a_ok),
-        ("規則 5", r5_ok),
-    ]
-    failed = [name for name, ok in soft_violations if not ok]
-    if failed:
-        print(f"[WARN] 軟性警告：{', '.join(failed)} 違反，建議修正後派發")
-        return 1
-
-    print("[PASS] 全部規則通過")
-    return 0
+    # 規則 4b 違反 → 硬性失敗；規則 5 違反 → 軟性警告；資訊項不計入結束碼
+    code = exit_code_for(items)
+    if code == 2:
+        names = [_rule_name(i) for i in items if i.status == "fail"]
+        print(f"[FAIL] {', '.join(names)} 違反，視為硬性失敗")
+    elif code == 1:
+        names = [_rule_name(i) for i in items if i.status == "warn"]
+        print(f"[WARN] 軟性警告：{', '.join(names)} 違反，建議修正後派發")
+    else:
+        print("[PASS] 全部規則通過")
+    return code
 
 
 def register_dispatch_validate(

@@ -413,7 +413,7 @@ class TestMergeExemption:
 # ============================================================================
 
 
-def _make_commit_from_files(repo, base_sha, files, extra_parents=()):
+def _make_commit_from_files(repo, base_sha, files, extra_parents=(), message="multi"):
     """在 base_sha 之上以 commit-tree 建立含多檔變更的懸空 commit。
     files: {相對路徑: bytes | None}，None 表示刪除。回傳新 commit SHA。"""
     for rel, data in files.items():
@@ -429,7 +429,7 @@ def _make_commit_from_files(repo, base_sha, files, extra_parents=()):
     parent_args = []
     for parent in (base_sha,) + tuple(extra_parents):
         parent_args += ["-p", parent]
-    new_sha = _capture(["commit-tree", tree] + parent_args + ["-m", "multi"], cwd=repo)
+    new_sha = _capture(["commit-tree", tree] + parent_args + ["-m", message], cwd=repo)
     _run_git(["reset", "-q", "--hard", base_sha], cwd=repo)
     return new_sha
 
@@ -859,6 +859,521 @@ class TestWrapSkillYamlAc3Only:
             and "PermissionError" in f.message
             for f in findings
         )
+
+
+_SETTINGS = ".claude/settings.json"
+_SETTINGS_OK = b'{\n  "hooks": {}\n}\n'
+_SETTINGS_BAD = b'{\n  "hooks": {},\n}\n'
+_SETTINGS_TAG = "[settings-json-syntax]"
+
+
+class TestSettingsJsonSyntax:
+    """提交帶入語法錯誤的 settings.json 時中止 ref 交易；刪除放行、空檔阻擋。
+
+    刪除的檔與 0 位元組的檔在 post_text 同為空字串，須靠 StagedFile.deleted 區分。
+    """
+
+    class _RecordingLogger(_Logger):
+        def __init__(self):
+            self.lines = []
+
+        def warning(self, msg, *args, **_k):
+            self.lines.append(msg % args if args else msg)
+
+    @staticmethod
+    def _install_shim(repo):
+        """最小的 reference-transaction hook：守衛回專用碼時中止交易。"""
+        guard = HOOKS_DIR / "git-ref-transaction-content-guard.py"
+        hook = repo / ".git" / "hooks" / "reference-transaction"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(
+            f'#!/bin/sh\n"{sys.executable}" "{guard}" "$1"\n[ $? -eq 87 ] && exit 1\nexit 0\n',
+            encoding="utf-8")
+        hook.chmod(0o755)
+
+    @staticmethod
+    def _guard(repo, head, new_sha):
+        return _run_guard(repo, "prepared", f"{head} {new_sha} refs/heads/main\n")
+
+    def test_invalid_json_aborts_update_ref(self, scratch_repo):
+        head = _commit_on_main(scratch_repo, {_SETTINGS: _SETTINGS_OK})
+        bad = _make_commit_from_files(scratch_repo, head, {_SETTINGS: _SETTINGS_BAD})
+        self._install_shim(scratch_repo)
+
+        rc, _out, err = _run_git(["update-ref", "refs/heads/main", bad, head], cwd=scratch_repo)
+
+        assert rc != 0
+        assert _capture(["rev-parse", "main"], cwd=scratch_repo) == head
+        assert _SETTINGS_TAG in err and "第 3 行第 1 列" in err
+        assert "重送一次" not in err  # 語法錯誤重送無效，提示只給讀到空內容者
+
+    def test_valid_json_passes_update_ref(self, scratch_repo):
+        head = _commit_on_main(scratch_repo, {_SETTINGS: _SETTINGS_OK})
+        new = _make_commit_from_files(scratch_repo, head, {_SETTINGS: b'{"hooks": {"x": 1}}\n'})
+        self._install_shim(scratch_repo)
+
+        rc, _out, err = _run_git(["update-ref", "refs/heads/main", new, head], cwd=scratch_repo)
+
+        assert rc == 0, err
+        assert _capture(["rev-parse", "main"], cwd=scratch_repo) == new
+        assert _SETTINGS_TAG not in err
+
+    def test_empty_file_denied_but_deletion_allowed(self, scratch_repo):
+        head = _commit_on_main(scratch_repo, {_SETTINGS: _SETTINGS_OK})
+        empty = _make_commit_from_files(scratch_repo, head, {_SETTINGS: b""})
+        deleted = _make_commit_from_files(scratch_repo, head, {_SETTINGS: None})
+
+        denied = self._guard(scratch_repo, head, empty)
+        allowed = self._guard(scratch_repo, head, deleted)
+
+        assert denied.returncode == 87 and _SETTINGS_TAG in denied.stderr
+        assert "讀到的內容是空的" in denied.stderr and "重送一次" in denied.stderr
+        assert allowed.returncode == 0 and _SETTINGS_TAG not in allowed.stderr
+
+    def test_existing_broken_file_untouched_by_commit_allowed(self, scratch_repo):
+        head = _commit_on_main(scratch_repo, {_SETTINGS: _SETTINGS_BAD})
+        other = _make_commit_from_files(scratch_repo, head, {".claude/notes/a.md": b"a\n"})
+
+        assert self._guard(scratch_repo, head, other).returncode == 0
+
+    def test_same_name_elsewhere_not_checked(self, scratch_repo):
+        head = _capture(["rev-parse", "HEAD"], cwd=scratch_repo)
+        new = _make_commit_from_files(
+            scratch_repo, head, {".claude/notes/settings.json": _SETTINGS_BAD})
+
+        assert self._guard(scratch_repo, head, new).returncode == 0
+
+    def test_merge_commit_bringing_invalid_json_denied(self, scratch_repo):
+        main_head, merge_sha = _prepare_merge_commit(
+            scratch_repo, _SETTINGS, _SETTINGS_BAD.decode())
+
+        result = self._guard(scratch_repo, main_head, merge_sha)
+
+        assert result.returncode == 87
+        assert _SETTINGS_TAG in result.stderr
+
+    @pytest.mark.parametrize("builder", ["batched", "legacy"])
+    def test_both_builders_mark_deleted(self, scratch_repo, monkeypatch, builder):
+        head = _commit_on_main(
+            scratch_repo, {_SETTINGS: _SETTINGS_OK, ".claude/notes/a.md": b"a\n"})
+        new = _make_commit_from_files(
+            scratch_repo, head, {_SETTINGS: None, ".claude/notes/a.md": b""})
+        monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+
+        if builder == "legacy":
+            files = hook_module._build_scan_files_legacy(new, scratch_repo)
+        else:
+            files = hook_module._build_scan_files_batched({new: head}, scratch_repo)[new]
+
+        assert {f.rel_path: (f.post_text, f.deleted) for f in files} == {
+            _SETTINGS: ("", True), ".claude/notes/a.md": ("", False)}
+
+    @pytest.mark.parametrize("failure", ["load", "check"])
+    def test_check_failure_fails_open_with_warn(self, scratch_repo, monkeypatch, failure):
+        from lib import commit_content_guards as ccg
+
+        real_load = ccg._load_module
+
+        def _patched_load(name, path):
+            if path.name != "settings-json-syntax-precommit.py":
+                return real_load(name, path)
+            if failure == "load":
+                return None
+            module = real_load(name, path)
+
+            def _boom(_text):
+                raise RuntimeError("boom")
+            module.find_syntax_error = _boom
+            return module
+
+        monkeypatch.setattr(ccg, "_load_module", _patched_load)
+        sf = ccg.StagedFile(_SETTINGS, "", _SETTINGS_BAD.decode(), "")
+        findings = [f for f in ccg._run_all_checks([sf], scratch_repo, self._RecordingLogger())
+                    if "settings" in f.source]
+
+        assert [(f.severity, f.source) for f in findings] == [
+            ("warn", "_check_settings_json_syntax")]
+
+    def test_hit_logged_with_check_name_and_path(self):
+        from lib import commit_content_guards as ccg
+
+        logger = self._RecordingLogger()
+        findings = ccg._check_settings_json_syntax(
+            ccg.StagedFile(_SETTINGS, "", _SETTINGS_BAD.decode(), ""), logger)
+
+        assert [f.severity for f in findings] == ["deny"]
+        assert len(logger.lines) == 1
+        assert "settings-json-syntax" in logger.lines[0] and _SETTINGS in logger.lines[0]
+
+
+_NOTE = ".claude/notes/water.md"
+_NOTE_OK = "標題\n這是汙染的說明\n".encode()
+_NOTE_SWAPPED = "標題\n這是汲染的說明\n".encode()
+_GLYPH_TAG = "[homoglyph-guard]"
+_SKIP = "[skip homoglyph]"
+
+
+class TestHomoglyph:
+    """提交把汙／污改成汲時中止 ref 交易；合併 commit 與訊息帶放行標記者不判定。"""
+
+    _install_shim = staticmethod(TestSettingsJsonSyntax._install_shim)
+    _guard = staticmethod(TestSettingsJsonSyntax._guard)
+
+    def test_swap_aborts_update_ref_with_way_out(self, scratch_repo):
+        head = _commit_on_main(scratch_repo, {_NOTE: _NOTE_OK})
+        bad = _make_commit_from_files(scratch_repo, head, {_NOTE: _NOTE_SWAPPED})
+        self._install_shim(scratch_repo)
+
+        rc, _out, err = _run_git(["update-ref", "refs/heads/main", bad, head], cwd=scratch_repo)
+
+        assert rc != 0
+        assert _capture(["rev-parse", "main"], cwd=scratch_repo) == head
+        assert _GLYPH_TAG in err and _NOTE in err and "這是汲染的說明" in err
+        assert _SKIP in err and "commit msg" in err
+
+    @pytest.mark.parametrize("before,after,message", [
+        (_NOTE_OK, _NOTE_OK + "向河川汲取\n".encode(), "add"),
+        (_NOTE_OK, _NOTE_SWAPPED, f"swap {_SKIP}"),
+        (_NOTE_OK, b"", "empty"),
+        (_NOTE_OK, None, "delete"),
+        (None, _NOTE_SWAPPED, "new file"),
+        # 同檔兩處相隔的改動分屬不同 hunk，不算替換
+        ("汙\na\nb\n舊\n".encode(), "a\nb\n汲取\n".encode(), "separate hunks"),
+    ], ids=["added-only", "marker", "emptied", "deleted", "new-file", "separate-hunks"])
+    def test_allowed_inputs(self, scratch_repo, before, after, message):
+        head = _commit_on_main(scratch_repo, {_NOTE: before} if before else {".claude/notes/b.md": b"b\n"})
+        new = _make_commit_from_files(scratch_repo, head, {_NOTE: after}, message=message)
+
+        result = self._guard(scratch_repo, head, new)
+
+        assert result.returncode == 0, result.stderr
+        assert _GLYPH_TAG not in result.stderr
+
+    @pytest.mark.parametrize("branch_message", [f"swap {_SKIP}", "swap"])
+    def test_merge_commit_exempt(self, scratch_repo, branch_message):
+        """分支已提交的替換經 commit-tree 加 update-ref 合併；合併訊息沒有標記。"""
+        head = _commit_on_main(scratch_repo, {_NOTE: _NOTE_OK})
+        feature = _make_commit_from_files(
+            scratch_repo, head, {_NOTE: _NOTE_SWAPPED}, message=branch_message)
+        _capture(["update-ref", "refs/heads/feature/x", feature], cwd=scratch_repo)
+        merge = _make_commit_from_files(
+            scratch_repo, head, {_NOTE: _NOTE_SWAPPED}, extra_parents=(feature,), message="Merge")
+        self._install_shim(scratch_repo)
+
+        rc, _out, err = _run_git(["update-ref", "refs/heads/main", merge, head], cwd=scratch_repo)
+
+        assert rc == 0, err
+        assert _capture(["rev-parse", "main"], cwd=scratch_repo) == merge
+
+    def _rebase(self, repo, message):
+        self._side_branch(repo, message)
+        return "side", [["checkout", "-q", "side"], ["rebase", "-q", "main"]]
+
+    def _cherry_pick(self, repo, message):
+        self._side_branch(repo, message)
+        return "main", [["cherry-pick", "side"]]
+
+    @staticmethod
+    def _side_branch(repo, message):
+        """side 帶一個替換 commit，main 另外前進一個 commit。"""
+        head = _commit_on_main(repo, {_NOTE: _NOTE_OK})
+        side = _make_commit_from_files(repo, head, {_NOTE: _NOTE_SWAPPED}, message=message)
+        _capture(["branch", "side", side], cwd=repo)
+        _commit_on_main(repo, {".claude/notes/b.md": b"b\n"})
+
+    @staticmethod
+    def _revert(repo, message):
+        """還原一筆把汲改回汙的修正；帶標記時依指引改用 --no-commit 後自行提交。"""
+        _commit_on_main(repo, {_NOTE: _NOTE_SWAPPED})
+        _commit_on_main(repo, {_NOTE: _NOTE_OK})
+        if _SKIP not in message:
+            return "main", [["revert", "--no-edit", "HEAD"]]
+        return "main", [["revert", "--no-commit", "HEAD"], ["commit", "-q", "-m", message]]
+
+    @staticmethod
+    def _amend(repo, message):
+        _commit_on_main(repo, {_NOTE: _NOTE_OK})
+        _commit_on_main(repo, {".claude/notes/b.md": b"b\n"})
+        (repo / _NOTE).write_bytes(_NOTE_SWAPPED)
+        return "main", [["add", _NOTE], ["commit", "-q", "--amend", "-m", message]]
+
+    @pytest.mark.parametrize("marked", [False, True], ids=["hit", "marker"])
+    @pytest.mark.parametrize("path", ["rebase", "cherry_pick", "revert", "amend"])
+    def test_single_parent_paths(self, scratch_repo, path, marked):
+        branch, commands = getattr(self, f"_{path}")(
+            scratch_repo, f"swap {_SKIP}" if marked else "swap")
+        before = _capture(["rev-parse", branch], cwd=scratch_repo)
+        self._install_shim(scratch_repo)
+
+        for args in commands[:-1]:
+            _capture(args, cwd=scratch_repo)
+        rc, _out, err = _run_git(commands[-1], cwd=scratch_repo)
+
+        after = _capture(["rev-parse", branch], cwd=scratch_repo)
+        if marked:
+            assert rc == 0 and after != before, err
+            assert _GLYPH_TAG not in err
+        else:
+            assert rc != 0 and after == before
+            assert _GLYPH_TAG in err
+
+    @staticmethod
+    def _findings(repo, **kwargs):
+        from lib import commit_content_guards as ccg
+
+        sf = ccg.StagedFile(_NOTE, _NOTE_OK.decode(), _NOTE_SWAPPED.decode(), "")
+        found = ccg._run_all_checks(
+            [sf], repo, TestSettingsJsonSyntax._RecordingLogger(), **kwargs)
+        return [(f.severity, f.source) for f in found if "homoglyph" in f.source]
+
+    def test_only_runs_when_caller_provides_message(self, scratch_repo):
+        """掃 index 的 PreToolUse 守衛不提供訊息，該路徑仍由原 hook 判定。"""
+        assert self._findings(scratch_repo) == []
+        assert self._findings(scratch_repo, commit_message="x") == [("deny", "homoglyph-guard")]
+
+    @pytest.mark.parametrize("failure", ["load", "check"])
+    def test_check_failure_fails_open_with_warn(self, scratch_repo, monkeypatch, failure):
+        from lib import commit_content_guards as ccg
+
+        real_load = ccg._load_module
+
+        def _patched_load(name, path):
+            if path.name != "homoglyph-guard-hook.py":
+                return real_load(name, path)
+            if failure == "load":
+                return None
+            module = real_load(name, path)
+
+            def _boom(_text):
+                raise RuntimeError("boom")
+            module._scan_diff_for_homoglyph = _boom
+            return module
+
+        monkeypatch.setattr(ccg, "_load_module", _patched_load)
+
+        assert self._findings(scratch_repo, commit_message="x") == [("warn", "_check_homoglyph")]
+
+    def test_unreadable_message_skips_only_this_check(self, scratch_repo):
+        """訊息不是 UTF-8 時略過本檢查並寫 stderr；同一提交的其他檢查照樣阻擋。"""
+        head = _commit_on_main(scratch_repo, {_NOTE: _NOTE_OK, _SETTINGS: _SETTINGS_OK})
+        source = _make_commit_from_files(
+            scratch_repo, head, {_NOTE: _NOTE_SWAPPED, _SETTINGS: _SETTINGS_BAD})
+        raw = subprocess.run(["git", "cat-file", "commit", source], cwd=str(scratch_repo),
+                             capture_output=True, check=True).stdout
+        bad = subprocess.run(
+            ["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=str(scratch_repo),
+            input=raw.replace(b"multi", b"\xff\xfe"), capture_output=True, check=True,
+        ).stdout.decode().strip()
+
+        result = self._guard(scratch_repo, head, bad)
+
+        assert "形似字檢查略過" in result.stderr and _GLYPH_TAG not in result.stderr
+        assert result.returncode == 87 and _SETTINGS_TAG in result.stderr
+
+    @pytest.mark.parametrize("before,after", [
+        ("這是汙染\n中\n這是汙染\n", "這是汲染\n中\n這是汙染\n"),
+        ("這是汲染\n中\n這是汙染\n", "這是汲染\n中\n這是汲染\n"),
+    ], ids=["same-line-remains", "swapped-line-already-exists"])
+    def test_swap_detected_among_duplicate_lines(self, before, after):
+        """檔內另有相同的行時，誤改其中一行仍須命中。"""
+        from lib import commit_content_guards as ccg
+
+        findings = ccg._check_homoglyph(ccg.StagedFile(_NOTE, before, after, ""), _Logger())
+
+        assert [f.severity for f in findings] == ["deny"]
+
+    def test_line_diff_skipped_when_no_swap_possible(self, monkeypatch):
+        """大檔含誤改字但這次沒動到時，不跑成本接近平方的逐行 diff。"""
+        from lib import commit_content_guards as ccg
+
+        def _must_not_run(_sf):
+            raise AssertionError("不應重算 diff")
+
+        monkeypatch.setattr(ccg, "_zero_context_diff", _must_not_run)
+        pre = "向河川汲取\n這是汙染的說明\n舊\n"
+        sf = ccg.StagedFile(_NOTE, pre, pre.replace("舊", "新"), "")
+
+        assert ccg._check_homoglyph(sf, _Logger()) == []
+
+    def test_hit_logged_with_check_name_and_path(self):
+        from lib import commit_content_guards as ccg
+
+        logger = TestSettingsJsonSyntax._RecordingLogger()
+        ccg._check_homoglyph(
+            ccg.StagedFile(_NOTE, _NOTE_OK.decode(), _NOTE_SWAPPED.decode(), ""), logger)
+
+        assert len(logger.lines) == 1
+        assert "homoglyph-guard" in logger.lines[0] and _NOTE in logger.lines[0]
+
+
+_ENTITY = "lib/domain/entity.dart"
+_BAD_IMPORT = "import 'package:flutter/material.dart';"
+_DOMAIN_OK = b"import 'package:flutter_balance/domain/id.dart';\nclass Entity {}\n"
+_DOMAIN_BAD = f"{_BAD_IMPORT}\nclass Entity {{}}\n".encode()
+_DOMAIN_TAG = "[domain-import-lint]"
+_FEATURE = "refs/heads/feature/x"
+
+
+class TestDomainImport:
+    """提交在 lib/domain/ 新增違反方向的 import 時印 WARN，不阻擋。
+
+    寫入 feature 分支：main 上的 lib/ 會先被 branch-verify 擋下。
+    """
+
+    @staticmethod
+    def _guard(repo, head, new_sha):
+        return _run_guard(repo, "prepared", f"{head} {new_sha} {_FEATURE}\n")
+
+    def test_new_import_warns_without_blocking(self, scratch_repo, monkeypatch):
+        """CLAUDE_PROJECT_DIR 未設定時同樣判定。"""
+        monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+        head = _capture(["rev-parse", "HEAD"], cwd=scratch_repo)
+        new = _make_commit_from_files(scratch_repo, head, {_ENTITY: _DOMAIN_BAD})
+        TestSettingsJsonSyntax._install_shim(scratch_repo)
+
+        rc, _out, err = _run_git(["update-ref", _FEATURE, new], cwd=scratch_repo)
+
+        assert rc == 0, err
+        assert _capture(["rev-parse", _FEATURE], cwd=scratch_repo) == new
+        assert _DOMAIN_TAG in err and _ENTITY in err and _BAD_IMPORT in err
+
+    @pytest.mark.parametrize("before,after", [
+        ({}, {"lib/presentation/page.dart": _DOMAIN_BAD}),
+        ({}, {_ENTITY: _DOMAIN_OK}),
+        ({_ENTITY: _DOMAIN_BAD}, {_ENTITY: _DOMAIN_BAD + b"class Other {}\n"}),
+        ({_ENTITY: _DOMAIN_BAD}, {_ENTITY: b""}),
+        ({_ENTITY: _DOMAIN_BAD}, {_ENTITY: None}),
+        ({}, {"lib/domain/notes.md": _DOMAIN_BAD}),
+        ({}, {_ENTITY: f"// {_BAD_IMPORT}\n".encode()}),
+    ], ids=["no-domain-dir", "allowed-import", "existing-line", "emptied", "deleted",
+            "not-dart", "comment"])
+    def test_no_warning(self, scratch_repo, before, after):
+        head = _capture(["rev-parse", "HEAD"], cwd=scratch_repo)
+        if before:
+            head = _commit_on_main(scratch_repo, before)
+        new = _make_commit_from_files(scratch_repo, head, after)
+
+        result = self._guard(scratch_repo, head, new)
+
+        assert result.returncode == 0, result.stderr
+        assert _DOMAIN_TAG not in result.stderr
+
+    def test_merge_commit_not_exempt(self, scratch_repo):
+        """分支已在 ref 上，本次只有合併 commit 是新的；以第一親代差異判定。"""
+        head = _capture(["rev-parse", "HEAD"], cwd=scratch_repo)
+        feature = _make_commit_from_files(scratch_repo, head, {_ENTITY: _DOMAIN_BAD})
+        _capture(["update-ref", _FEATURE, feature], cwd=scratch_repo)
+        merge = _make_commit_from_files(
+            scratch_repo, head, {_ENTITY: _DOMAIN_BAD}, extra_parents=(feature,))
+
+        result = _run_guard(scratch_repo, "prepared", f"{head} {merge} refs/heads/main\n")
+
+        assert result.returncode == 0, result.stderr
+        assert _DOMAIN_TAG in result.stderr
+
+    @staticmethod
+    def _findings(repo, **kwargs):
+        from lib import commit_content_guards as ccg
+
+        sf = ccg.StagedFile(_ENTITY, "", _DOMAIN_BAD.decode(), _DOMAIN_BAD.decode())
+        found = ccg._run_all_checks([sf], repo, _Logger(), branch="feature/x", **kwargs)
+        return [(f.severity, f.source) for f in found if "domain" in f.source]
+
+    def test_only_runs_when_caller_provides_message(self, scratch_repo):
+        """掃 index 的 PreToolUse 守衛不提供訊息，該路徑仍由原 hook 阻擋。"""
+        assert self._findings(scratch_repo) == []
+        assert self._findings(scratch_repo, commit_message="x") == [("warn", "domain-import-lint")]
+
+    @pytest.mark.parametrize("failure", ["load", "check"])
+    def test_check_failure_fails_open_with_warn(self, scratch_repo, monkeypatch, failure):
+        from lib import commit_content_guards as ccg
+
+        real_load = ccg._load_module
+
+        def _patched_load(name, path):
+            if path.name != "domain-import-lint-hook.py":
+                return real_load(name, path)
+            if failure == "load":
+                return None
+            module = real_load(name, path)
+
+            def _boom(_line):
+                raise RuntimeError("boom")
+            module.match_forbidden_import = _boom
+            return module
+
+        monkeypatch.setattr(ccg, "_load_module", _patched_load)
+
+        assert self._findings(scratch_repo, commit_message="x") == [
+            ("warn", "_check_domain_import")]
+
+    def test_hit_logged_with_check_name_and_path(self):
+        from lib import commit_content_guards as ccg
+
+        logger = TestSettingsJsonSyntax._RecordingLogger()
+        ccg._check_domain_import(
+            ccg.StagedFile(_ENTITY, "", "", _DOMAIN_BAD.decode()), logger)
+
+        assert len(logger.lines) == 1
+        assert "domain-import-lint" in logger.lines[0] and _ENTITY in logger.lines[0]
+
+
+class TestBinaryContentSkip:
+    """3.10.0-W1-005：二進位 / 非 UTF-8 內容明確略過並寫 stderr，同次提交的其他檔照樣被判定。"""
+
+    _INFO = "[Info] 略過內容檢查：二進位檔 "
+    _PNG = b"\x89PNG\r\n\x1a\n\xff\xfe"
+    _VIOLATION = "既有內容。\n引用 W9-501 的分析結論。\n".encode()
+
+    def _guard(self, repo, files):
+        head = _capture(["rev-parse", "HEAD"], cwd=repo)
+        new = _make_commit_from_files(repo, head, files)
+        return _run_guard(repo, "prepared", f"{head} {new} refs/heads/main\n")
+
+    def test_binary_with_violating_text_reports_skip_and_still_blocks(self, scratch_repo):
+        result = self._guard(scratch_repo, {
+            "img.png": self._PNG, ".claude/references/y.md": self._VIOLATION})
+        assert result.returncode == 87
+        assert self._INFO + "img.png" in result.stderr
+        assert "reference-stability-rule8-guard" in result.stderr
+
+    def test_binary_only_allows(self, scratch_repo):
+        # 路徑用 .claude/notes/（保護分支豁免前綴），避免 branch-verify 介入
+        result = self._guard(scratch_repo, {".claude/notes/img.png": self._PNG})
+        assert result.returncode == 0, result.stderr
+        assert self._INFO + ".claude/notes/img.png" in result.stderr
+
+    def test_non_utf8_text_with_violating_text_still_blocks(self, scratch_repo):
+        """整體 patch 混入非 UTF-8 檔：其他文字檔仍被檢查。"""
+        result = self._guard(scratch_repo, {
+            ".claude/notes/l.md": "中文".encode("big5") + b"\n",
+            ".claude/references/y.md": self._VIOLATION})
+        assert result.returncode == 87
+        assert self._INFO + ".claude/notes/l.md" in result.stderr
+        assert "reference-stability-rule8-guard" in result.stderr
+
+    def test_utf8_text_gives_no_skip_message(self, scratch_repo):
+        """對照：純文字不產生略過訊息。"""
+        result = self._guard(scratch_repo, {".claude/notes/ok.md": b"plain\n"})
+        assert result.returncode == 0
+        assert self._INFO not in result.stderr
+
+    @pytest.mark.parametrize("read,empty", [
+        (lambda repo, old, new: hook_module._git_show(f"{new}:img.png", repo), ""),
+        (lambda repo, old, new: hook_module._added_text(old, new, "img.png", repo), ""),
+        (lambda repo, old, new: hook_module._cat_file_batch([f"{new}:img.png"], repo), [""]),
+    ], ids=["_git_show", "_added_text", "_cat_file_batch"])
+    def test_each_reader_reports_skip_once(self, scratch_repo, capsys, read, empty):
+        """逐一直接呼叫：整體執行時同一檔會由多條路徑印出，分不出哪個呼叫點漏印。"""
+        old = _capture(["rev-parse", "HEAD"], cwd=scratch_repo)
+        new = _make_commit_from_files(scratch_repo, old, {"img.png": self._PNG})
+        assert read(scratch_repo, old, new) == empty
+        assert capsys.readouterr().err == self._INFO + "img.png\n"
+
+    def test_non_utf8_settings_json_still_blocked(self, scratch_repo):
+        result = self._guard(scratch_repo, {".claude/settings.json": b'{"k": "\xff\xfe"}\n'})
+        assert result.returncode == 87
+        assert "settings-json-syntax" in result.stderr
 
 
 if __name__ == "__main__":

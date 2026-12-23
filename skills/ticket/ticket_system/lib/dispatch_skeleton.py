@@ -28,11 +28,20 @@ SKELETON_TEMPLATE_NORMAL = """Ticket: {ticket_id}
 {task_summary}
 讀取 ticket：`ticket track full {ticket_id}`
 認領：`ticket track claim {ticket_id} --as {agent_name}`
-依 Context Bundle 執行流程。
+{instruction}
 測試與其結果為後續步驟前置的命令一律前景執行（設 Bash 工具的 timeout 參數，不加 timeout 指令前綴；輸出加 `| tail`），run_in_background 僅限真正可並行的旁路任務。
 發現 prompt 與 ticket/框架正本衝突，停手寫入 ticket NeedsContext 上報，不自行選邊。
 遇阻立即停下回報，禁繞過 Hook。
 {closing}"""
+
+# normal 變體指示句：票面有 Context Bundle 時指向它；沒有（章節不存在或全空白）時
+# 改指向票面 what、how.strategy 與 acceptance。兩句佔同一行，骨架行數不變。
+# 第二句不斷言「沒有」：claim 會替帶來源欄位的票自動抽取，派發後票面可能才出現。
+INSTRUCTION_WITH_CONTEXT_BUNDLE = "依 Context Bundle 執行流程。"
+INSTRUCTION_WITHOUT_CONTEXT_BUNDLE = (
+    "依票面 what、how.strategy 與 acceptance 執行流程；"
+    "認領後票面若出現 Context Bundle，作為補充資料閱讀。"
+)
 
 # normal 變體收尾句（依 isolation 對表選用，不在 format 字串內寫條件分支）。
 # worktree：代理人收尾止於 ticket track commit 並回報 PM，complete 由 PM 於合併並驗證後執行。
@@ -50,6 +59,13 @@ CLOSING_BY_ISOLATION = {
         "收尾到 ticket track commit 為止，回報 PM。"
     ),
 }
+
+# --closing report 且非 worktree 時的收尾句：與 "none" 同到 commit，其後止於回報 PM。
+# worktree 變體本身已止於回報 PM，故不使用本常數。
+CLOSING_REPORT = (
+    "收尾：`ticket track set-acceptance {ticket_id} --check <編號>` → 填 Solution（含 ### 自檢結果與 Phase 4 評估）/ "
+    "Test Results → {pre_commit}commit → 收尾到 commit 為止，回報 PM，不執行 complete。"
+)
 
 # 非 worktree 派發豁免路徑（與 .claude/hooks/branch-verify-hook.py
 # is_exempt_path_on_protected_branch 的 same-repo 清單一致；該 hook 為權威）。
@@ -98,7 +114,7 @@ Ticket: {ticket_id}
 #
 # 骨架瘦身後用途變更：本常數 26 行全文不再直接嵌入骨架（會使骨架超出
 # agent-prompt-length-guard 的 30 行硬上限），改由 `execute_dispatch` 冪等
-# 寫入 ticket body 的「### Commit 規範」固定子節（見 `_ensure_commit_section`
+# 寫入 ticket body 的「### Commit 規範」固定子節（見 `_ensure_managed_section`
 # / `COMMIT_SECTION_HEADING`）。骨架本身改附 `STAGING_PHRASE_AGENT_PROMPT`
 # 短版指標句，並指向本節供代理人 `ticket track full` 讀取全文。
 STAGING_PHRASE_AGENT = """Recommended: commit via isolated index (files must be a subset of this
@@ -155,6 +171,17 @@ STAGING_PHRASE_NONE = "Commit policy: none（本次派發不涉及 git commit）
 # （先於 acceptance），派發前確認存在，執行中只在發現新路徑時補列。
 HOOK_TICKET_REMINDER = """本票觸及 hooks 目錄，acceptance 中 hook 模板各條的 <待填：…> 說明即為須填的證據；寫入 Test Results/Solution：hook-logs/ 日誌行（實地觸發、liveness，或貼 `ticket track hook-liveness` 輸出）、fail-open 或 fail-closed 並附「觸發條件：...」。
 產生路徑盤點表於建票時寫入 how.strategy（先於 acceptance），派發前確認存在，執行中只在發現新路徑時補列；格式見 .claude/pm-rules/ticket-body-schema.md「防護類 ticket」節。"""
+
+# 同一批票由 dispatch 寫入票面「### 結案前提」子節的內容（不加骨架行數）。表格須能被
+# 閘門的 parse_path_inventory_table 解析，照抄即合格；寫在 Problem Analysis，閘門只讀
+# how.strategy、Solution、Test Results，故不會被當成已附的盤點表或證據。
+HOOK_CLOSING_PREREQ_CONTENT = """產生路徑盤點表寫在 how.strategy，欄名與格式如下（逐列緊接不夾空行，「是否覆蓋」只寫是或否）：
+
+| 產生路徑 | 是否覆蓋 | 未覆蓋原因 |
+|---------|---------|-----------|
+| （範例）以 Edit 工具寫入受保護路徑 | 是 | 無 |
+
+hook 觸發與載入的證據寫在 Test Results：貼 hook-logs/ 日誌行引文，或 `ticket track hook-liveness` 的輸出；pytest 輸出與 importlib 載入不算。"""
 
 
 # 結案前提前移（措辭對齊 agent-dispatch-template.md〈結案前提清單〉）：
@@ -331,6 +358,8 @@ def build_skeleton(
     test_entries=(),
     gate_checks=(),
     ticket_type: str = "",
+    closing: str = "complete",
+    has_context_bundle: bool = True,
 ) -> str:
     """依 `kind` 產生骨架文字（review 變體不含 claim/收尾協議）。
 
@@ -350,11 +379,21 @@ def build_skeleton(
         GATE_CHECK_CLAUSE.format(commands="；".join(f"`{c}`" for c in gate_checks))
         if gate_checks else ""
     )
+    if closing == "report" and isolation != "worktree":
+        closing_template = CLOSING_REPORT
+    else:
+        closing_template = CLOSING_BY_ISOLATION.get(isolation, CLOSING_BY_ISOLATION["none"])
+    instruction = (
+        INSTRUCTION_WITH_CONTEXT_BUNDLE
+        if has_context_bundle
+        else INSTRUCTION_WITHOUT_CONTEXT_BUNDLE
+    )
     skeleton = SKELETON_TEMPLATE_NORMAL.format(
+        instruction=instruction,
         ticket_id=ticket_id,
         task_summary=task_summary,
         agent_name=agent_name,
-        closing=CLOSING_BY_ISOLATION.get(isolation, CLOSING_BY_ISOLATION["none"]).format(
+        closing=closing_template.format(
             ticket_id=ticket_id, agent_name=agent_name, pre_commit=pre_commit
         ),
     )

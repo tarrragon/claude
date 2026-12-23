@@ -309,7 +309,10 @@ def build_spawned_pending_section(
             lines.append(f"  - …（其餘 {total - displayed} 筆省略）")
 
     lines.append("")
-    lines.append("建議動作：依 priority 繼承規則挑最高優先處理；若已決策延後，於 handoff 明示排程。")
+    lines.append(
+        "建議動作：依 `.claude/pm-rules/work-selection-priority.md`〈選票：只讀欄位排序〉"
+        "挑下一張；若已決策延後，於 handoff 明示排程。"
+    )
     return "\n".join(lines)
 
 

@@ -72,7 +72,7 @@
 | 5 | 分批 | 依拓撲（`blockedBy` 與敘述中的隱性依賴）、`where.files` 交集、驗收容量三因子分批；同檔票合併或序列；決策與文件票排第一批 | PM 前台 | `ticket track conflicts --version <版本>`；批次表 | 同批任兩票 `where.files` 無交集；每批張數不超過 PM 一輪可逐份核對數 |
 | 6 | 決策批次 | 派發決策與文件票（唯讀分析、規格修訂）；完成後依結論校正實作票的策略欄 | 系統分析／文件代理人，主 repo 隔離索引提交 | 決策票 Solution、規格版本 +1 | 逐張核對：commit 存在、驗收條件全勾、規格 diff 與票面一致 |
 | 7 | 凍結 | 決策批次完成後才凍結——決策票可能再生必要票。依 `version-progression.md`〈版本生命週期〉「凍結程序」 逐步執行，阻擋理由只標在「必要」票 | PM 前台 | 命令見 `version-progression.md`〈版本生命週期〉「凍結程序」 | `version-release check --version <版本>` 列出的阻擋數等於必要票數，溢出票出現在「發版時前移」清單 |
-| 8 | 實作批次 | 派發實作票（各自 worktree）；派發前跑派發骨架確認 readiness；票 md 已在遠端 | 語言實作代理人 | `ticket track dispatch <id> --as <agent>`；prompt 收尾止於 `ticket track commit`（不含 complete 與 finish） | 每張依 `.claude/pm-rules/parallel-dispatch.md`〈PM 側 worktree 合入與驗收三軸（強制）〉逐項核對後併入；合併並驗證後由 PM 於主 checkout `set-who` 再 `complete` |
+| 8 | 實作批次 | 派發實作票（各自 worktree）；派發前跑派發骨架確認 readiness；票 md 已在遠端 | 語言實作代理人 | `ticket track dispatch <id> --as <agent>`；prompt 收尾止於 `ticket track commit`（不含 complete 與 finish） | 每張依 `.claude/pm-rules/parallel-dispatch.md`〈PM 側 worktree 合入與驗收三軸（強制）〉逐項核對後併入；合併並驗證後由 PM 於主 checkout 執行 `complete --as rosemary-project-manager`（who 交接自動記錄） |
 | 9 | 實機驗證 | 契約中需真實輸入的部分由 PM 驅動產品實機、用戶操作、以世界平面證據（存檔、log、畫面）逐條對驗收 | PM + 用戶 | 證據表寫入票面 Solution | 每條驗收有一項可重讀的證據，不以口頭「看起來對」放行 |
 | 10 | 發版 | 契約阻擋清空即發版，不等池清空；先確認溢出目標版本已登記（patch 與 minor 皆依〈版本登記規則〉對應列的門檻），再 dry-run、再正式 finish | PM 前台 | `version-release check`、`finish --dry-run`、`finish` | finish 後工作區乾淨、tag 已推、下一版本已啟用；若 finish 的收尾差集守衛回報殘留，逐檔判定來源後精確提交 |
 
@@ -212,7 +212,8 @@ Patch 的收件窗口 = 自登記起，到 patch 自身凍結為止。上層 min
 
 ---
 
-**Last Updated**: 2026-12-22
+**Last Updated**: 2026-12-23
+**Version**: 1.5.0 — 步驟 8 實作批次驗收欄改為 PM 合併並驗證後執行 `complete --as rosemary-project-manager`，who 交接自動記錄（用戶裁決，2026-12-22）
 **Version**: 1.4.0 — 〈分診與前移路由〉框架票列移除「優先執行」，先後依 `work-selection-priority.md`
 **Version**: 1.3.0 — 「凍結兩步」改稱「凍結」：凍結步驟只列在 version-progression〈版本生命週期〉「凍結程序」（該處補入登記下一個 minor），本檔五步程序第 5 步、runbook 入口 A 第 7 步與入口 B 第 2 步、發版判準、分工表、檢查清單與 Reference 改為指向該處，不各自列步驟。
 **Last Updated**: 2026-11-09

@@ -17,6 +17,7 @@ from ticket_system.lib.create_reporter import (
 )
 from ticket_system.lib.parallel_analyzer import ParallelAnalyzer
 from ticket_system.lib.tdd_sequence import suggest_tdd_sequence
+from ticket_system.lib.ticket_builder import create_ticket_body, insert_dedup_record
 
 
 class TestTDDSequenceSuggestion:
@@ -220,6 +221,53 @@ class TestPrintCreateChecklist:
         assert "建立檢查清單" in captured.out
         # 子任務不需要 SA 前置審查
         assert "SA 前置審查" not in captured.out
+
+    ANA_HINT = "Problem Analysis 仍是佔位內容"
+
+    @staticmethod
+    def _ticket_with_real_body(ticket_type, *, dedup=False, analysis=None):
+        """票 dict 的 _body 取自建票函式，不手造（手造內容測不出範本與判定不符）。"""
+        body = create_ticket_body("測試任務", "thyme-python-developer", ticket_type)
+        if dedup:
+            body = insert_dedup_record(body, ["佔位"])
+        if analysis:
+            heading = "### 影響範圍"
+            assert heading in body
+            body = body.replace(heading, f"{analysis}\n\n{heading}", 1)
+        return {"type": ticket_type, "_body": body}
+
+    def _checklist_output(self, capsys, ticket_type, new_ticket):
+        print_create_checklist(
+            ticket_id="0.31.0-W4-001",
+            ticket_type=ticket_type,
+            new_ticket=new_ticket,
+        )
+        return capsys.readouterr().out
+
+    def test_ana_placeholder_analysis_prints_append_log_hint(self, capsys):
+        """剛建好的 ANA 票：提示並給出帶票號的補寫命令"""
+        out = self._checklist_output(capsys, "ANA", self._ticket_with_real_body("ANA"))
+        assert self.ANA_HINT in out
+        assert (
+            'ticket track append-log 0.31.0-W4-001 --section "Problem Analysis"' in out
+        )
+
+    def test_ana_hint_follows_human_written_analysis(self, capsys):
+        """有人寫內容即不提示；CLI 寫入的〈查重紀錄〉不算人寫內容"""
+        filled = self._ticket_with_real_body("ANA", analysis="根因是 A。")
+        dedup_only = self._ticket_with_real_body("ANA", dedup=True)
+        assert "### 查重紀錄" in dedup_only["_body"]
+        assert self.ANA_HINT not in self._checklist_output(capsys, "ANA", filled)
+        assert self.ANA_HINT in self._checklist_output(capsys, "ANA", dedup_only)
+
+    @pytest.mark.parametrize("ticket_type", ["IMP", "DOC"])
+    def test_non_ana_placeholder_analysis_prints_no_hint(self, capsys, ticket_type):
+        ticket = self._ticket_with_real_body(ticket_type)
+        assert self.ANA_HINT not in self._checklist_output(capsys, ticket_type, ticket)
+
+    @pytest.mark.parametrize("new_ticket", [None, {"type": "ANA"}])
+    def test_ana_without_body_prints_no_hint(self, capsys, new_ticket):
+        assert self.ANA_HINT not in self._checklist_output(capsys, "ANA", new_ticket)
 
 
 class TestAnaTicketMetadataValidationInChecklist:

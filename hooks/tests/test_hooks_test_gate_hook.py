@@ -1186,6 +1186,44 @@ class TestDetectionStageInputDefense:
         )
 
 
+class TestEvaluateMatchesGitCommitPath:
+    """判定函式與 `git commit` 路徑對同一輸入結論相同，訊息逐字相同。"""
+
+    @pytest.mark.parametrize("status,with_test,blocked,key", [
+        ("pass", True, False, None),
+        ("red", True, True, "permissionDecisionReason"),
+        ("timeout", True, True, "permissionDecisionReason"),
+        ("unverified", True, False, "additionalContext"),
+        ("pass", False, False, "additionalContext"),
+    ], ids=["green", "red", "timeout", "unverified", "untested"])
+    def test_same_verdict_and_message(
+        self, monkeypatch, tmp_path, status, with_test, blocked, key
+    ):
+        tests_dir = tmp_path / ".claude" / "hooks" / "tests"
+        tests_dir.mkdir(parents=True)
+        if with_test:
+            (tests_dir / "test_foo_hook.py").write_text("")
+        monkeypatch.setattr(hook_module, "get_project_root", lambda: tmp_path)
+        monkeypatch.setattr(
+            hook_module, "run_git_command",
+            lambda *a, **k: (True, "M\0.claude/hooks/foo-hook.py\0"))
+        monkeypatch.setattr(
+            hook_module, "_run_pytest", lambda *a, **k: (status, "輸出末段"))
+
+        _rc, captured = _run_main(
+            monkeypatch, {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}})
+        verdict = hook_module.evaluate_touched_hooks(
+            {"foo-hook.py"}, str(tmp_path), MagicMock())
+
+        assert verdict.blocked is blocked
+        if key is None:
+            assert captured == [] and verdict.message == ""
+        else:
+            output = json.loads(captured[0])["hookSpecificOutput"]
+            assert output[key] == verdict.message
+            assert (output.get("permissionDecision") == "deny") is blocked
+
+
 class TestBudgetTruncatedTimeout:
     """預算截斷的逾時判 unverified；真正卡住（limit == PER_FILE_TIMEOUT）仍判 timeout。"""
 

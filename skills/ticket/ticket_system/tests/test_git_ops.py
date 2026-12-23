@@ -1489,6 +1489,8 @@ class TestPrevalidateEndToEnd:
         r = git_ops.commit_files_isolated(["src/v.txt"], "v", cwd=str(repo))
         assert r["status"] == "failed", r
         assert "branch-verify" in r["error"]
+        assert r["failure_kind"] == git_ops.FAILURE_HOOK_REJECTED
+        assert "手動完成 CAS" not in r["error"]
         assert guard_world.calls() == ["pv=1", "pv=0"]
         assert _run_git(repo, "rev-parse", "HEAD").stdout == head
 
@@ -1508,6 +1510,8 @@ class TestPrevalidateEndToEnd:
         r = git_ops.commit_files_isolated(["src/v.txt"], "v", cwd=str(wt))
         assert r["status"] == "failed", r
         assert "branch-verify" in r["error"]
+        assert r["failure_kind"] == git_ops.FAILURE_HOOK_REJECTED
+        assert "手動完成 CAS" not in r["error"]
         assert guard_world.calls() == ["pv=1", "pv=0"]
         assert _run_git(wt, "rev-parse", "HEAD").stdout == head
 

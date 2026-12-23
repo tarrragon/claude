@@ -2,6 +2,35 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.13.0（2026-12-23）— 收緊：合併閘門與定期全套件新增無輸出卡住判定與「未判定」結果：
+- 套件超過門檻沒有新輸出時，記錄程序快照並終止整個程序群組，立刻釋放名額，不再等滿 3600 秒。只對 `SILENCE_THRESHOLDS` 內樣本足夠的套件啟用，門檻 300 秒；其餘維持總時長逾時。以 `MERGE_GATE_SILENCE_SECONDS`（0 停用）或 `merge-gate.yaml` 的 `silence_seconds` 調整。
+- 無輸出卡住與總時長逾時（124）記為「未判定」，不寫入，也不歸咎任何一張票：批次不對半、不重跑；定期全套件不二分、不新增暫停、不推進綠燈基準，既有暫停維持。名額等待逾時（125）與紅燈不變。
+- 定期全套件有套件未判定時，合併選中它會印 WARNING 附連續次數，該套件不跑子集，lib 加選不收窄。
+- 未判定訊息附重送指令，並指出最後開始而未結束的測試；同一分支連續兩次未判定時建議查該分支。設 `MERGE_GATE_BATCH_MAX=1` 者不再被別人的批次收入，該變數也不再傳進測試。
+- 輸出邊跑邊寫旁置檔，卡住、逾時、紅燈皆保留；內建 pytest 套件加 `-v`。
+- 套件主程序已結束而殘留程序仍握著輸出時，以真實結束碼收尾，不再一直等待。
+- 說明見 `references/subcommands.md`〈無輸出卡住與未判定〉。測試：`tests/test_merge_gate_hang.py`、`tests/test_merge_gate_batch.py`、`tests/test_merge_gate_periodic.py`。
+
+**Version**: 1.12.8（2026-12-23）— 合併閘門與定期全套件記錄套件的最長靜默時間（只記錄，不終止程序，放行結果不變）：
+- 每個實跑完畢的套件在 `worktree-merge.log` 多一行 `[套件靜默]`，內容為全套件或子集、最長靜默、耗時、前後負載與狀態。名額預估不讀這一行。格式見 `references/subcommands.md`〈閘門執行細節〉。
+- `scripts/merge_gate.py` 的 `default_runner` 改以兩條執行緒逐塊讀取輸出，回傳 `SuiteOutcome`：仍是（結束碼, 輸出）兩個元素，另帶 `max_silence`。自訂執行器照舊可回傳一般二元組，靜默記為「未量測」。
+- 閘門中斷時不再留下孤兒測試程序：先以 SIGTERM 讓包裝程序終止自己的行程群組，10 秒後仍在才 SIGKILL。原本直接 SIGKILL 包裝程序，它啟動的測試會繼續跑。
+- 測試：`tests/test_merge_gate_hang.py`。
+
+**Version**: 1.12.7（2026-12-23）— 修正：
+- 合併閘門改 `.claude/lib/` 時只加選受影響的 skill 套件：提到被改模組名、有檔案直接或遞移匯入它，或提到其匯入者檔名（測試以檔名載入 hook 或腳本）。原本凡匯入任一 lib 模組的 skill 都進場，子集 0 檔時又退回全套件。
+- 影響範圍判斷不了時仍全選：子目錄內的檔、非 .py、`__init__.py`、已刪除的模組、被其他 lib 檔提到的模組、掃描時有檔讀不到。以動態組出的檔名載入、以 console script 執行他 skill 的 CLI、以 `-m <模組>` 執行腳本者判不到，由 main 定期全套件補償。
+- 收窄由呼叫端以 `select_suites(..., narrow_lib=True)` 開啟，預設全選。定期全套件停用（`MERGE_GATE_PERIODIC=0`）、有套件暫停中或暫停狀態讀不到時不收窄；定期全套件自身的二分定位與解除暫停判定也不收窄。
+- 匯入解析（`scripts/test_subset.py`）認得多行括號與反斜線續行的 `from X import`。測試子集選擇共用同一份解析，只會多選。
+- `scripts/test_subset.py` 選中 0 檔時在 stderr 印一行，說明閘門會退回該套件的全套件；stdout 與結束碼不變。
+- 測試：`tests/test_merge_gate_import_scan.py`、`tests/test_merge_gate_subset_gate.py`、`tests/test_merge_gate_periodic.py`、`tests/test_test_subset_cli.py`。
+
+**Version**: 1.12.6（2026-12-23）— 修正（tarrragon/claude#180）：`worktree merge` 的驗證結果如實印出是否查過票。以 `--pre-acceptance`、`--branch` 合併時沒有查票狀態，原本仍印固定字串 `Ticket 狀態：checked`，改印「未查」與原因；以票號合併且已查票時不變（`scripts/messages.py`、`scripts/worktree_manager.py` 的 `_merge_ticket_status_line`）。`--branch` 帶 `--ticket` 時比對該票 where.files，有漏列或查票失敗時提示，不阻擋；不帶 `--ticket` 時維持不比對。放行結果與結束碼不變。測試：`tests/test_worktree_merge_entry.py`、`tests/test_worktree_merge_where_files.py`。
+
+**Version**: 1.12.5（2026-12-23）— 修正（tarrragon/claude#180）：`worktree merge` 合併成功時印出 reference-transaction hook 的輸出，前置標頭 `[worktree merge] reference-transaction 輸出：`。原本 update-ref 成功時的 stderr 被丟棄，提醒與守衛內部錯誤都看不到（`scripts/merge_cas.py` 的 `MergeOutcome.guard_stderr`、`scripts/worktree_manager.py`）。批次合併由領導者行程印出，各次寫入依序列出；跟隨者行程不印。放行結果與結束碼不變。測試：`tests/test_worktree_merge_cas.py`。
+
+**Version**: 1.12.4（2026-12-23）— 修正：合併閘門因 `.claude/state` 變動判紅時，同一輪綠燈的套件不再記為已驗證，下一次檢查會重跑。原本套件一綠就記錄，判紅後不撤銷；批次對半時會沿用該紀錄，使污染狀態檔的票合入、無辜的票被退。沒有狀態變動時沿用行為不變，後面的套件紅燈時前面已綠者仍可沿用。測試：`tests/test_merge_gate_state_guard.py`、`tests/test_merge_gate_batch.py`。
+
 **Version**: 1.12.3（2026-12-22）— 修正：合併閘門發現主 checkout 的 `.claude/state` 有變動時，依寫入登記（框架 lib 的 `state_write_ledger`）判定來源（tarrragon/claude#54）。能證明全由並行 session 寫入才放行並印出檔名；測試寫入、沒有登記、雜湊接不上、檔案被刪除或登記檔不可用一律判紅，無法判定時訊息寫「來源未定」。套件子行程帶環境變數 `CLAUDE_MERGE_GATE_SUITE`。需要同版框架 lib。測試：`tests/test_merge_gate_state_guard.py`。
 
 **Version**: 1.12.2（2026-12-22）— 修正：

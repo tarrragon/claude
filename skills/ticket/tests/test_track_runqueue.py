@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import re
 from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Dict, List
@@ -141,6 +142,103 @@ class TestRunqueueList:
         assert rc == 0
         assert "WAVE17-A" in out
         assert "WAVE18-B" not in out
+
+
+class TestRunqueueSelectionOrder:
+    """排序依 work_selection_order 共用判準（list、groups、dag 同序）"""
+
+    A = "0.18.0-W17-001"
+    B = "0.18.0-W17-002"
+    C = "0.18.0-W17-003"
+    D = "0.18.0-W17-004"
+
+    @staticmethod
+    def _order(tickets, *ids, **overrides):
+        """執行 runqueue，回傳 ids 依輸出位置排列的結果。"""
+        with patch(
+            "ticket_system.commands.track_runqueue.list_tickets",
+            return_value=tickets,
+        ):
+            rc, out = _run(_args(**overrides))
+        assert rc == 0
+        # 前後須為空白或行尾：只命中該票自己的列，不命中 blockedBy=[...] 內的引用
+        positions = {tid: re.search(rf" {re.escape(tid)}(?=\s)", out).start() for tid in ids}
+        return sorted(ids, key=positions.get)
+
+    def test_scope_blocker_first_and_without_it_by_id(self):
+        tickets = [_make_ticket(self.A), _make_ticket(self.B)]
+        assert self._order(tickets, self.A, self.B) == [self.A, self.B]
+        tickets[1]["scope_blocker"] = "擋發版"
+        assert self._order(tickets, self.A, self.B) == [self.B, self.A]
+
+    def test_more_blocked_tickets_first_including_indirect(self):
+        tickets = [
+            _make_ticket(self.A),
+            _make_ticket(self.B),
+            _make_ticket(self.C, blocked_by=[self.B]),
+            _make_ticket(self.D, blocked_by=[self.C]),
+        ]
+        assert self._order(tickets, self.A, self.B) == [self.B, self.A]
+
+    def test_indirect_blocked_count_beats_single_direct(self):
+        e = "0.18.0-W17-005"
+        tickets = [
+            _make_ticket(self.A),
+            _make_ticket(self.B),
+            _make_ticket(self.C, blocked_by=[self.B]),
+            _make_ticket(self.D, blocked_by=[self.C]),
+            _make_ticket(e, blocked_by=[self.A]),
+        ]
+        # A 直接擋 1 張；B 直接 1 張、間接 1 張
+        assert self._order(tickets, self.A, self.B) == [self.B, self.A]
+
+    def test_p0_before_p1_with_scope_blocker(self):
+        tickets = [
+            _make_ticket(self.A, priority="P1"),
+            _make_ticket(self.B, priority="P0"),
+        ]
+        tickets[0]["scope_blocker"] = "擋發版"
+        assert self._order(tickets, self.A, self.B) == [self.B, self.A]
+
+    def test_type_does_not_affect_order(self):
+        tickets = [_make_ticket(self.A), _make_ticket(self.B)]
+        tickets[1]["type"] = "ANA"
+        assert self._order(tickets, self.A, self.B) == [self.A, self.B]
+
+    def test_groups_prefers_scope_blocker_on_file_conflict(self):
+        tickets = [_make_ticket(self.A), _make_ticket(self.B)]
+        for ticket in tickets:
+            ticket["where"] = {"files": ["shared/file.py"]}
+        # 同檔衝突時只有排在前面的票入選可並行群組，另一張列在其後的未選入區
+        assert self._order(tickets, self.A, self.B, groups=True) == [self.A, self.B]
+        tickets[1]["scope_blocker"] = "擋發版"
+        assert self._order(tickets, self.A, self.B, groups=True) == [self.B, self.A]
+
+    def test_dag_level_order_keeps_blocked_tickets(self):
+        tickets = [
+            _make_ticket(self.A),
+            _make_ticket(self.B, blocked_by=[self.A]),
+            _make_ticket(self.C, blocked_by=[self.A]),
+        ]
+        tickets[2]["scope_blocker"] = "擋發版"
+        ids = (self.A, self.B, self.C)
+        assert self._order(tickets, *ids, format="dag") == [self.A, self.C, self.B]
+
+    @pytest.mark.parametrize(
+        "view", [{"format": "list"}, {"format": "dag"}, {"groups": True}], ids=str
+    )
+    def test_missing_shared_module_falls_back(self, view, monkeypatch, capsys):
+        monkeypatch.setattr(
+            "ticket_system.commands.track_runqueue.load_claude_lib",
+            lambda name: None,
+        )
+        tickets = [
+            _make_ticket(self.A, priority="P2"),
+            _make_ticket(self.B, priority="P1"),
+        ]
+        order = self._order(tickets, self.A, self.B, **view)
+        assert order == [self.B, self.A]
+        assert capsys.readouterr().err.count("改依 priority 與票號排序") == 1
 
 
 class TestRunqueueTop:

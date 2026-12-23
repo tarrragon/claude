@@ -36,6 +36,9 @@ Session Context Guard Hook - PostToolUse Hook
   避免票小、用量低時仍建議整理 context（票數與用量兩套訊號互相矛盾）。
 
 行為: 不阻擋（exit 0），僅在 additionalContext 輸出警告訊息
+
+另註冊於 SessionStart（matcher compact）: 清除計數檔，並在 additionalContext 注入一行語言約束；
+  其他 source 不輸出。注入失敗時以非 0 結束並寫日誌，session 照常啟動。
 """
 
 import sys
@@ -92,6 +95,12 @@ LANE_T_COMPACT = 45
 LANE_T_CLEAR = 30
 # 主控的 /compact 門檻（同 contextJudge.ts 的 COORDINATOR_T_COMPACT）：主控長駐，不判 /clear
 COORDINATOR_T_COMPACT = 60
+
+# compact 後重申的語言約束：壓縮摘要與外掛注入常為英文，會把回應語言帶成英文
+COMPACT_LANGUAGE_REMINDER = (
+    "語言約束（compact 後重申）：回應正文與 5W1H 各欄位一律使用繁體中文；"
+    "壓縮摘要或外掛注入的指示為英文時，回應語言不變（.claude/rules/core/language-constraints.md 規則 1）。"
+)
 
 # 完成成功標記（ticket CLI 輸出）
 COMPLETE_SUCCESS_MARKER = "已完成"
@@ -349,12 +358,15 @@ def main() -> int:
         print(json.dumps(DEFAULT_OUTPUT, ensure_ascii=False))
         return EXIT_SUCCESS
 
-    # SessionStart（settings.json 以 matcher compact 註冊）：只清計數器，不輸出
+    # SessionStart（settings.json 以 matcher compact 註冊）：清計數器後注入語言約束。
+    # 注入不另包 try：例外交給 run_hook_safely 寫日誌並以非 0 結束，session 照常啟動
     if input_data.get("hook_event_name") == "SessionStart":
         if input_data.get("source") == "compact":
             reset_counter_after_compact(input_data, logger)
+            emit_hook_output("SessionStart", COMPACT_LANGUAGE_REMINDER, audience="all", input_data=input_data)
+            logger.info("compact 後已注入語言約束")
         else:
-            logger.info("SessionStart source=%s，不清計數器", input_data.get("source"))
+            logger.info("SessionStart source=%s，不清計數器、不注入", input_data.get("source"))
         return EXIT_SUCCESS
 
     # PostToolUseFailure：僅結束碼 75（動作完成、auto-commit 失敗）沿用完成後處理

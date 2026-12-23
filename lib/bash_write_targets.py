@@ -10,6 +10,7 @@ import itertools
 import os
 import posixpath
 import re
+import sys
 from typing import List, Optional
 
 from lib.checkout_identity import (
@@ -332,9 +333,9 @@ def _script_head(parts: Optional[tuple]) -> Optional[str]:
     return parts[0]
 
 
-def _read_script(head: str, cwd: Optional[str], cd: Optional[str]) -> Optional[str]:
-    """腳本檔原文。開頭的 $CLAUDE_PROJECT_DIR、~、$HOME 以環境變數展開（與 _resolve_candidate 一致）；
-    其餘變數或命令替換、cd 位移不明、讀不到或超過大小上限時回 None。"""
+def _script_path(head: str, cwd: Optional[str], cd: Optional[str]) -> Optional[str]:
+    """腳本的絕對路徑。開頭的 $CLAUDE_PROJECT_DIR、~、$HOME 以環境變數展開（與 _resolve_candidate 一致）；
+    其餘變數或命令替換、cd 位移不明時回 None。"""
     project_dir, home = os.environ.get("CLAUDE_PROJECT_DIR"), os.environ.get("HOME")
     if project_dir:
         head = _PROJECT_DIR_VAR.sub(lambda _m: project_dir, head, count=1)
@@ -342,7 +343,11 @@ def _read_script(head: str, cwd: Optional[str], cd: Optional[str]) -> Optional[s
         head = _HOME_PREFIX.sub(lambda _m: home, head, count=1)
     if cwd is None or cd is None or "$" in head or "`" in head or head.startswith("~"):
         return None
-    path = os.path.join(cwd, cd, head)
+    return os.path.realpath(os.path.join(cwd, cd, head))
+
+
+def _read_script(path: str) -> Optional[str]:
+    """腳本檔原文；讀不到或超過大小上限時回 None。"""
     try:
         if os.path.getsize(path) > _MAX_SCRIPT_BYTES:
             return None
@@ -352,14 +357,320 @@ def _read_script(head: str, cwd: Optional[str], cd: Optional[str]) -> Optional[s
         return None
 
 
-def _read_scripts(head: str, env: dict, cwd: str, cd: Optional[str]) -> Optional[List[str]]:
-    """腳本路徑先依同命令賦值展開，再讀各可能路徑的原文。
-    展開超限、任一展開結果讀不到（含未定義變數、命令替換）時回 None，呼叫端維持阻擋側。"""
-    heads = _expand_text_variants(head, env)
-    if not heads:
+# 以下供「正文可證明不寫入引數路徑」判定：列舉已知只讀的寫法，不在清單內的一律視為無法證明
+_READ_ONLY_MODULES = frozenset({
+    "__future__", "argparse", "ast", "base64", "bisect", "collections", "csv", "datetime", "decimal",
+    "difflib", "enum", "fnmatch", "fractions", "functools", "glob", "hashlib", "heapq", "itertools",
+    "json", "math", "os.path", "pathlib", "pprint", "random", "re", "statistics", "string", "struct",
+    "sys", "textwrap", "time", "tomllib", "typing", "unicodedata",
+})
+_READ_ONLY_OS = frozenset({
+    "access", "environ", "fspath", "getcwd", "getenv", "getpid", "linesep", "listdir", "lstat", "name",
+    "path", "pathsep", "readlink", "scandir", "sep", "stat", "walk",
+})
+_DYNAMIC_NAMES = frozenset({
+    "breakpoint", "compile", "eval", "exec", "getattr", "globals", "locals", "vars",
+})
+_DUNDER_NAMES = frozenset({"__name__", "__file__", "__doc__"})
+# 會改動檔案系統，或能取得其他模組的屬性名
+_MUTATING_ATTRS = frozenset({
+    "FileType", "chmod", "hardlink_to", "lchmod", "link_to", "mkdir", "modules", "move", "os", "rename",
+    "rmdir", "symlink_to", "touch", "unlink",
+})
+_SHELL_SPLIT_CHARS = frozenset("$`*?[{")  # 未展開時一個 token 可能變成多個引數，sys.argv[n] 的對應會位移
+
+
+def _import_is_read_only(node: ast.AST) -> bool:
+    """import 只取用已知只讀的模組；os 只允許以原名匯入，或匯入只讀的成員。"""
+    if isinstance(node, ast.Import):
+        return all(a.name in _READ_ONLY_MODULES or (a.name == "os" and a.asname is None)
+                   for a in node.names)
+    if node.level:
+        return False
+    names = {a.name for a in node.names}
+    if node.module == "os":
+        return names <= _READ_ONLY_OS
+    known = node.module in _READ_ONLY_MODULES or node.module == "collections.abc"
+    return known and "*" not in names and not names & _MUTATING_ATTRS
+
+
+def _call_is_read_only(call: ast.Call, env) -> bool:
+    """呼叫的寫入行為看得清楚：不含展開引數的 open，也不是 _call_write 認不出的寫入形態。"""
+    attr = call.func.attr if isinstance(call.func, ast.Attribute) else None
+    if attr == "open" or _dotted(call.func) == "open":
+        if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+            return False
+    if attr == "open" and _mode_may_write(_arg(call, 0, "mode")):
+        return _call_write(call, env)[0]
+    if attr == "replace":  # str.replace 至少兩個引數；Path.replace 只有一個
+        return len(call.args) + len(call.keywords) >= 2
+    return True
+
+
+def _reference_is_read_only(node: ast.AST, called: set, os_members: set, env) -> bool:
+    """名稱與屬性的取用不涉及動態執行、檔案系統改動、改寫 sys.argv，或把 open 當成值傳遞。"""
+    if isinstance(node, ast.Name):
+        if node.id == "open":
+            return id(node) in called
+        if node.id == "os":
+            return id(node) in os_members
+        return node.id not in _DYNAMIC_NAMES and (node.id[:2] != "__" or node.id in _DUNDER_NAMES)
+    if isinstance(node, ast.Subscript):
+        return isinstance(node.ctx, ast.Load) or not _is_argv(node.value, env)
+    if node.attr in ("write_text", "write_bytes"):
+        return id(node) in called
+    if _is_argv(node.value, env) or (_is_argv(node, env) and not isinstance(node.ctx, ast.Load)):
+        return False
+    return node.attr not in _MUTATING_ATTRS and node.attr[:2] != "__"
+
+
+def _binding_counts(tree: ast.AST) -> dict:
+    """每個名稱在整份原始碼中被綁定的次數（賦值、迴圈、參數、import、函式定義等，不分作用域）。"""
+    counts: dict = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            name = node.id
+        elif isinstance(node, ast.arg):
+            name = node.arg
+        elif isinstance(node, ast.alias):
+            name = node.asname or node.name.split(".")[0]
+        else:
+            name = getattr(node, "name", None)
+        if isinstance(name, str):
+            counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+def _write_targets_are_fixed(tree: ast.AST, writes: List[ast.Call]) -> bool:
+    """寫入目標用到的名稱（含其賦值來源）都只綁定一次。_const_path 取最後一次賦值，
+    名稱被重新綁定時，算出的路徑不一定是執行時的路徑。"""
+    counts = _binding_counts(tree)
+    sources: dict = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    sources[target.id] = node.value
+    pending: List[ast.AST] = [c.func.value if isinstance(c.func, ast.Attribute) else _arg(c, 0, "file")
+                              for c in writes]
+    seen = set()
+    while pending:
+        for node in ast.walk(pending.pop()):
+            if isinstance(node, ast.Name) and node.id not in seen:
+                seen.add(node.id)
+                if counts.get(node.id, 0) > 1:
+                    return False
+                if node.id in sources:
+                    pending.append(sources[node.id])
+    return True
+
+
+def _body_spares_argv(source: str, argv: Optional[List[str]]) -> bool:
+    """可證明 source 的寫入目標全在 _ast_analyze 的結果內，不會另外寫入引數指向的路徑。
+    看不懂的寫法（未列入只讀清單的模組、動態執行、刪除、目標不明的寫入）一律回 False。"""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return False
+    env = {"__argv_names__": _collect_argv_names(tree)}
+    nodes = list(ast.walk(tree))
+    calls = [n for n in nodes if isinstance(n, ast.Call)]
+    called = {id(c.func) for c in calls}
+    os_members = {id(n.value) for n in nodes if isinstance(n, ast.Attribute) and n.attr in _READ_ONLY_OS}
+    for node in nodes:
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and not _import_is_read_only(node):
+            return False
+        if (isinstance(node, (ast.Name, ast.Attribute, ast.Subscript))
+                and not _reference_is_read_only(node, called, os_members, env)):
+            return False
+    env["__path_names__"] = {t.id for n in nodes if isinstance(n, ast.Assign) and _is_path_expr(n.value, env)
+                             for t in n.targets if isinstance(t, ast.Name)}
+    if not all(_call_is_read_only(c, env) for c in calls):
+        return False
+    writes = [c for c in calls if _call_write(c, env)[0]]
+    if not writes:
+        return True
+    if argv is None or any(_SHELL_SPLIT_CHARS & set(a) for a in argv[1:]):
+        return False
+    return _write_targets_are_fixed(tree, writes)
+
+
+# test 也是標準模組，但腳本目錄常有 test.py，且只讀清單內的模組不會匯入它
+_STDLIB_NAMES = frozenset(getattr(sys, "stdlib_module_names", _READ_ONLY_MODULES)) - {"test"}
+_IMPORT_PATH_VARS = ("PYTHONPATH=", "PYTHONHOME=")
+
+
+def _shadowing_modules(directory: str, written: set) -> bool:
+    """directory 內（磁碟上或同命令寫入）是否有與標準模組同名的模組。python 先找腳本所在目錄，
+    同名時 import 載入的是這個檔，不是標準模組。"""
+    try:
+        names = os.listdir(directory)
+    except OSError:  # 目錄尚未建立或無權限：只看同命令的寫入，屬預期分支不記錄
+        names = []
+    modules = {n[:-3] for n in names if n.endswith(".py")}
+    modules.update(n for n in names if n in _STDLIB_NAMES
+                   and os.path.exists(os.path.join(directory, n, "__init__.py")))
+    for path in written:
+        parent, base = os.path.split(path)
+        if parent == directory and base.endswith(".py"):
+            modules.add(base[:-3])
+        elif base == "__init__.py" and os.path.dirname(parent) == directory:
+            modules.add(os.path.basename(parent))
+    return bool(modules & _STDLIB_NAMES)
+
+
+class _CreatedScript:
+    """同命令內以 heredoc 寫出的一個檔案。"""
+
+    __slots__ = ("bodies", "state", "exposed")
+
+    CERTAIN = "certain"    # 必然已寫入，之後沒有被改寫：不必看磁碟
+    POSSIBLE = "possible"  # 不一定執行到的寫入：磁碟上的舊內容也可能被執行
+    CHANGED = "changed"    # 建立後又被其他寫法改過：正文不等於執行時的內容
+
+    def __init__(self, bodies: List[str], state: str) -> None:
+        self.bodies = bodies
+        self.state = state
+        self.exposed = False  # 建立後出現過可能改寫任何檔案的陳述：不能據正文放行引數
+
+
+class _CreatedScripts:
+    """同命令內以 heredoc 寫出的檔案正文，供之後執行它的 python 陳述分析。
+
+    hook 判定時命令尚未執行，磁碟上沒有這個檔，或只有舊內容。"""
+
+    def __init__(self) -> None:
+        self._by_path: dict = {}  # 絕對路徑 → _CreatedScript
+        self._written: set = set()  # 同命令寫入過的全部路徑，供判斷標準模組是否被遮蔽
+        self.import_path_changed = False  # 命令設定了 PYTHONPATH 等變數：import 的來源不明
+
+    def note_written(self, path: str) -> None:
+        self._written.add(path)
+
+    def record(self, path: str, texts: List[str], certain: bool) -> None:
+        """記下一次建立。不一定執行到的建立與先前的可能內容並存；先前已改寫過的仍為已改寫，
+        因為這次建立不一定會蓋掉它。"""
+        entry = self._by_path.get(path)
+        if certain or entry is None:
+            state = _CreatedScript.CERTAIN if certain else _CreatedScript.POSSIBLE
+            self._by_path[path] = _CreatedScript(list(texts), state)
+            return
+        entry.bodies.extend(texts)
+        if entry.state == _CreatedScript.CERTAIN:
+            entry.state = _CreatedScript.POSSIBLE
+
+    def mark_changed(self, path: str) -> None:
+        if path in self._by_path:
+            self._by_path[path].state = _CreatedScript.CHANGED
+
+    def expose_all(self) -> None:
+        for entry in self._by_path.values():
+            entry.exposed = True
+
+    def lookup(self, head: str, env: dict, cwd: str, cd: Optional[str]) -> tuple:
+        """腳本路徑依同命令賦值展開後，回傳 (同命令建立的正文, 磁碟上的原文, 內容是否完全確定,
+        是否不能據正文放行：可能已被看不出目標的陳述改寫，或 import 的來源不明)。展開超限、路徑無法判定、任一路徑沒有內容或
+        建立後被改寫時為不確定，呼叫端維持阻擋側。"""
+        created: List[str] = []
+        on_disk: List[str] = []
+        heads = _expand_text_variants(head, env)
+        known, exposed = bool(heads), False
+        for h in heads or []:
+            path = _script_path(h, cwd, cd)
+            if path is None:
+                known = False
+                continue
+            entry = self._by_path.get(path)
+            if entry is not None:
+                created.extend(entry.bodies)
+                exposed = (exposed or entry.exposed or self.import_path_changed
+                           or _shadowing_modules(os.path.dirname(path), self._written - {path}))
+                if entry.state == _CreatedScript.CERTAIN:
+                    continue
+            text = _read_script(path)
+            if text is not None:
+                on_disk.append(text)
+            if (entry is None and text is None) or (entry is not None and entry.state == _CreatedScript.CHANGED):
+                known = False
+        return created, on_disk, known, exposed
+
+
+def _heredoc_written_paths(stmt, toks: List[str]) -> List[str]:
+    """cat／tee 把單一 heredoc 正文原樣寫入的路徑字面。附加寫入，或 cat 另有輸入檔、
+    選項時，檔案內容不等於正文，不列入。呼叫端須把未列入的寫入目標另以 mark_changed 標記，
+    否則先前記下的正文會被當成仍然有效。"""
+    j = _command_word_index(toks)
+    if j is None or len(stmt.bodies) != 1:
+        return []
+    name, args = _basename(toks[j]), toks[j + 1:]
+    if name == "cat" and all(a == "-" for a in args):
+        paths = list(stmt.targets)
+    elif name == "tee" and not any(a.startswith("-") for a in args):
+        paths = args + stmt.targets
+    else:
+        return []
+    return [p for p in paths if p not in stmt.appended]
+
+
+def _analyze_script(text: str, argv: Optional[List[str]], prove: bool) -> Optional[tuple]:
+    """腳本正文的 (寫入目標, 目標不明的寫入數, 字串常數, 是否可證明不寫入引數路徑)；
+    語法錯誤或巢狀深到分析不完時回 None。prove 為 False 時不做證明，末項為 False。"""
+    try:
+        analysis = _ast_analyze(text, argv)
+        if analysis is None:
+            return None
+        return analysis + (prove and not analysis[1] and _body_spares_argv(text, argv),)
+    except (RecursionError, MemoryError):  # 等同無法解析，由呼叫端維持阻擋側，屬預期分支不記錄
         return None
-    texts = [_read_script(h, cwd, cd) for h in heads]
-    return None if any(t is None for t in texts) else texts
+
+
+def _script_candidates(parts: tuple, argvs: Optional[List[List[str]]], env: dict, cwd: str,
+                       cd: Optional[str], scripts: _CreatedScripts) -> tuple:
+    """python 腳本檔形態的寫入目標，回傳 (候選路徑, 正文是否有目標不明的寫入,
+    內容是否無法判定, 是否已依正文完整判定)。cd 為腳本執行時的目錄位移。
+
+    只採可判定的寫入目標（常數或 argv 展開）。磁碟上的腳本有目標不明的寫入（如狀態檔的
+    os.replace(tmp, path)）或解析失敗時，不套命令 token 線索、也不回報：既有腳本的參數常含
+    .claude/ 路徑，套用線索會誤擋 run-with-timeout 等例行包裝。同命令建立的腳本沒有這種例行
+    用途，目標不明或解析失敗即回報。
+    腳本內容不確定，或同命令建立的正文無法證明不寫入引數路徑時，另把 argv 中落在受限範圍的
+    字面路徑納入候選。"""
+    created, on_disk, known, exposed = scripts.lookup(parts[0], env, cwd, cd)
+    out: List[str] = []
+    unclear = False
+    proven = not exposed
+    for text, from_command in [(t, True) for t in created] + [(t, False) for t in on_disk]:
+        for argv in (argvs if argvs is not None else [None]):
+            analysis = _analyze_script(text, argv, from_command)
+            if analysis is None:
+                known = known and not from_command
+                continue
+            targets, n_opaque, strings, spares_argv = analysis
+            out.extend(targets)
+            if from_command and (n_opaque or any("$" in t or "`" in t for t in targets)):
+                unclear = unclear or not _temp_target_hint(strings + _clue_texts(parts[1], env), [text])
+            if from_command:
+                proven = proven and spares_argv
+    settled = known and proven and bool(created) and not on_disk
+    undecided = not known
+    if not known or not proven:
+        evidence = _scope_evidence(_clue_texts(parts[1], env))
+        out.extend(evidence)
+        undecided = undecided or bool(evidence)
+    return out, unclear, undecided, settled
+
+
+def _script_cd(tokens: List[str], cd: Optional[str], env: dict) -> Optional[str]:
+    """python 陳述執行時的目錄位移：uv 帶 --directory 時，uv 先切到該目錄再執行。"""
+    names = [_basename(t) for t in tokens]
+    end = next((i for i, name in enumerate(names) if _PYTHON_NAME.fullmatch(name)), 0)
+    if "uv" not in names[:end]:
+        return cd
+    for i in range(names.index("uv") + 1, end):
+        name, sep, value = tokens[i].partition("=")
+        if name == "--directory":
+            return _next_cd(cd, ["cd", value if sep else tokens[i + 1]], env)
+    return cd
 
 
 def _python_argvs(tokens: List[str], env: dict):
@@ -411,12 +722,13 @@ _HEREDOC_DELIM_STOP = frozenset(" \t\r\n;|&()<>")
 class _Statement:
     """一個以 | ; & 換行 ( ) 切出的陳述。"""
 
-    __slots__ = ("tokens", "expand", "targets", "bodies", "quoted", "start", "end", "pre", "before", "after")
+    __slots__ = ("tokens", "expand", "targets", "appended", "bodies", "quoted", "start", "end", "pre", "before", "after")
 
     def __init__(self, start: int) -> None:
         self.tokens: List[str] = []    # 引號已剝除的 token（不含重導向目標）
         self.expand: List[bool] = []   # 與 tokens 逐項對應：shell 是否會對該 token 做變數展開（整個 token 為單引號者為 False）
         self.targets: List[str] = []   # 輸出重導向目標
+        self.appended: set = set()     # targets 中以 >>、&>> 附加寫入者
         self.bodies: List[str] = []    # 此陳述宣告的 heredoc 正文
         self.quoted: List[bool] = []   # 與 bodies 逐項對應：結束標記是否加引號（加引號則正文不做 shell 展開）
         self.start = start
@@ -469,7 +781,7 @@ def _parse_statements(command: str) -> List[_Statement]:
     cur = _Statement(0)
     buf: List[str] = []
     has_tok = False
-    redirect: Optional[str] = None  # None / 'write' / 'skip'
+    redirect: Optional[str] = None  # None / 'write' / 'append' / 'dup' / 'skip'
     pending: list = []
     parens = ""  # 尚未歸屬任何陳述的括號邊界字元
     seps = ""    # 尚未歸屬任何陳述的全部邊界字元
@@ -485,8 +797,10 @@ def _parse_statements(command: str) -> List[_Statement]:
             # >&N、>&- 是 fd 複製／關閉，其餘 >&word 是寫檔
             if not (text.isdigit() or text == "-"):
                 cur.targets.append(text)
-        elif redirect == "write":
+        elif redirect in ("write", "append"):
             cur.targets.append(text)
+            if redirect == "append":
+                cur.appended.add(text)
         elif redirect != "skip":
             cur.tokens.append(text)
             cur.expand.append(tok_expand)
@@ -568,13 +882,14 @@ def _parse_statements(command: str) -> List[_Statement]:
                 has_tok = False
             else:
                 flush()
-            i += 2 if command.startswith(">>", i) else 1
+            mode = "append" if command.startswith(">>", i) else "write"
+            i += 2 if mode == "append" else 1
             # 所有 fd（含 0）的 > >> >| 檔案目標皆是寫入；>&N、>&- 為 fd 複製
             dup = False
             if i < n and command[i] in "&|":
                 dup = command[i] == "&"
                 i += 1
-            redirect = "dup" if dup else "write"
+            redirect = "dup" if dup else mode
         elif c == "<":
             if command.startswith("<<<", i):
                 flush()
@@ -594,8 +909,8 @@ def _parse_statements(command: str) -> List[_Statement]:
                 i += 1
         elif c == "&" and command.startswith("&>", i):
             flush()
-            i += 3 if command.startswith("&>>", i) else 2
-            redirect = "write"
+            redirect = "append" if command.startswith("&>>", i) else "write"
+            i += 3 if redirect == "append" else 2
         elif c == "(" and has_tok and buf[-1].endswith("$") and command.startswith("pwd)", i + 1):
             buf.append("(pwd)")  # $(pwd)：保留為 token 成分，由 _resolve_candidate 展開
             i += 5
@@ -1180,16 +1495,78 @@ def _heredoc_texts(stmt, env: dict) -> tuple:
     return texts, overflow
 
 
+def _track_created_scripts(stmt, toks: List[str], written: List[str], env: dict, cwd: str,
+                           cd: Optional[str], scripts: _CreatedScripts, certain: bool) -> None:
+    """依一個陳述更新 scripts：heredoc 原樣寫入者記下正文，其餘寫入（written）標為已改寫。"""
+    recorded = set()
+    raw_paths = _heredoc_written_paths(stmt, toks)
+    if raw_paths:
+        texts, overflow = _heredoc_texts(stmt, env)
+        if overflow:  # 正文的變數組合超限：以必擋替身代表，執行到這個腳本時才擋
+            texts = texts + ["open(%r, 'w')" % _OVERFLOW_PATH]
+        for raw in raw_paths:
+            variants = _expand_candidate(raw, env)
+            for variant in variants:
+                path = _script_path(variant, cwd, cd)
+                if path is not None:
+                    recorded.add(path)
+                    scripts.record(path, texts, certain and len(variants) == 1)
+    for raw in written:
+        path = _script_path(raw, cwd, cd)
+        if path is None:  # 寫入對象不明，可能就是先前建立的腳本
+            scripts.expose_all()
+            continue
+        scripts.note_written(path)
+        if path not in recorded:
+            scripts.mark_changed(path)
+
+
+# 除了重導向（另由掃描器抽取）之外不改動檔案內容的命令
+_CONTENT_SAFE_COMMANDS = frozenset({
+    "[", "[[", ":", "cat", "cd", "chmod", "cmp", "date", "diff", "echo", "exit", "false", "grep", "head",
+    "ls", "mkdir", "popd", "printf", "pushd", "pwd", "set", "shasum", "sleep", "stat", "tail", "tee",
+    "test", "true", "wc",
+})
+_SED_PRINT = re.compile(r"[\d$]+(?:,[\d$]+)?p")
+
+
+def _keeps_created_scripts(stmt, toks: List[str]) -> bool:
+    """陳述不會以掃描器看不出的方式改寫檔案。只認已知命令；迴圈條件、命令替換一律不認。
+    toks 為去除開頭複合命令字後的 token。"""
+    leading = stmt.tokens[:len(stmt.tokens) - len(toks)]
+    if "while" in leading or "until" in leading:
+        return False  # 迴圈內之後的陳述會影響下一輪
+    bodies = [b for b, quoted in zip(stmt.bodies, stmt.quoted) if not quoted]
+    if any("$(" in text or "`" in text for text in stmt.tokens + stmt.targets + bodies):
+        return False
+    j = _command_word_index(toks)
+    if j is None or _basename(toks[j]) in _CONTENT_SAFE_COMMANDS:
+        return True
+    # sed 只認 -n 加行號範圍列印：其他腳本可能含 w 指令
+    return _basename(toks[j]) == "sed" and toks[j + 1:j + 2] == ["-n"] and bool(
+        _SED_PRINT.fullmatch("".join(toks[j + 2:j + 3]))) and not any(t[:1] == "-" for t in toks[j + 3:])
+
+
 def _collect_candidates(command: str, depth: int, dirs: Optional[List[Optional[str]]] = None,
                         base_cd: Optional[str] = "",
                         opaque: Optional[List[str]] = None,
-                        cwd: Optional[str] = None) -> List[str]:
+                        cwd: Optional[str] = None,
+                        scripts: Optional[_CreatedScripts] = None,
+                        reached: bool = True,
+                        unreadable: Optional[List[str]] = None) -> List[str]:
     """dirs 非 None 時，與回傳清單逐項對應地記錄各候選路徑生效的 cd 位移（"" 為無位移）。
     opaque 非 None 時，追加「有寫入呼叫但目標不明、也找不到受限路徑線索」的 python 陳述（截斷），
-    供呼叫端以模型可見的警告放行。cwd 非 None 時，python 腳本檔形態會讀入腳本原文分析。"""
+    供呼叫端以模型可見的警告放行。unreadable 非 None 時，追加「腳本內容無法判定」的 python 陳述；
+    這不是寫入跡象，與 opaque 分開，不需要的呼叫端不傳。cwd 非 None 時，python 腳本檔形態會分析
+    腳本內容（同命令以 heredoc 建立的正文，或磁碟上的原文）。
+    scripts 由遞迴呼叫共用；reached 為 False 代表整段命令不一定會執行。"""
+    if scripts is None:
+        scripts = _CreatedScripts()
     candidates: List[str] = []
     statements = _parse_statements(command)
     command_tokens = [t for s in statements for t in s.tokens]
+    if any(t.startswith(_IMPORT_PATH_VARS) for t in command_tokens):
+        scripts.import_path_changed = True
     env: dict = {}  # 同命令內先前語句的字面賦值
     cur_cd = base_cd
     compound_depth = 0  # 目前所在的複合命令（if／while／case／{ } 等）層數
@@ -1200,6 +1577,8 @@ def _collect_candidates(command: str, depth: int, dirs: Optional[List[Optional[s
             dirs.extend([cur_cd] * (len(candidates) - len(dirs)))
 
     for stmt in statements:
+        first_new = len(candidates)
+        settled = False  # 此陳述是執行同命令建立的腳本，且寫入目標已依正文完整判定
         for ch in stmt.pre:
             if ch == "(":
                 cd_stack.append(cur_cd)
@@ -1233,19 +1612,17 @@ def _collect_candidates(command: str, depth: int, dirs: Optional[List[Optional[s
             head = _script_head(parts)
             # 未給 cwd（日誌輔助、第二層檢查）時無從判斷腳本是否讀得到，不走腳本分支
             if head is not None and cwd is not None:
-                script_texts = _read_scripts(head, env, cwd, cur_cd)
-                if script_texts is not None:
-                    # 腳本檔只採可判定的寫入目標（常數或 argv 展開）。目標不明的寫入
-                    # （如狀態檔的 os.replace(tmp, path)）不走命令 token 線索：既有腳本
-                    # 的參數常含 .claude/ 路徑，套用線索會誤擋 run-with-timeout 等例行包裝
-                    for script_text in script_texts:
-                        for argv in (argvs if argvs is not None else [None]):
-                            analysis = _ast_analyze(script_text, argv)
-                            if analysis is not None:
-                                candidates.extend(analysis[0])
-                else:
-                    # 腳本讀不到：無從分析寫入呼叫，argv 中落在受限範圍的字面路徑納入候選
-                    candidates.extend(_scope_evidence(_clue_texts(parts[1], env)))
+                script_cd = _script_cd(stmt.tokens, cur_cd, env)
+                found_paths, unclear, undecided, settled = _script_candidates(
+                    parts, argvs, env, cwd, script_cd, scripts)
+                sync()  # 腳本的相對路徑以 script_cd 解析，先補齊之前的候選
+                candidates.extend(found_paths)
+                if dirs is not None:
+                    # uv 的目錄看不出來時改用命令的位移：絕對路徑的引數與目錄無關，不能因此略過
+                    dirs.extend([cur_cd if script_cd is None else script_cd] * len(found_paths))
+                report = opaque if unclear else (unreadable if undecided else None)
+                if report is not None:
+                    report.append(command[stmt.start:stmt.end][:120])
             opaque_writes = 0
             strings: List[str] = []
             for argv in (argvs if argvs is not None else [None]):
@@ -1267,15 +1644,22 @@ def _collect_candidates(command: str, depth: int, dirs: Optional[List[Optional[s
                 elif opaque is not None and not _temp_target_hint(clues, sources):
                     opaque.append(command[stmt.start:stmt.end][:120])
         sync()
+        if cwd is not None:
+            if not settled and not _keeps_created_scripts(stmt, body_toks):
+                scripts.expose_all()
+            _track_created_scripts(stmt, body_toks, candidates[first_new:], env, cwd, cur_cd,
+                                   scripts, reached and certain)
         script = _inline_script(stmt.tokens) if depth < _MAX_HEREDOC_RECURSION else None
         if script is not None:
             sub_dirs: List[Optional[str]] = []
-            candidates.extend(_collect_candidates(script, depth + 1, sub_dirs, cur_cd, opaque, cwd))
+            candidates.extend(_collect_candidates(script, depth + 1, sub_dirs, cur_cd, opaque, cwd,
+                                                  scripts, reached and certain, unreadable))
             if dirs is not None:
                 dirs.extend(sub_dirs)
         if depth < _MAX_HEREDOC_RECURSION and any(name in _SHELL_NAMES for name in names):
             for body in stmt.bodies:
-                candidates.extend(_collect_candidates(body, depth + 1, None, cur_cd, opaque, cwd))
+                candidates.extend(_collect_candidates(body, depth + 1, None, cur_cd, opaque, cwd,
+                                                      scripts, reached and certain, unreadable))
                 sync()
     return candidates
 
@@ -1424,8 +1808,10 @@ def _unresolved_cd_restricted_literal(raw: str) -> Optional[str]:
     return rel if _scope_hit(rel) else None
 
 
-def iter_checkout_write_targets(command: str, cwd: str, opaque: Optional[List[str]] = None):
+def iter_checkout_write_targets(command: str, cwd: str, opaque: Optional[List[str]] = None,
+                                unreadable: Optional[List[str]] = None):
     """逐候選寫入路徑產生 (raw, rel, why)。供本 hook 與 bash-edit-guard 共用。
+    opaque 收集看得到寫入但目標不明的陳述，unreadable 收集腳本內容無法判定的陳述。
 
     rel 為 checkout 相對路徑（已剝 worktree 前綴）。候選相對於 cwd（含命令內 cd 位移）
     解析，換算成所在 checkout 根目錄（worktree 另加其主 checkout）的相對路徑；
@@ -1435,7 +1821,7 @@ def iter_checkout_write_targets(command: str, cwd: str, opaque: Optional[List[st
     """
     dirs: List[Optional[str]] = []
     base = os.path.realpath(cwd)
-    candidates = _collect_candidates(command, 0, dirs, opaque=opaque, cwd=base)
+    candidates = _collect_candidates(command, 0, dirs, opaque=opaque, cwd=base, unreadable=unreadable)
     project_dir = os.environ.get("CLAUDE_PROJECT_DIR")
     if project_dir and _checkout_root_or_none(cwd) is None:
         roots = _scope_roots(project_dir)

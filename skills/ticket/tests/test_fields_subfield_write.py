@@ -402,6 +402,92 @@ def test_execute_set_how_neither_value_nor_subfields_errors(tmp_path, monkeypatc
 
 
 # ============================================================
+# set-how --strategy：hook 類票的盤點表格式警告（只警告，不改結束碼）
+# ============================================================
+
+_INVENTORY_WARNING = "[WARNING] 產生路徑盤點表"
+_BAD_INVENTORY = (
+    "策略說明\n\n| 產生路徑 | 是否覆蓋 | 未覆蓋原因 |\n|---|---|---|\n| 建票 | 部分 | x |\n"
+)
+_GOOD_INVENTORY = _BAD_INVENTORY.replace("部分", "否")
+_HOOK_WHERE = [".claude/hooks/foo.py", "src/a.py"]
+
+
+@pytest.mark.parametrize(
+    "ticket_type, files, strategy, expect_warning",
+    [
+        ("IMP", _HOOK_WHERE, _BAD_INVENTORY, True),
+        ("IMP", _HOOK_WHERE, _GOOD_INVENTORY, False),
+        ("IMP", ["src/a.py"], _BAD_INVENTORY, False),
+        ("IMP", [".claude/hooks/foo.py::read", "src/a.py"], _BAD_INVENTORY, False),
+        ("DOC", _HOOK_WHERE, _BAD_INVENTORY, False),
+    ],
+    ids=["hook-bad", "hook-good", "non-hook-bad", "hook-read-only-bad", "doc-bad"],
+)
+def test_set_how_strategy_inventory_warning(
+    tmp_path, monkeypatch, capsys, ticket_type, files, strategy, expect_warning
+):
+    """不合格盤點表只在 hook 類 IMP 票警告；結束碼與寫入內容不受影響。"""
+    version = "1.0.0"
+    ticket_id = f"{version}-W1-220"
+    ticket_path = _create_ticket_file(
+        tmp_path, ticket_id, version,
+        type=ticket_type,
+        where={"layer": "Infrastructure", "files": files},
+        how={"task_type": "Implementation", "strategy": "舊策略"},
+    )
+    _setup_env(tmp_path, monkeypatch)
+
+    result = execute_set_how(_make_args(ticket_id, version, strategy=strategy), version)
+
+    assert result == 0
+    assert (_INVENTORY_WARNING in capsys.readouterr().err) is expect_warning
+    # 表格分隔列含 "---"，_load_frontmatter 的切法會切壞，改以整行分隔
+    frontmatter = ticket_path.read_text(encoding="utf-8").split("\n---\n", 1)[0]
+    written = yaml.safe_load(frontmatter.removeprefix("---\n"))["how"]["strategy"]
+    assert written.strip() == strategy.strip()
+
+
+def test_set_how_strategy_still_succeeds_when_checker_unavailable(tmp_path, monkeypatch):
+    """checker 無法匯入時略過格式檢查：結束碼 0，strategy 照常寫入。"""
+    version = "1.0.0"
+    ticket_id = f"{version}-W1-222"
+    ticket_path = _create_ticket_file(
+        tmp_path, ticket_id, version,
+        where={"layer": "Infrastructure", "files": _HOOK_WHERE},
+        how={"task_type": "Implementation", "strategy": "舊策略"},
+    )
+    _setup_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "ticket_system.commands.create._load_hook_protection_checker", lambda: None
+    )
+
+    result = execute_set_how(_make_args(ticket_id, version, strategy="新策略"), version)
+
+    assert result == 0
+    assert _load_frontmatter(ticket_path)["how"]["strategy"] == "新策略"
+
+
+def test_set_how_task_type_only_does_not_check_existing_inventory(
+    tmp_path, monkeypatch, capsys
+):
+    """本次沒有寫入 strategy 時不檢查既有的盤點表。"""
+    version = "1.0.0"
+    ticket_id = f"{version}-W1-221"
+    _create_ticket_file(
+        tmp_path, ticket_id, version,
+        where={"layer": "Infrastructure", "files": _HOOK_WHERE},
+        how={"task_type": "Implementation", "strategy": _BAD_INVENTORY},
+    )
+    _setup_env(tmp_path, monkeypatch)
+
+    result = execute_set_how(_make_args(ticket_id, version, task_type="Analysis"), version)
+
+    assert result == 0
+    assert _INVENTORY_WARNING not in capsys.readouterr().err
+
+
+# ============================================================
 # 回歸測試：既有整體寫入路徑（value 位置參數）不受影響
 # ============================================================
 

@@ -50,6 +50,7 @@ pending → claim → in_progress → complete → completed
 | 任務層級判斷 | 因執行現有 Ticket 產生 → 子任務；獨立問題 → 新任務鏈 |
 | **ANA 衍生 Ticket 溯源驗證** | **AC 必須 1:1 對應來源 ANA Solution 修改項（PC-041）** |
 | **骨架/references 雙向檢查** | where.files 必須同時列骨架索引路徑與 references 實質路徑（詳見 `.claude/methodologies/atomic-ticket-methodology.md` §「where.files 撰寫指引：拆分檔案配對」） |
+| 實作票備妥核對 | 建票時不要求票面完整；選入版本範圍之後、凍結或派發之前，依〈實作票備妥標準〉（`.claude/references/implementation-ticket-readiness.md`）逐項核對 |
 
 ### ANA 衍生 Ticket 溯源驗證（強制）
 
@@ -541,6 +542,14 @@ ANA 結論要求的落地，不可建立為無血緣的兄弟票；血緣怎麼�
 
 > **CLI 對照**：`--parent` vs `--source-ticket` 的副作用、欄位寫入、阻擋規則完整對比表，見 `.claude/skills/ticket/references/create-command.md`「--parent vs --source-ticket 對比表」章節。`--source-ticket <SOURCE-ID>` 會自動追加新 Ticket ID 至 source 的 `spawned_tickets`，無需人工編輯。
 
+### 落地票引用 ANA 結論原文
+
+同一張 ANA 建出多張落地票時，各票的 `how.strategy` 與 `acceptance` 引用 ANA 結論或規則檔的原文，並寫出原文所在的節名作為錨點；不轉述，也就是不各自改寫成自己的話。
+
+**Why**：各票各自轉述時，同一個結論會在不同票上出現不一致的版本。**Consequence**：實作者各照自己那張票做，產出互相矛盾，要到合併前或合併後才看得出來。**Action**：建票者貼原文並附節名；結論要修訂時只改 ANA 那一處，落地票以節名指回。
+
+**反例**：一次維護版本中，同一張 ANA 建出兩張落地票。一張的票面把排序鍵寫成先看 `scope_blocker`，另一張寫入規則檔的是先看 P0；兩者不一致，實作線送合併閘門前才攔下。
+
 ---
 
 ## ANA 衍生 Ticket 的 Priority 判定（強制）
@@ -703,7 +712,9 @@ how:
 
 ---
 
-**Last Updated**: 2026-12-22
+**Last Updated**: 2026-12-23
+**Version**: 7.2.0 — 〈Ticket 建立強制規則〉表新增「實作票備妥核對」一列：建票時不要求票面完整，選入後、凍結或派發前依備妥標準核對。
+**Version**: 7.1.0 — 〈ANA Ticket 落地下游血緣選擇〉新增〈落地票引用 ANA 結論原文〉：同一張 ANA 的多張落地票引用結論或規則檔的原文並附節名，不轉述；附 1 則反例。來源：一次維護版本中，兩張落地票的排序鍵不一致。
 **Version**: 7.0.0 — 〈ANA 衍生 Ticket Priority 繼承〉改為〈ANA 衍生 Ticket 的 Priority 判定〉：不繼承來源，依 `work-selection-priority.md` 判定；〈ANA Ticket 完成階段衍生 Ticket 檢查〉分開寫 children（hook 阻擋）與 spawned（CLI 依版本確認或放行）。來源：用戶裁定（2026-12-22）。
 **Version**: 6.8.0 — 〈ANA Ticket 落地下游血緣選擇〉第 1 列寫明「屬本版範圍」含規劃期票面寫明本版實作的決策點 ANA（凍結前已選入範圍且票面寫明本版落地，落地票不論何時建立）；第 3 列補分界：來源是規劃票才照該列，來源是規劃期完成分析的 ANA 照第 1 列。判準與 version-progression〈兩期〉〈規劃票與 ANA 落地的版本歸屬〉一致。來源：一次 minor 凍結時第 1 列與第 3 列在同一情境都讀得通，執行線停手等裁定。
 **Version**: 6.7.1 — 〈ANA Solution Spawn 規劃落地〉強制層段與兩處步驟 2.5.2 引用對齊 checker 現行判定：適用 ANA 與 DOC、落地確認區段不計入規劃數、回指本票的票計入落地、部分落地亦阻擋、豁免逐項扣抵。

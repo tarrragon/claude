@@ -1,6 +1,9 @@
 """送閘預檢：分支改動檔與票 where.files 比對，漏列時提示（3.9.0-W1-041）。"""
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import worktree_manager as wm  # noqa: E402
@@ -126,3 +129,83 @@ def test_write_declared_modified_no_hint(monkeypatch, capsys):
     patch_inputs(monkeypatch, _text_with("a.py::write", "d/", "e.py"), ["a.py", "d/f.py", "e.py"])
     assert wm._merge_hint_missing_where_files(TID, "feat/x") == []
     assert capsys.readouterr().out == ""
+
+
+class TestBranchEntryComparesWhereFiles:
+    """`merge --branch` 帶 --ticket 時比對 where.files；只提示，結束碼不變。
+
+    改動檔由真實 git diff 取得，只替換查票。
+    """
+
+    BRANCH = "worktree-agent-abc123"
+
+    @pytest.fixture
+    def merge(self, tmp_path, monkeypatch, capsys):
+        """同一條分支（改動 src/a.py、extra.py）合併一次，回傳 (結束碼, 輸出, 合併日誌)。"""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+
+        def git(*args):
+            subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+
+        def commit(msg, *names):
+            for name in names:
+                path = repo / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"{msg}\n")
+                git("add", name)
+            git("commit", "-m", msg)
+
+        git("init", "-b", "main")
+        git("config", "user.email", "t@example.com")
+        git("config", "user.name", "t")
+        commit("base", "readme.txt")
+        git("tag", "base")
+        git("checkout", "-b", self.BRANCH)
+        commit("work", "src/a.py", "extra.py")
+        git("checkout", "main")
+        monkeypatch.chdir(repo)
+        monkeypatch.setattr(wm, "get_project_root", lambda: str(repo))
+        monkeypatch.setattr(wm, "get_worktree_list", lambda: [])
+        logged = []
+        monkeypatch.setattr(wm, "_merge_log_line", logged.append)
+
+        def run(raw=None, **kwargs):
+            def query(_tid):
+                if raw is None:
+                    raise wm.TicketStatusUnavailable("ticket CLI 失敗")
+                return raw
+            monkeypatch.setattr(wm, "_query_ticket_raw", query)
+            git("reset", "--hard", "base")
+            logged.clear()
+            capsys.readouterr()
+            code = wm.cmd_merge(None, branch=self.BRANCH, **kwargs)
+            return code, capsys.readouterr().out, "\n".join(logged)
+        return run
+
+    def test_ticket_flag_changes_hint_not_exit_code(self, merge):
+        text = _text_with("src/a.py")
+        code_with, out_with, _ = merge(text, ticket=TID)
+        code_without, out_without, _ = merge(text)
+
+        assert "不在 Ticket" in out_with and "  - extra.py" in out_with
+        assert _files_arg(out_with) == ["src/a.py,extra.py"]
+        assert "不在 Ticket" not in out_without and "set-where" not in out_without
+        assert (code_with, code_without) == (0, 0)
+
+    def test_all_files_declared_prints_no_hint(self, merge):
+        code, out, _ = merge(_text_with("src/a.py", "extra.py"), ticket=TID)
+        assert code == 0
+        assert "where.files" not in out
+
+    def test_query_failure_warns_and_still_merges(self, merge):
+        code, out, log = merge(None, ticket=TID)
+        assert code == 0
+        assert "[警告] 未比對" in out and TID in out and "ticket CLI 失敗" in out
+        assert "略過" in log
+
+    def test_ticket_without_where_files_only_logs(self, merge):
+        code, out, log = merge("---\nid: a\n---\n", ticket=TID)
+        assert code == 0
+        assert "where.files" not in out
+        assert "票檔沒有 where.files" in log

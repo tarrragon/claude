@@ -7,6 +7,8 @@ related:
  - PC-165
  - PC-V1-010
  - TEST-BAL-001
+ - id: PC-LLM-060
+   kind: sibling
 created: 2026-07-27
 ---
 

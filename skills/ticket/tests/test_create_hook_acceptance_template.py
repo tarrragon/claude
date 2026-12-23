@@ -282,6 +282,23 @@ def test_gate_still_treats_new_placeholder_as_unfilled_e2():
     assert not checker._is_template_placeholder(filled)
 
 
+def test_inventory_header_literal_is_equal_across_three_places():
+    """佔位、格式提示、閘門訊息三處的表頭字面同步（模板須為純字面，無法引用常數）"""
+    checker = create_mod._load_hook_protection_checker()
+    header = checker._INVENTORY_TABLE_HEADER
+    assert header in TEMPLATES[3]
+    assert header in create_mod._PATH_INVENTORY_FORMAT_HINT
+    assert header in checker._format_block_message("x", [checker._PATH_INVENTORY_LABEL])
+
+
+def test_inventory_placeholder_has_example_row_and_stays_unfilled():
+    checker = create_mod._load_hook_protection_checker()
+    inventory_template = TEMPLATES[3]
+    assert "| <路徑> | 是 | |" in inventory_template
+    assert "\n" not in inventory_template
+    assert checker._is_template_placeholder(inventory_template)
+
+
 def test_rewritten_entry_keeps_prefix_and_is_not_readded_e1():
     result, _ = apply_hook_acceptance_template(
         HOOK_FILES, BASE + [REWRITTEN_389]

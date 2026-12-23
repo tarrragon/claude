@@ -420,6 +420,51 @@ class TestBisectAndBlock:
         assert "WARNING" in capsys.readouterr().out
 
 
+LIB_A = ".claude/lib/a.py"
+
+
+class LibRunner(FakeRunner):
+    """foo 經動態組出的檔名用到 lib/a.py：a 壞掉時 foo 套件紅燈。"""
+
+    def __call__(self, argv, cwd):
+        if _suite_of(argv) != "skill:foo":
+            return super().__call__(argv, cwd)
+        self.runs.append(("skill:foo", git(cwd, "rev-parse", "HEAD")))
+        broken = "BROKEN" in (Path(cwd) / LIB_A).read_text()
+        return (1, "FAILED tests/test_foo.py::test_foo\n1 failed") if broken else (0, "1 passed")
+
+
+class TestCompensationIgnoresNarrowing:
+    """定期全套件是 lib 加選收窄的補償，自身的「觸及」判定不得收窄，否則漏選沒有下一層能發現。"""
+
+    @pytest.fixture
+    def merges(self, repo):
+        """foo 匯入 lib 但看不出用到 a（漏選的殘留類別）；四筆合併中第 2 筆弄壞 a。"""
+        write(repo, LIB_A, "x = 1\n")
+        write(repo, FOO, "from lib.z import w\nload(PREFIX + 'udit.py')\n")
+        git(repo, "add", LIB_A, FOO)
+        git(repo, "commit", "-q", "-m", "lib and foo")
+        baseline(repo, LibRunner())
+        return [merge_change(repo, 1, "lib/n1.txt", "x\n"),
+                merge_change(repo, 2, LIB_A, "x = 1  # BROKEN\n"),
+                merge_change(repo, 3, ".claude/skills/foo/extra.py", "X = 2\n"),
+                merge_change(repo, 4, "lib/n4.txt", "x\n")]
+
+    def test_bisect_locates_lib_merge(self, repo, merges):
+        assert periodic(repo, LibRunner()).run()["result"] == "red"
+        assert read_state(repo)["blocked"]["skill:foo"]["culprit"] == merges[1]
+
+    def test_lib_fix_triggers_rerun_of_blocked_suite(self, repo, merges):
+        ps = periodic(repo, LibRunner())
+        ps.run()
+        merge_change(repo, 5, "lib/n5.txt", "x\n")
+        assert ps.decide() != mg.TRIGGER_BLOCKED  # 對照：無關改動不觸發
+        merge_change(repo, 6, LIB_A, "x = 1\n")
+        assert ps.decide() == mg.TRIGGER_BLOCKED
+        assert ps.run()["result"] == "green"
+        assert read_state(repo)["blocked"] == {}
+
+
 # ---------- 解除條件（acceptance 3） ----------
 
 class TestUnblock:
@@ -472,3 +517,141 @@ class TestUnblock:
         runner, ps, _merges = self._blocked(repo)
         merge_change(repo, 9, "lib/q.txt", "q\n")
         assert periodic(repo, idle=False).decide() is None
+
+
+# ---------- 未判定：套件卡住或總時長逾時不是紅燈（3.10.0-W1-586.2） ----------
+
+def hung_outcome(text="tests/test_x.py::test_slow "):
+    outcome = mg.SuiteOutcome(mg.HANG_RC, text, 301.0)
+    outcome.hung, outcome.process_snapshot = True, "pid ppid pgid"
+    return outcome
+
+
+class HangRunner(FakeRunner):
+    """skill:foo 在 FOO 含 HANG 字樣、或快照 HEAD 在 hang_heads 內時卡住；其餘同 FakeRunner。"""
+
+    def __init__(self, hang_heads=(), rc=None):
+        super().__init__()
+        self.hang_heads, self.rc = set(hang_heads), rc
+
+    def __call__(self, argv, cwd):
+        if "pub" not in argv and _suite_of(argv) == "skill:foo":
+            head = git(cwd, "rev-parse", "HEAD")
+            if "HANG" in (Path(cwd) / FOO).read_text() or head in self.hang_heads:
+                self.runs.append(("skill:foo", head))
+                return hung_outcome() if self.rc is None else (self.rc, "step 3\n")
+        return super().__call__(argv, cwd)
+
+
+class TestUndeterminedPeriodic:
+    def hung_setup(self, repo, rc=None):
+        base = baseline(repo)
+        merge_change(repo, 1, FOO, "VALUE = 1  # HANG\n")
+        runner = HangRunner(rc=rc)
+        return base, runner, periodic(repo, runner)
+
+    def test_hang_is_not_bisected_not_blocked_and_baselines_do_not_advance(self, repo):
+        base, runner, ps = self.hung_setup(repo)
+        merge_change(repo, 2, "lib/n2.txt", "x\n")
+        merge_change(repo, 3, "lib/n3.txt", "x\n")
+        result = ps.run()
+        state = read_state(repo)
+        assert result["result"] == "undetermined"
+        assert len([1 for s, _ in runner.runs if s == "skill:foo"]) == 1  # 沒有二分重跑
+        assert state["blocked"] == {}
+        assert "skill:foo" not in state["suite_green"] or state["suite_green"]["skill:foo"] == base
+        assert state["last_green"] == base  # 綠燈基準不推進
+        assert state["last_run"]["head"] == git(repo, "rev-parse", "main")  # last_run 照常更新
+        assert state["last_run"]["result"] == "undetermined"
+
+    def test_contrast_red_bisects_and_blocks(self, repo):
+        baseline(repo)
+        merge_change(repo, 1, FOO, "VALUE = 1  # BROKEN\n")
+        merge_change(repo, 2, "lib/n2.txt", "x\n")
+        runner = HangRunner()
+        result = periodic(repo, runner).run()
+        assert result["result"] == "red"
+        assert "skill:foo" in read_state(repo)["blocked"]
+
+    def test_total_timeout_124_is_undetermined_too(self, repo):
+        _base, _runner, ps = self.hung_setup(repo, rc=124)
+        assert ps.run()["result"] == "undetermined"
+        assert read_state(repo)["blocked"] == {}
+
+    def test_consecutive_count_is_recorded_in_state_log_and_stderr(self, repo, capsys):
+        _base, runner, ps = self.hung_setup(repo)
+        ps.run()
+        merge_change(repo, 2, "lib/n2.txt", "x\n")
+        capsys.readouterr()
+        ps.run()
+        info = read_state(repo)["undetermined"]["skill:foo"]
+        assert info["count"] == 2 and info["head"] == git(repo, "rev-parse", "main") and info["since"]
+        assert "連續 2 次" in log_text(repo)
+        assert "連續 2 次" in capsys.readouterr().err
+
+    def test_green_or_red_clears_the_count(self, repo):
+        _base, runner, ps = self.hung_setup(repo)
+        ps.run()
+        assert "skill:foo" in read_state(repo)["undetermined"]
+        merge_change(repo, 2, FOO, "VALUE = 1\n")
+        assert ps.run()["result"] == "green"
+        state = read_state(repo)
+        assert "skill:foo" not in (state.get("undetermined") or {})
+        assert state["suite_green"]["skill:foo"] == git(repo, "rev-parse", "main")
+        assert state["last_green"] == git(repo, "rev-parse", "main")
+
+    def test_existing_block_is_kept_not_released_when_the_suite_hangs(self, repo):
+        _base, merges = _red_history(repo)
+        ps = periodic(repo, HangRunner())
+        ps.run()
+        before = read_state(repo)["blocked"]["skill:foo"]
+        merge_change(repo, 9, FOO, "VALUE = 1  # HANG\n")
+        assert ps.run()["result"] == "undetermined"
+        state = read_state(repo)
+        assert state["blocked"]["skill:foo"]["culprit"] == before["culprit"]  # 暫停與定位原封不動
+        assert state["suite_green"].get("skill:foo") != git(repo, "rev-parse", "main")
+        assert "skill:foo" in state["undetermined"]
+
+    def test_hang_during_bisect_stops_bisect_names_no_commit_and_still_blocks(self, repo):
+        _base, merges = _red_history(repo)
+        runner = HangRunner(hang_heads=[merges[1]])  # 二分中點 m2 卡住；head 實測為紅燈
+        result = periodic(repo, runner).run()
+        info = read_state(repo)["blocked"]["skill:foo"]
+        assert result["result"] == "red"
+        assert info["culprit"] is None and info["red_head"] == merges[3]
+        assert "二分" in info["reason"] and "未判定" in info["reason"]
+
+    def test_gate_does_not_narrow_lib_and_forces_full_suite_while_undetermined(self, repo, capsys):
+        _base, runner, ps = self.hung_setup(repo)
+        gate = mg.MergeGate(str(repo), FakeRunner(), periodic=ps)
+        assert gate.narrow_lib is True  # 對照：沒有未判定時照常收窄
+        ps.run()
+        ps.run()
+        assert gate.narrow_lib is False
+        make_branch(repo, "feat-foo", ".claude/skills/foo/more.py", "Y = 3\n")
+        capsys.readouterr()
+        out = wm.merge_branch_cas("feat-foo", repo=str(repo), pre_merge_check=mg.MergeGate(
+            str(repo), FakeRunner(), periodic=ps, test_selector=lambda *_a: [".claude/skills/foo/tests/test_foo.py"]))
+        text = capsys.readouterr().out
+        assert out.ok, out.error
+        assert "WARNING" in text and "skill:foo" in text and "連續 2 次" in text
+        assert "套件未判定中" in log_text(repo)  # 不跑子集
+
+    def test_entries_for_suites_no_longer_present_are_dropped(self, repo):
+        """已不存在的套件留在 undetermined 會讓 lib 收窄長期停用：每輪剔除不在本輪套件清單內者。"""
+        _base, runner, ps = self.hung_setup(repo)
+        ps.run()
+        state = read_state(repo)
+        state["undetermined"]["skill:gone"] = {"count": 3, "since": "2026-01-01T00:00:00", "head": "x",
+                                              "last_line": ""}
+        (repo / mg.PERIODIC_STATE_FILE).write_text(json.dumps(state))
+        ps.run()
+        assert set(read_state(repo)["undetermined"]) == {"skill:foo"}
+
+    def test_unrelated_suite_merge_is_unaffected_by_foo_undetermined(self, repo):
+        _base, runner, ps = self.hung_setup(repo)
+        ps.run()
+        make_branch(repo, "feat-lib", "lib/z.txt", "z\n")
+        out = wm.merge_branch_cas("feat-lib", repo=str(repo), pre_merge_check=mg.MergeGate(
+            str(repo), FakeRunner(), periodic=ps))
+        assert out.ok, out.error

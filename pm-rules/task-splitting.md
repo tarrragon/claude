@@ -35,7 +35,7 @@
 
 **Consequence**：缺乏 3b 派發前檢查門會導致（1）代理人回合耗盡，commit 時遺漏部分職責；（2）Context Bundle 膨脹超過 20K tokens 在實作前已逼近 context window 上限；（3）PM 在 Hook 阻擋後才補拆分，浪費已寫入的 prompt 與 Context Bundle。
 
-**Action**：派發 3b 實作 ticket 前，PM 在主線程執行 CLI 主動檢查，並對照三項閾值清單；任一項超標則建立拆分 ticket 並更新 `spawned_tickets`。
+**Action**：派發 3b 實作 ticket 前，PM 在主線程執行 CLI 主動檢查，並自行對照三項閾值清單；PM 判定任一項超標時，建立拆分 ticket 並更新 `spawned_tickets`。CLI 的 WARN 是覆核提示，不等於超標；結束碼的處置見下方〈主檢查機制〉。本檢查門量的是任務大小與票面的機械一致性；票面能否照票執行，另依〈實作票備妥標準〉（`.claude/references/implementation-ticket-readiness.md`）核對。
 
 ### 三項核心閾值（速查）
 
@@ -59,19 +59,19 @@ ticket track dispatch-readiness <ticket-id>
 
 | Exit Code | 語意 | PM 動作 |
 |-----------|------|---------|
-| 0 | pass（三項閾值均通過） | 可派發 |
-| 1 | 軟警告（接近閾值或某項 borderline） | 手動覆核後決定派發或拆分 |
-| 2 | 強制拆分（任一項超標）或 IO 錯誤 | 必須拆分後重新檢查 |
+| 0 | 沒有 FAIL 或 WARN | 可派發 |
+| 1 | 軟性警告（閾值超過軟上限，或票面一致性檢查命中） | 逐項覆核後決定派發、修票或拆分 |
+| 2 | 照票執行會被下游拒絕，或票無法讀取 | 修正票面後重跑，不以拆票處置 |
 
-> **CLI 邊界**：閾值 1（功能職責數）以 acceptance 條目近似，含驗證類條目時可能高估；PM 於 WARN/FAIL 應手動覆核功能職責是否真的 > 2。完整參數與輸出格式見 `.claude/skills/ticket/references/track-command.md`「track dispatch-readiness 子命令」章節。
+> **CLI 邊界**：閾值 1（功能職責數）以 acceptance 條目數大於 4 為近似，只出 WARN，不產生結束碼 2。條目含驗證類時可能高估，多個職責寫成一條時可能低估，所以 PM 仍須手動覆核功能職責是否真的 > 2，沒有 WARN 也一樣。結束碼 2 的來源與處置、完整參數與輸出格式見 `.claude/skills/ticket/references/track-command.md`「track dispatch-readiness 子命令」章節。
 
-> **與既有 Hook 的分工**：`agent-prompt-length-guard-hook` 檢 prompt 行數（30 行硬上限），偵測「prompt 大小」；`dispatch-readiness` 檢三項閾值，偵測「任務大小」。兩者不同維度，互補而非重複（三方審查共識）。
+> **與既有 Hook 的分工**：`agent-prompt-length-guard-hook` 檢 prompt 行數（30 行硬上限），偵測「prompt 大小」；`dispatch-readiness` 檢三項閾值與票面一致性，偵測「任務大小」與「照票執行會不會被拒絕」。兩者不同維度，互補而非重複（三方審查共識）。
 
 ### PM 派發前檢查清單
 
 派發 3b 實作 ticket 前，PM 在主線程逐項勾選：
 
-- [ ] 已執行 `ticket track dispatch-readiness <ticket-id>` 且 exit code = 0
+- [ ] 已執行 `ticket track dispatch-readiness <ticket-id>`，結束碼不為 2；結束碼為 1 時，各 WARN 項已覆核
 - [ ] 功能職責數 ≤ 2（一個 ticket 一個動詞 + 單一目標，最多兩個高度耦合的副職責）
 - [ ] 修改檔案數 ≤ 5（`where.files` 或 Problem Analysis 影響範圍）
 - [ ] Context Bundle tokens ≤ 3000（> 3000 走豁免說明；> 5000 必拆）
@@ -194,6 +194,46 @@ ticket track dispatch-readiness <ticket-id>
 | Handoff 只寫方向不寫內容 | 下一個 session 的 PM 失去前一個的思考深度 | Handoff 包含結論摘要和下一步建議 |
 | ANA 結論散落在 execution log 沒有結構化 | IMP 代理人要從長文中提取關鍵資訊 | ANA Solution 按 AC 結構化，IMP 直接引用 |
 
+### E. 跨票組合盤點（跨 ticket）
+
+**規則**：同一批有兩張以上的票時，派發前列一張盤點表，把票與票之間的東西逐列寫出，每一列都要有終態，**空格即缺口**。本節是這項盤點的權威條文，其他文件只指向這裡。
+
+| 列的類別 | 列什麼 | 例 |
+|---------|--------|----|
+| 組合依賴 | 一張票的產物要有另一張票的產物，才能編譯或運作 | 畫面票使用元件票產出的元件 |
+| 共同前置步驟 | 兩張以上的票都需要、但不屬於其中任何一張的步驟：初始化、啟動、載入、註冊 | 播放引擎要先啟動，各票才能發聲 |
+| 共用規則或常數 | 兩張以上的票都要用的規則、常數、注入點 | 「找不到資源時退回預設值」的判斷 |
+
+**每列的終態**（二選一）：
+
+| 終態 | 寫法 |
+|------|------|
+| 有擁有者 | 擁有者票 ID。沒有票負責時，先建票或併入既有票的驗收，再填 ID |
+| 有依賴紀錄 | 依賴已寫進相關票的 `blockedBy` |
+
+填了擁有者票 ID 還沒做完：其他票要等擁有者的產物才能編譯或運作時，把擁有者列入那些票的 `blockedBy`，否則它們會與擁有者並行派發。既有程式已經提供的步驟、規則或常數不列進表，在票面寫明沿用它。
+
+**表的欄位與範例**（一個項目一列，不同的規則或常數分開列）：
+
+| 類別 | 項目 | 涉及的票 | 擁有者或依賴紀錄 |
+|------|------|---------|----------------|
+| 共同前置步驟 | 啟動播放引擎 | `<票 A>`、`<票 B>`、`<票 C>` | 擁有者 `<票 D>`；A、B、C 的 `blockedBy` 已列入 D |
+| 組合依賴 | 試聽畫面使用播放控制器 | `<票 B>`、`<票 C>` | 依賴紀錄：C 的 `blockedBy` 含 B |
+| 共用規則或常數 | 找不到音色時退回預設音色 | `<票 A>`、`<票 C>` | （空格） |
+
+第三列是缺口：兩張票會各寫一份退回規則。指定其中一張或另建一張票擁有它，再填上 ID。
+
+**兄弟票有多個前驅時**：同一父票下，一張票的 `blockedBy` 至多含一個兄弟票；含兩個以上、且其中有未結案者，CLI 拒絕寫入，並建議升格聚合父或改成父子深度。不調整結構時，把依賴記在父票 Solution 的分層排程表，這也算依賴紀錄。分層排程表每列一張票，寫層次與它的全部前驅；同一層的票可以並行，前一層完成才派下一層。
+
+**寫在哪裡**：父票的 Solution；沒有共同父票時，寫在組成這批票的規劃票或協調票。這批票完成後一起審查時，用同一張表核對每一列是否由所寫的擁有者完成、有沒有票另寫一份。
+
+**不改變可派發判定**：`component-contract-design` skill 的 `references/step-5-write-tickets.md` 寫明，容器票所列子件元件票尚未落地時，容器票本身仍可派發不受阻（子件的位置先以基底型別暫承接，見該檔 blockedBy 一列）。盤點表只記錄組合依賴是否存在、由誰擁有，該條文照舊適用。
+
+**Why**：建票的單位是元件或功能，不屬於任何一張票的東西在建票時沒有歸屬。B 小節只比對檔案，看不到這種缺口。**Consequence**：每張票的單元測試與驗收都通過，合起來卻缺一個前置步驟，或同一份規則各寫一份；要到整合或實機驗證才發現，那時得回頭改多張已合併的票。案例見 PC-GTR-004（`.claude/error-patterns/process-compliance/PC-GTR-004.md`）。**Action**：派發前填完盤點表，有空格就先補票或補依賴，再派發。
+
+- [ ] 類別表的每一類都列過；沒有項目的類別寫「無」
+- [ ] 每一列都有擁有者票 ID 或依賴紀錄
+
 ---
 
 ## 決策樹
@@ -235,5 +275,8 @@ ticket track dispatch-readiness <ticket-id>
 
 ---
 
-**Last Updated**: 2026-05-17
+**Last Updated**: 2026-12-23
+**Version**: 5.4.0 — 〈拆分後檢查清單〉新增 E 小節「跨票組合盤點」：派發同批票前，逐列寫出組合依賴、共同前置步驟、共用規則或常數，每列要有擁有者票或依賴紀錄。
+**Version**: 5.3.0 — 〈3b 派發前檢查〉的結束碼表、CLI 邊界與檢查清單對齊 CLI 現行行為：結束碼 2 只代表照票執行會被下游拒絕或票無法讀取，處置為修正票面，不再是拆票；三項閾值條文不變。
+**Version**: 5.2.0 — 〈3b 派發前檢查〉的 Action 段補分界：本檢查門量任務大小與機械一致性，票面能否照票執行另依備妥標準核對。
 **Version**: 5.1.0 — 新增「3b 派發前檢查」章節（ANA 階段三落地）：引用 cognitive-load-execution-details.md SSOT、`ticket track dispatch-readiness` CLI 為主檢查機制、tripwire 三項觀測指標（CLI 主動執行率 / 派發一次通過率 / 誤擋率）。歷史 5.0 版見 git log。

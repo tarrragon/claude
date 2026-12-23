@@ -1,12 +1,13 @@
 """測試 ticket track dispatch-validate 命令（0.18.0-W17-003）。
 
-涵蓋 5 項合理性檢查規則 + exit code 對應：
-- 規則 1（欄位非空，硬性）→ 違反時 exit 2
-- 規則 2（內容長度 >= 50）→ 違反時 exit 1
-- 規則 3（where.files 檔案存在）→ 違反時 exit 1
-- 規則 4（acceptance >= 3 項）→ 違反時 exit 1
-- 規則 5（LLM 審查）→ 本 ticket 範圍外，預留不測試
+涵蓋合理性檢查規則 + exit code 對應（3.10.0-W1-592.4 調整級別後）：
+- 規則 1（欄位非空）→ 違反時資訊，exit 0
+- 規則 2（內容長度 >= 50）→ 違反時資訊，exit 0；章節不存在時通過
+- 規則 4a（acceptance >= 3 項）→ 違反時資訊，exit 0
+- 規則 4b（未填樣板）→ 違反時 exit 2
+- 規則 5（UC 對齊）→ 違反時 exit 1
 - ticket 不存在 / IO 錯誤 → exit 2
+規則 3（where.files 存在）已移除，由 dispatch-readiness 檢查 5 負責。
 """
 
 from __future__ import annotations
@@ -23,7 +24,6 @@ from ticket_system.commands.track_dispatch_validate import (
     check_acceptance_count,
     check_content_length,
     check_section_present,
-    check_where_files_exist,
     execute_dispatch_validate,
 )
 
@@ -75,26 +75,8 @@ class TestRule2ContentLength:
         ok, _ = check_content_length(body)
         assert ok is True
 
-    def test_missing_section_treated_as_fail(self):
+    def test_missing_section_passes_without_duplicating_rule_1(self):
         ok, _ = check_content_length("no section here")
-        assert ok is False
-
-
-class TestRule3WhereFilesExist:
-    def test_empty_list_passes(self, tmp_path):
-        ok, _ = check_where_files_exist([], project_root=tmp_path)
-        assert ok is True
-
-    def test_missing_file_fails(self, tmp_path):
-        ok, msg = check_where_files_exist(
-            ["nonexistent/file.py"], project_root=tmp_path
-        )
-        assert ok is False
-        assert "nonexistent/file.py" in msg
-
-    def test_existing_file_passes(self, tmp_path):
-        (tmp_path / "real.py").write_text("x")
-        ok, _ = check_where_files_exist(["real.py"], project_root=tmp_path)
         assert ok is True
 
 
@@ -150,15 +132,15 @@ class TestExecuteDispatchValidate:
         assert rc == 2
         assert "YAML" in err
 
-    def test_missing_context_bundle_returns_2(self):
+    def test_missing_context_bundle_returns_0(self):
         ticket = {
             "_body": "## Problem Analysis\n\n內容\n",
             "acceptance": ["a", "b", "c"],
             "where": {"files": []},
         }
         rc, out, _err = _run(ticket)
-        assert rc == 2
-        assert "規則 1" in out
+        assert rc == 0
+        assert any(ln.startswith("  [INFO] 規則 1 ") for ln in out.splitlines())
 
     def test_all_rules_pass_returns_0(self, tmp_path):
         (tmp_path / "src.py").write_text("x")
@@ -171,24 +153,25 @@ class TestExecuteDispatchValidate:
         assert rc == 0
         assert "全部規則通過" in out
 
-    def test_short_content_returns_1(self, tmp_path):
+    def test_short_content_returns_0(self, tmp_path):
         ticket = {
             "_body": "## Context Bundle\n\n短內容\n\n## Next\n",
             "acceptance": ["a", "b", "c"],
             "where": {"files": []},
         }
         rc, out, _err = _run(ticket, project_root=tmp_path)
-        assert rc == 1
-        assert "規則 2" in out
+        assert rc == 0
+        assert any(ln.startswith("  [INFO] 規則 2 ") for ln in out.splitlines())
 
-    def test_missing_file_returns_1(self, tmp_path):
+    def test_missing_file_returns_0_without_rule_3(self, tmp_path):
         ticket = {
             "_body": "## Context Bundle\n\n" + ("a" * 100) + "\n",
             "acceptance": ["a", "b", "c"],
             "where": {"files": ["missing.py"]},
         }
-        rc, _out, _err = _run(ticket, project_root=tmp_path)
-        assert rc == 1
+        rc, out, _err = _run(ticket, project_root=tmp_path)
+        assert rc == 0
+        assert "規則 3" not in out
 
     def test_empty_where_files_emits_info_hint(self, tmp_path):
         """W17-212 AC: where.files 為空時 stdout 應含 [INFO] 提示。"""
@@ -213,12 +196,155 @@ class TestExecuteDispatchValidate:
         assert rc == 0
         assert "[INFO] where.files 為空" not in out
 
-    def test_few_acceptance_returns_1(self, tmp_path):
+    def test_few_acceptance_returns_0(self, tmp_path):
         ticket = {
             "_body": "## Context Bundle\n\n" + ("a" * 100) + "\n",
             "acceptance": ["only-one"],
             "where": {"files": []},
         }
         rc, out, _err = _run(ticket, project_root=tmp_path)
+        assert rc == 0
+        assert any(ln.startswith("  [INFO] 規則 4a ") for ln in out.splitlines())
+
+
+# ---------------------------------------------------------------------------
+# 3.10.0-W1-592.4：規則 1、2、4a 改為資訊，規則 3 移除
+# ---------------------------------------------------------------------------
+
+_GOOD_BODY = "## Context Bundle\n\n" + ("a" * 100) + "\n\n## Next\n"
+_NO_CB_BODY = "## Problem Analysis\n\n內容\n"
+_PLACEHOLDER_ACCEPTANCE = ["[ ] {feature_name} 完成", "[ ] b", "[ ] c"]
+
+
+def _lines(out: str) -> list[str]:
+    return out.splitlines()
+
+
+def _ticket(**override) -> dict:
+    base = {
+        "_body": _GOOD_BODY,
+        "acceptance": ["a", "b", "c"],
+        "where": {"files": []},
+    }
+    base.update(override)
+    return base
+
+
+class TestLevelsAfterRelaxation:
+    def test_missing_context_bundle_is_info_exit_0(self, tmp_path):
+        rc, out, _ = _run(_ticket(_body=_NO_CB_BODY), project_root=tmp_path)
+        assert rc == 0
+        assert (
+            "  [INFO] 規則 1 欄位非空: Context Bundle section 不存在（規則 1 違反）"
+            in _lines(out)
+        )
+        assert _lines(out)[-1] == "[PASS] 全部規則通過"
+
+    def test_short_context_bundle_is_info_exit_0(self, tmp_path):
+        body = "## Context Bundle\n\n短內容\n\n## Next\n"
+        rc, out, _ = _run(_ticket(_body=body), project_root=tmp_path)
+        assert rc == 0
+        rule2 = [ln for ln in _lines(out) if ln.startswith("  [INFO] 規則 2 ")]
+        assert len(rule2) == 1
+
+    def test_missing_section_does_not_report_rule_2(self, tmp_path):
+        _rc, out, _ = _run(_ticket(_body=_NO_CB_BODY), project_root=tmp_path)
+        rule2 = [ln for ln in _lines(out) if ln.startswith("  [PASS] 規則 2 ")]
+        assert len(rule2) == 1
+
+    def test_two_acceptance_is_info_exit_0(self, tmp_path):
+        rc, out, _ = _run(_ticket(acceptance=["a", "b"]), project_root=tmp_path)
+        assert rc == 0
+        rule4a = [ln for ln in _lines(out) if ln.startswith("  [INFO] 規則 4a ")]
+        assert len(rule4a) == 1
+
+    def test_nonexistent_where_files_exit_0_without_rule_3(self, tmp_path):
+        ticket = _ticket(where={"files": ["missing.py"]})
+        rc, out, _ = _run(ticket, project_root=tmp_path)
+        assert rc == 0
+        assert "規則 3" not in out
+
+    def test_placeholder_acceptance_exit_2_and_control_exit_0(self, tmp_path):
+        rc_bad, out_bad, _ = _run(
+            _ticket(acceptance=_PLACEHOLDER_ACCEPTANCE), project_root=tmp_path
+        )
+        assert rc_bad == 2
+        assert _lines(out_bad)[-1] == "[FAIL] 規則 4b 違反，視為硬性失敗"
+        rc_ok, _out, _ = _run(_ticket(), project_root=tmp_path)
+        assert rc_ok == 0
+
+    def test_missing_bundle_and_placeholder_summary_lists_only_4b(self, tmp_path):
+        ticket = _ticket(_body=_NO_CB_BODY, acceptance=_PLACEHOLDER_ACCEPTANCE)
+        rc, out, _ = _run(ticket, project_root=tmp_path)
+        assert rc == 2
+        assert _lines(out)[-1] == "[FAIL] 規則 4b 違反，視為硬性失敗"
+
+    def test_uc_misalignment_still_exit_1(self, tmp_path):
+        with patch(
+            "ticket_system.commands.track_dispatch_validate."
+            "check_acceptance_uc_alignment",
+            return_value=(False, "UC-1=DRIFT"),
+        ):
+            rc, out, _ = _run(_ticket(), project_root=tmp_path)
         assert rc == 1
-        assert "規則 4" in out
+        assert _lines(out)[-1] == "[WARN] 軟性警告：規則 5 違反，建議修正後派發"
+        assert sum(ln.startswith("  [WARN] 規則 5 ") for ln in _lines(out)) == 1
+
+    def _mixed_ticket(self, acceptance):
+        body = "## Context Bundle\n\n短內容\n\n## Next\n"
+        return _ticket(_body=body, acceptance=acceptance)
+
+    def test_info_plus_uc_warn_summary_lists_only_rule_5(self, tmp_path):
+        with patch(
+            "ticket_system.commands.track_dispatch_validate."
+            "check_acceptance_uc_alignment",
+            return_value=(False, "UC-1=DRIFT"),
+        ):
+            rc, out, _ = _run(self._mixed_ticket(["a", "b"]), project_root=tmp_path)
+        assert rc == 1
+        assert _lines(out)[-1] == "[WARN] 軟性警告：規則 5 違反，建議修正後派發"
+
+    def test_info_plus_uc_warn_plus_placeholder_summary_lists_only_4b(self, tmp_path):
+        with patch(
+            "ticket_system.commands.track_dispatch_validate."
+            "check_acceptance_uc_alignment",
+            return_value=(False, "UC-1=DRIFT"),
+        ):
+            rc, out, _ = _run(
+                self._mixed_ticket(["{feature_name} 完成", "b"]),
+                project_root=tmp_path,
+            )
+        assert rc == 2
+        assert _lines(out)[-1] == "[FAIL] 規則 4b 違反，視為硬性失敗"
+
+    def test_rule_2_threshold_boundary(self):
+        def body(n):
+            return "## Context Bundle\n\n" + "x" * n + "\n\n## Next\n"
+
+        assert check_content_length(body(49))[0] is False
+        assert check_content_length(body(50))[0] is True
+
+    def test_rule_2_length_counts_stripped_content(self):
+        padded_49 = "## Context Bundle\n\n   " + "x" * 49 + "   \n\n## Next\n"
+        padded_50 = "## Context Bundle\n\n   " + "x" * 50 + "   \n\n## Next\n"
+        assert check_content_length(padded_49)[0] is False
+        assert check_content_length(padded_50)[0] is True
+
+    def test_empty_where_files_hint_does_not_mention_rule_3(self, tmp_path):
+        _rc, out, _ = _run(_ticket(), project_root=tmp_path)
+        expected = (
+            "  [INFO] where.files 為空。若本 ticket 應修改檔案，"
+            "請確認 frontmatter where.files 已正確填寫（DOC 類 ticket 可忽略）"
+        )
+        assert expected in _lines(out)
+
+    def test_collect_validate_items_returns_5_without_rule_3(self, tmp_path):
+        from ticket_system.commands.track_dispatch_validate import (
+            collect_validate_items,
+        )
+
+        with patch("subprocess.run", side_effect=OSError("no doc")):
+            items = collect_validate_items(_ticket(), _GOOD_BODY, tmp_path, "X-1")
+        ids = [i.id for i in items]
+        assert len(ids) == 5
+        assert "validate.where-files-exist" not in ids

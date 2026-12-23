@@ -349,8 +349,8 @@ ticket track complete <票號> --as <執行者>                 # --as 申報執
 - **降低機率**：建票前先 `git fetch`。fetch 後，對方已推上 origin 的票號會被計入，不會再配到同號。
 - **撞號怎麼出現**：兩邊各自 commit 了同名的票檔，合併或 pull 時，該票檔出現 add/add 衝突（`both added`）。衝突只發生在票檔路徑上，內容是兩張不同的票。
 - **處置**：
-  1. 目前沒有改號的 CLI 路徑：`ticket migrate` 已不發新票號，版本無關的新票號格式會在後續的 major 處理。
-  2. 不要手動改號。改號會牽動 `children`、`parent_id`、`blockedBy`、`spawned_tickets` 與其他票內文的引用，手動處理不完整。兩張票都保留，回報到框架 issue tarrragon/claude#110，附上兩張票的內容。
+  1. 以 `ticket track rename <舊號> <新號>` 改號（先加 `--dry-run` 看影響範圍；只能換序號，版本前綴與波次不變）。`in_progress` 或已有 `feat/<票號>` 分支的票會被拒絕。
+  2. 不要手動改號。改號會牽動 `children`、`parent_id`、`blockedBy`、`spawned_tickets` 與其他票內文的引用，手動處理不完整。`rename` 被拒，或合併後才發現撞號而無法以 `rename` 處理時，兩張票都保留，回報到框架 issue tarrragon/claude#110，附上兩張票的內容。
   3. 合併時同一票檔路徑出現 add/add 衝突，先把其中一方的票檔內容另存成暫存檔，不覆寫任何一方，再處理合併。
 - **之後查舊號**：舊票號被留在 commit 訊息或對話紀錄裡時，以 `ticket track resolve <舊票號>` 查出現行票號。
 

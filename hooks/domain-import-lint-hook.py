@@ -8,6 +8,10 @@
 lib/domain/ 禁止 import data/ / presentation/ / flutter/ / riverpod。
 掛載於 PreToolUse:Bash（commit 時觸發），違反 exit 2 阻擋。
 
+事件層守衛 git-ref-transaction-content-guard.py 經
+`.claude/lib/commit_content_guards.py` 的 `_check_domain_import` 重用
+`match_forbidden_import`，只看該次提交新增的行，命中時印警告、不阻擋。
+
 2026-09-04 遷移至 hook_utils 統一日誌
 """
 
@@ -64,6 +68,11 @@ def classify_commit_command(command: str) -> Tuple[Optional[bool], Optional[str]
     return bool(invocations), None
 
 
+def match_forbidden_import(line: str) -> list[re.Pattern]:
+    """該行命中的 FORBIDDEN_PATTERNS；沒有命中時為空清單。"""
+    return [pattern for pattern in FORBIDDEN_PATTERNS if pattern.search(line)]
+
+
 def scan_domain_imports(project_root: str) -> list[str]:
     domain_path = Path(project_root) / DOMAIN_DIR
     if not domain_path.is_dir():
@@ -76,10 +85,9 @@ def scan_domain_imports(project_root: str) -> list[str]:
                 stripped = line.strip()
                 if not stripped.startswith("import"):
                     continue
-                for pattern in FORBIDDEN_PATTERNS:
-                    if pattern.search(stripped):
-                        rel = dart_file.relative_to(project_root)
-                        violations.append(f"  {rel}:{line_no}: {stripped}")
+                for _pattern in match_forbidden_import(stripped):
+                    rel = dart_file.relative_to(project_root)
+                    violations.append(f"  {rel}:{line_no}: {stripped}")
     return violations
 
 

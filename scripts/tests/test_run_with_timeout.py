@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -25,6 +26,8 @@ def _isolated_slot_dir(tmp_path, monkeypatch):
     stub = tmp_path / "orphan-none.py"
     stub.write_text("print('ORPHAN_SUMMARY matched=0 skipped=0 suspects=0 registered=0')")
     monkeypatch.setenv("CLAUDE_ORPHAN_SCRIPT", str(stub))
+    # 機器忙碌時替身啟動可能超過預設逾時而多印一行「查詢失敗」；逾時不是本檔受測行為
+    monkeypatch.setenv("CLAUDE_ORPHAN_QUERY_TIMEOUT", "30")
 
 
 STAND_IN_LIFETIME = 30  # 替身程序存活上限（秒），保證測試即使失敗也會自行收尾
@@ -110,30 +113,89 @@ def test_contrast_kill_direct_child_only_leaves_grandchild(stand_in):
     assert survivors, "變異版應遺留孫程序"
 
 
-def test_passthrough_exit_code_and_output():
+# 拖慢建立鎖目錄，使閘門自身的操作超過提示門檻（機器忙碌時的情形），不靠加壓機器重現
+SLOT_DELAY_SRC = """
+import os, time
+_real = os.makedirs
+def _slow(path, *args, **kwargs):
+    if str(path) == os.environ.get("CLAUDE_SLOT_LOCK_DIR"):
+        time.sleep(0.3)
+    return _real(path, *args, **kwargs)
+os.makedirs = _slow
+"""
+
+
+@pytest.fixture(params=[False, True], ids=["slot-fast", "slot-slow"])
+def slot_delay(request, tmp_path, monkeypatch):
+    """同一案例各跑一次：取得名額不延遲，與延遲到 stderr 多一行「取得名額，已等待」。"""
+    if request.param:
+        site = tmp_path / "slow-slot"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(SLOT_DELAY_SRC)
+        monkeypatch.setenv("PYTHONPATH", str(site))
+    return request.param
+
+
+SLOT_NOTICE = re.compile(r"^run-with-timeout: 取得名額，已等待 \d+\.\d 秒\n", re.MULTILINE)
+
+
+def _without_slot_notice(stderr: str) -> str:
+    """去掉名額閘門的提示行（整行相符，至多一行）；機器忙碌時會出現，不屬被測的錯誤訊息。"""
+    return SLOT_NOTICE.sub("", stderr, count=1)
+
+
+@pytest.mark.parametrize("slot_delay", [True], indirect=True, ids=["slot-slow"])
+def test_slot_delay_produces_wait_notice(slot_delay):
+    """延遲側確實印出提示行；印不出時，下列案例的延遲側等於沒測。
+
+    不延遲側不斷言沒有提示行：機器忙碌時同樣會出現。
+    """
+    res = subprocess.run([sys.executable, str(SCRIPT), "10", "--", sys.executable, "-c", "pass"],
+                         capture_output=True, text=True, timeout=20)
+    assert SLOT_NOTICE.search(res.stderr)
+
+
+def test_passthrough_exit_code_and_output(slot_delay):
     res = subprocess.run(
         [sys.executable, str(SCRIPT), "10", "--", sys.executable, "-c",
          "import sys;print('out');sys.stderr.write('err\\n');sys.exit(7)"],
         capture_output=True, text=True, timeout=20)
-    assert (res.returncode, res.stdout, res.stderr) == (7, "out\n", "err\n")
+    assert (res.returncode, res.stdout, _without_slot_notice(res.stderr)) == (7, "out\n", "err\n")
 
 
-def test_command_not_found_exit_127_single_line_message():
+def test_command_not_found_exit_127_single_line_message(slot_delay):
     res = subprocess.run(
         [sys.executable, str(SCRIPT), "5", "--", "no-such-command-for-run-with-timeout"],
         capture_output=True, text=True, timeout=20)
     assert res.returncode == 127
-    assert len(res.stderr.strip().splitlines()) == 1
-    assert "Traceback" not in res.stderr
+    _assert_single_line_no_traceback(res.stderr)
 
 
 def _assert_single_line_no_traceback(stderr: str) -> None:
-    assert len(stderr.strip().splitlines()) == 1
-    assert "Traceback" not in stderr
-    assert stderr.startswith("run-with-timeout:")
+    """錯誤訊息恰為一行且無 Traceback；名額提示行不計。"""
+    message = _without_slot_notice(stderr)
+    assert len(message.strip().splitlines()) == 1
+    assert "Traceback" not in message
+    assert message.startswith("run-with-timeout:")
+    assert not SLOT_NOTICE.search(message)  # 剩下的一行須是錯誤訊息，不是另一行提示
 
 
-def test_not_executable_file_exit_126_single_line_message(tmp_path):
+@pytest.mark.parametrize("stderr", [
+    "run-with-timeout: 找不到命令\n第二行\n",
+    "Traceback (most recent call last): x\n",
+    "run-with-timeout: Traceback (most recent call last)\n",
+    "",
+    "run-with-timeout: 取得名額，已等待 0.2 秒\n",
+], ids=["multi-line", "traceback", "prefixed-traceback", "empty", "second-notice"])
+def test_single_line_assertion_rejects_bad_output(stderr):
+    """正向對照：前面多了提示行時，不合格的錯誤訊息仍被擋下。"""
+    notice = "run-with-timeout: 取得名額，已等待 0.2 秒\n"
+    _assert_single_line_no_traceback(notice + "run-with-timeout: 找不到命令\n")
+    with pytest.raises(AssertionError):
+        _assert_single_line_no_traceback(notice + stderr)
+
+
+def test_not_executable_file_exit_126_single_line_message(tmp_path, slot_delay):
     target = tmp_path / "no-exec-bit"
     target.write_text("#!/bin/sh\nexit 0\n")
     target.chmod(0o644)
@@ -143,7 +205,7 @@ def test_not_executable_file_exit_126_single_line_message(tmp_path):
     _assert_single_line_no_traceback(res.stderr)
 
 
-def test_exec_format_error_exit_126_single_line_message(tmp_path):
+def test_exec_format_error_exit_126_single_line_message(tmp_path, slot_delay):
     """有執行權限但無 shebang 的文字檔：啟動失敗不屬找不到也不屬權限不足。"""
     target = tmp_path / "no-shebang"
     target.write_text("not a program\n")
@@ -324,7 +386,7 @@ def test_registry_remains_after_wrapper_sigkill(stand_in, tmp_path):
         assert _alive(pid)  # 群組存活，等待清理指令處理
 
 
-def test_unwritable_registry_does_not_affect_command_or_exit_code(tmp_path):
+def test_unwritable_registry_does_not_affect_command_or_exit_code(tmp_path, slot_delay):
     blocker = tmp_path / "file"
     blocker.write_text("x")
     reg = blocker / "sub"  # 父層是檔案，無法建立目錄
@@ -332,8 +394,7 @@ def test_unwritable_registry_does_not_affect_command_or_exit_code(tmp_path):
                           "print('ran');import sys;sys.exit(7)"],
                          capture_output=True, text=True, timeout=20, env=_env(reg))
     assert (res.returncode, res.stdout.strip()) == (7, "ran")
-    assert res.stderr.startswith("run-with-timeout:") and len(res.stderr.strip().splitlines()) == 1
-    assert "Traceback" not in res.stderr
+    _assert_single_line_no_traceback(res.stderr)
 
 
 def test_registry_filename_contains_wrapper_start_time(stand_in, tmp_path):

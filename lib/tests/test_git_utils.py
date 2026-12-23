@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from lib.git_utils import (
+    decode_git_text,
     get_current_branch,
     get_project_root,
     get_uncommitted_files,
@@ -27,6 +28,7 @@ from lib.git_utils import (
     is_allowed_branch,
     is_protected_branch,
     run_git_command,
+    run_git_command_bytes,
     run_with_graceful_timeout,
     TERMINATE_GRACE_SECONDS,
     find_target_repo,
@@ -71,6 +73,74 @@ class TestRunGitCommand(unittest.TestCase):
         success, output = run_git_command(["status"])
         self.assertFalse(success)
         self.assertIn("timed out", output)
+
+
+class TestRunGitCommandBytes:
+    """run_git_command_bytes：以 bytes 讀 git 輸出，二進位內容不拋解碼例外。"""
+
+    @staticmethod
+    def _git(args, cwd):
+        subprocess.run(["git"] + args, cwd=str(cwd), check=True, capture_output=True)
+
+    @pytest.fixture()
+    def png_repo(self, tmp_path):
+        repo = tmp_path / "r"
+        repo.mkdir()
+        self._git(["init", "-q"], repo)
+        self._git(["config", "user.email", "t@example.com"], repo)
+        self._git(["config", "user.name", "T"], repo)
+        (repo / "img.png").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe")
+        self._git(["add", "img.png"], repo)
+        self._git(["commit", "-q", "-m", "png"], repo)
+        return repo
+
+    def test_binary_returns_raw_bytes(self, png_repo):
+        ok, out = run_git_command_bytes(["show", ":img.png"], cwd=str(png_repo))
+        assert ok is True
+        assert out == b"\x89PNG\r\n\x1a\n\xff\xfe"
+
+    def test_run_git_command_still_fails_on_binary(self, png_repo):
+        """對照：同一輸入走文字版仍回 (False, ...)。"""
+        ok, _out = run_git_command(["show", ":img.png"], cwd=str(png_repo))
+        assert ok is False
+
+    def test_nonzero_exit_returns_str_and_stays_silent(self, png_repo, capsys):
+        ok, out = run_git_command_bytes(["show", "nonexistent-rev:img.png"], cwd=str(png_repo))
+        assert ok is False
+        assert isinstance(out, str) and out
+        assert capsys.readouterr().err == ""
+
+    def test_timeout_writes_command_and_path_to_stderr(self, png_repo, capsys):
+        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("git", 1)):
+            ok, out = run_git_command_bytes(["show", ":img.png"], cwd=str(png_repo))
+        assert ok is False
+        assert "timed out" in out
+        assert "[Error] git show :img.png 失敗" in capsys.readouterr().err
+
+    def test_generic_exception_writes_command_and_path_to_stderr(self, capsys):
+        with patch("subprocess.run", side_effect=RuntimeError("boom")):
+            ok, out = run_git_command_bytes(["diff", "--", "a.md"])
+        assert (ok, out) == (False, "boom")
+        assert "[Error] git diff -- a.md 失敗: boom" in capsys.readouterr().err
+
+    def test_decode_normalizes_like_text_version(self, png_repo):
+        """換行與檔尾處理須與 run_git_command 相同，否則守衛比對的行會改變。"""
+        (png_repo / "t.md").write_bytes(b"\xef\xbb\xbfa\r\nb\r\rc\n\n\n")
+        self._git(["-c", "core.autocrlf=false", "add", "t.md"], png_repo)
+        _ok, raw = run_git_command_bytes(["show", ":t.md"], cwd=str(png_repo))
+        _ok, text = run_git_command(["show", ":t.md"], cwd=str(png_repo))
+        assert decode_git_text(raw, "t.md") == text == "\ufeffa\nb\n\nc"
+
+    def test_git_not_found_message_matches_text_version(self):
+        with patch("subprocess.run", side_effect=FileNotFoundError):
+            assert run_git_command_bytes(["status"]) == (False, "git command not found")
+
+    def test_run_git_command_generic_exception_message_has_subcommand(self, capsys):
+        with patch("subprocess.run", side_effect=RuntimeError("boom")):
+            run_git_command(["show", ":x"])
+        err = capsys.readouterr().err
+        assert "[Error] git show 失敗: boom" in err
+        assert "git command failed" not in err
 
 
 class TestBranchFunctions(unittest.TestCase):

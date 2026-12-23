@@ -31,6 +31,7 @@
 | `summary` | 快速摘要 | 〈READ 操作〉 |
 | `query` | 查詢單一 Ticket | 〈READ 操作〉 |
 | `resolve` | 以舊票號（migrate 改號前）查出現行票號，依各票 `previous_ids`；找不到時 exit 1 | --help |
+| `rename` | 改號：只能換序號（版本前綴、波次、層級不變），連帶改子孫並改寫關聯欄位，舊號寫入 `previous_ids`；in_progress、已有 `feat/<票號>` 分支、同號有多個票檔、將被改寫的票檔有未提交內容者拒絕；`--dry-run` 只列預計改動 | --help |
 | `tree` | 顯示任務鏈樹狀結構 | 〈READ 操作〉 |
 | `list` | 列出 Tickets（支援狀態篩選） | 〈track list 子命令〉 |
 | `search` | 搜尋 Tickets（依 UC/Spec/Prop 引用或檔案路徑） | --help |
@@ -90,6 +91,8 @@
 | `hook-liveness` | 從 hook 檔路徑解析後查 `_liveness` 觸發記錄 | 〈track hook-liveness 子命令〉 |
 | `dispatch-validate` | 檢查 Context Bundle 自動填料合理性 | 〈track dispatch-validate 子命令〉 |
 | `dispatch-readiness` | 派發前認知負擔閾值與綜合就緒度檢查 | 〈track dispatch-readiness 子命令〉 |
+| `mark-prepared` | 驗證核對紀錄並標記實作票備妥，或清除標記 | `track-command-dispatch.md`〈track mark-prepared 子命令〉 |
+| `prepared-status` | 列出 pending 實作票的備妥狀態（唯讀） | `track-command-dispatch.md`〈track prepared-status 子命令〉 |
 | `depth` | 查詢嵌套深度與 `can_descend` 判定 | 〈track deps / depth 子命令〉 |
 | `sessions` | 列出同專案 pm-registry session 清單 | 〈track sessions 子命令〉 |
 | `activity` | 機械推導每張 in_progress 票的最後活動時間 | 〈track activity 子命令〉 |

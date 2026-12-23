@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.14.1（2026-12-23）— `/error-pattern add` 步驟 6b 的角色判定改為執行 `python3 .claude/lib/framework_role.py`，不再人工判讀 `CLAUDE.md` 的散文宣告；`unknown` 仍寫 NeedsContext 上報。需要同版框架 lib（`framework_role`）。
+
+**Version**: 1.14.0（2026-12-23）— `/error-pattern add` 新增步驟 6c〈讀者問句〉：記錄經驗時另問「讀者照文章重做，學得到嗎」，答是則以 teaching-sync 的 `submit --dry-run` 起草、取得用戶同意後送件；問句獨立於可攜性判定，不改變 pattern 去向；teaching-sync 未安裝時略過。細節在 `references/add-details.md`〈讀者問句〉。為留在 5000 tokens 內，步驟 7 的〈佔位檔的 severity 兩面〉〈非 POSIX 降級〉兩段逐字外移到同檔，正文留指向句。
+
 **Version**: 1.13.3（2026-12-22）— `lib/upstream_status.py` 的 `classify` 在上游樹不是目錄時拋 `FileNotFoundError`（原本回空索引，本地 pattern 全數誤列待回報）；`references/upstream-status.md` 補該行為。
 
 **Version**: 1.13.2（2026-12-09）— 索引讀取端改指 `INDEX.md`（README 分檔後索引表已搬至 INDEX.md）：`lib/intake_draft.py` 讀 INDEX.md 的索引列；`SKILL.md` 步驟 8 與 `references/add-details.md`〈多線並行〉等敘述改以 INDEX.md 描述索引與 `merge=union`。行為無其他變更。

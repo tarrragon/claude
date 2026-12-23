@@ -2,7 +2,7 @@
 name: version-bootstrap
 description: "版本規劃波 orchestrator：把版本提案展開成可執行的 ticket，中間不漏教學比對。依序走提案清單與依賴檢查、spec、domain map、資料契約、教學比對、UC、地基波（僅 UI 版本）、紅燈測試、匯總建票；每步有 checkpoint，PM 確認才前進。觸發詞：規劃波、版本啟動、bootstrap、提案展開、建票、地基波。Do NOT use for 決定票屬於哪一版（用 version-sequencing）或地基逐維度盤點（用 foundation-design）。"
 metadata:
-  version: 1.10.0
+  version: 1.12.1
   category: engineering-workflow
 ---
 
@@ -38,6 +38,7 @@ metadata:
 
 | 什麼時候讀 | 檔案 | 涵蓋 |
 |---|---|---|
+| 正在執行 Step 1／2.5／2.6／3／4.5／6，需要命令、填寫項目或依賴編排 | `references/step-details.md` | 每步一節，只讀當下那一步 |
 | 決定把某個提案移到別的版本（不論理由，含 Step 1 依賴檢查報 `[WARNING]`） | `references/version-shift-sop.md` | 契約掃描、契約鎖定點確認、硬耦合分級、定形票建立、教學比對、交叉標記六步；契約檔案界定三問；硬耦合三類判斷準則 |
 | Step 2／4.5／5／6 的判準允許分歧、需要具體範例校準（UI 類判別、三項前置的「存在」判準、地基波依賴編排、兩軸測試交集去重、GREEN 票粒度、並行安全的共用檔案） | `examples/v02-walkthrough.md` | 對應步驟的三段鏈式範例（【輸入】【產出】【驗證】），亦可作九步流程的假想演練 |
 | 不確定某件事該由本 skill 還是相鄰資產（`foundation-design`／`version-sequencing`／`ux-design-evaluation`／`component-contract-design`／`dart-style-guardian`）處理 | `references/adjacent-assets-boundary.md` | 被本 skill 呼叫的工具清單；與本 skill 對接的規劃層 skill 交界表 |
@@ -75,7 +76,7 @@ doc list proposals  # 確認提案狀態
 uv run .claude/skills/version-bootstrap/scripts/check_proposal_dependencies.py --version <version>
 ```
 
-腳本讀 `docs/proposals-tracking.yaml` 各提案的 `depends_on` 欄位（選填，list of str，元素為本提案依賴的前置提案 id）比對 `target_version` 排序。欄位格式權威來源（含專案未採用 doc skill 時的腳本行為）與此檢查為何在 Step 1 就位的動機案例，見 `references/step-rationale.md`〈Step 1：跨提案依賴檢查腳本〉。輸出 `[WARNING]` 時，PM 必須在本 Checkpoint 前二擇一處理：(1) 把依賴提案移入本版或更早版本一起排入，(2) 把本提案移至依賴提案完成之後的版本。
+腳本讀的欄位與格式見 `references/step-details.md`〈Step 1：列出提案清單〉。輸出 `[WARNING]` 時，PM 必須在本 Checkpoint 前二擇一處理：(1) 把依賴提案移入本版或更早版本一起排入，(2) 把本提案移至依賴提案完成之後的版本。
 
 **選 (2) 移版時不得整包搬走**：提案在本版可能已留下 schema／DDL／契約級的殘留耦合，必須先盤點並在本版定形，否則兩個提案沒有真正解耦。六步盤點程序見 `references/version-shift-sop.md`。
 
@@ -123,29 +124,9 @@ doc batch-init --proposals PROP-XXX,PROP-YYY --domain <domain>
 
 **時機**：spec FR 填完後、測試設計前。為什麼這一步不能省見 `references/step-rationale.md`〈Step 2.5〉。
 
-**動作**：用 doc skill 的 domain-map-template 為每個 domain 產出 domain map（多 domain 專案放 domain 子目錄，單 domain 專案放 `docs/` 根層）：
-
-```bash
-# 多 domain 專案：放對應 domain 子目錄
-cp .claude/skills/doc/templates/domain-map-template.md docs/spec/{domain}/domain-map.md
-# 單 domain 專案：放 docs/ 根層
-cp .claude/skills/doc/templates/domain-map-template.md docs/domain-map.md
-```
-
-**PM 工作**：依模板從 spec FR 反推 bundle 邊界（切分判準見 `.claude/methodologies/domain-bundle-mapping-methodology.md`）——界定 aggregate / kernel / read-model 分類、依賴方向 DAG（**用實際 import 鏈驗證，不憑心智模型宣告**——如 `grep -rn "import.*<lower_layer>" lib/<domain_dir>/` 或 codegraph callers，確認 import 集合不含被禁層）、每 bundle 的目標路徑與測試層、FR→bundle 全覆蓋表。
-
-**產出或更新語意**：saas 起手的版本，saas Stage 1/2 的 DDD 切分已餵入 domain map 的產出端，本步驟將其精修為層/依賴/測試 map；非 saas 起手（提案 / handoff 起手）則從模板新建。
-
-**被誰消費**：Step 5 測試設計依 domain map 逐 bundle 決定測試層（domain unit / data repository / presentation widget）；Step 6 建票依 domain / data / presentation 分層切分。
+**動作**：用 doc skill 的 domain-map-template 為每個 domain 產出或更新 domain map，從 spec FR 反推 bundle 邊界與依賴方向。命令、放置路徑、填寫項目、下游消費者，以及重驗的命令與通過判準，見 `references/step-details.md`〈Step 2.5：Domain 規劃〉。
 
 **重驗 doc validate**：domain map 建好後，對本版每份 spec 與已存在的 UC 重跑 `doc validate`（本版新建的 UC 在 Step 4 才產出，不在本步驟範圍）。Step 2 時語料還沒有 domain map，domain 引用宣告必為略過；這裡是該檢查首次能執行的時點，理由見 `references/step-rationale.md`〈Step 2.5〉。
-
-```bash
-doc validate SPEC-{NNN}   # 本版每份 spec 各跑一次
-doc validate UC-{NN}      # 本版已存在的 UC 各跑一次
-```
-
-通過判準：結束碼為 0；非 data-contract 的 spec 與 UC 另須在輸出列有「通過: domain 引用宣告」（不是「略過」或「未驗證」）。data-contract spec 的通過輸出只印章節 schema 結果，以結束碼為準。結束碼 3 代表全部適用檢查仍被略過，通常是 domain map 未被語料讀到，修正後重跑；結束碼 1 依輸出列出的檔案與欄位修正 spec 或 domain map。
 
 **Checkpoint**：每個 domain 有 domain map；依賴方向底線經 import 鏈驗證；spec 全部 FR 在 FR→bundle 覆蓋表有歸屬（含標為非 domain 的 presentation / data FR）；本版每份 spec 與已存在的 UC 重跑 `doc validate`，domain 引用宣告列為通過且結束碼為 0。
 
@@ -155,18 +136,7 @@ doc validate UC-{NN}      # 本版已存在的 UC 各跑一次
 
 **時機**：spec FR 與 domain map 完成後、紅燈測試設計前。為什麼這一步不能省見 `references/step-rationale.md`〈Step 2.6〉。
 
-**動作**：先依 `.claude/methodologies/data-layer-contract-methodology.md` 第 2 節兩正交旗標（契約文件 / migration 治理）判定（本步驟不複寫判準內容，僅引用）。**兩旗標皆否時，僅維持 schema 約束 + DDL 註解即為合法終態，本步驟到此結束**（合法跳過文件產出，非偷懶）。任一旗標為要時，cp 模板產出：
-
-```bash
-# 沿用 SPEC-NNN 編號體系，subdomain 固定為 data-contract
-cp .claude/skills/doc/templates/data-contract-template.md docs/spec/{domain}/{name}-data-contract.md
-```
-
-**消費來源**：spec FR 列表（欄位語意/值域）+ domain map data 層（§3 Bundle 界定表 Infrastructure/data 列的「資料契約文件引用連結」欄）。
-
-**PM 工作**：依模板填寫 A 區（邏輯契約，DB-agnostic）與 B 區（實作綁定，DB-specific），完成後執行 `doc query <SPEC-ID>` 做 doc CLI 驗證——確認 frontmatter 有效、文件可被查詢發現。
-
-**被誰消費（feed Step 5）**：每條契約條目（不變式/欄位語意/邊界行為）登錄至 `docs/traceability.yaml` 第三軸 `data_contract_tests`；Step 5 派發 sage 時一併帶入此軸，供測試設計逐條盤點覆蓋缺口，避免資料層規則只靠「剛好被某測試涵蓋」被動覆蓋。
+**動作**：先依 `.claude/methodologies/data-layer-contract-methodology.md` 第 2 節兩正交旗標（契約文件 / migration 治理）判定（本步驟不複寫判準內容，僅引用）。**兩旗標皆否時，僅維持 schema 約束 + DDL 註解即為合法終態，本步驟到此結束**（合法跳過文件產出，非偷懶）。任一旗標為要時，依模板產出資料契約文件，並把每條契約條目登錄至 `docs/traceability.yaml` 第三軸 `data_contract_tests`；命令、消費來源與填寫項目見 `references/step-details.md`〈Step 2.6：資料契約產出〉。
 
 **Checkpoint**：兩旗標已判定並記錄理由（含合法跳過情形）；旗標=要時，資料契約文件已產出且 `doc query` 查詢成功；`traceability.yaml` 第三軸 `data_contract_tests` 已初始化，每條契約條目的 `contract_ref`／`description`（schema 必要欄位）皆已填齊。`tests` 依 `tracking_schema.py` 的 `data_contract_entry_optional` 屬選填欄位，測試設計要到 Step 5 才進行，本步驟合法留空，不視為 TODO 佔位——測試對應是否補齊的判準移至 Step 5 Checkpoint。
 
@@ -189,7 +159,7 @@ cp .claude/skills/doc/templates/data-contract-template.md docs/spec/{domain}/{na
 
 **前置**：確認 CLAUDE.md 是否含「教學模組對應表」章節。
 - 有此表且列出對應模組 → 依下方 PM 工作處理維度 4 掃描結果
-- 無此表（專案未採用教學對應慣例，或本版無 blog 教學內容）→ `/spec validate` 依其既有降級條款（`spec` skill〈維度 4 教學一致性掃描說明〉）自動跳過維度 4，輸出「維度 4 skipped：無教學模組對應表」，不計入失敗；本步驟以該輸出作為 Checkpoint 通過依據，不需額外處理
+- 無此表 → 維度 4 自動跳過，不計入失敗；依據見 `references/step-details.md`〈Step 3：教學比對〉
 
 **PM 工作**（CLAUDE.md 有教學模組對應表時）：
 - 偏移（高/中）：對齊教學設計或先在 blog 補完
@@ -223,9 +193,9 @@ cp .claude/skills/doc/templates/data-contract-template.md docs/spec/{domain}/{na
 | 3.5（銜接，不計入四塊） | 元件契約 | L3 元件庫章節補齊逐元件元件契約欄位表與容器條目（程序見 `component-contract-design` skill，判準見方法論〈元件契約判準〉）；checkpoint 為該 skill 的〈契約齊全的定義〉 |
 | 4 | 元件庫實作 | 集中元件庫（套 token + i18n + UX 反應，依契約實作），barrel 匯出 |
 
-**PM 工作**：為四塊各建實作票，另為元件契約銜接步驟建 DOC 票——唯 i18n 與 design-system 可並行，其餘依順序表預設相依（UX 審查因此以兩者為 `blockedBy`）；元件契約依賴 UX 審查，經此鏈已含 i18n／design-system（見 `references/step-rationale.md`〈元件契約遞移依賴〉）；元件庫依賴前三塊與元件契約為 `blockedBy`。順序與依賴依方法論〈地基波 build 順序〉，本 skill 不重複判準只做 orchestration。
+**PM 工作**：為四塊各建實作票，另為元件契約銜接步驟建 DOC 票；各票的 `blockedBy` 編排見 `references/step-details.md`〈Step 4.5：地基波〉。
 
-**Checkpoint**：UI 版本的 i18n / design-system / UX 審查 / 元件庫四塊實作完成並測試綠（元件契約銜接步驟以 `component-contract-design` skill 的〈契約齊全的定義〉為完成判準，是元件庫實作的前置條件）；非 UI 版本略過本步驟（比照 Step 2 UI 判別）。
+**Checkpoint**：UI 版本的 i18n / design-system / UX 審查 / 元件庫四塊實作完成並測試綠（元件契約銜接步驟的完成判準是契約齊全且通過規格條目完成判準，前者見 `component-contract-design` skill 的〈契約齊全的定義〉，後者見 `references/set-level-checks.md`；它是元件庫實作的前置條件）；非 UI 版本略過本步驟（比照 Step 2 UI 判別）。
 
 ---
 
@@ -260,17 +230,13 @@ cp .claude/skills/doc/templates/data-contract-template.md docs/spec/{domain}/{na
 - W2/W3：GREEN 實作票（每個 spec FR 或功能模組 1 張，分組依據見 `references/step-rationale.md`〈GREEN 票分組依據〉）
 - W4：驗收票（E2E + Phase 4）
 
-**建票來源**：
-- spec FR 列表 → IMP ticket
-- Phase 2 紅燈規格 → 確認 ticket 粒度（每張 ticket 的紅燈數）
-- UC 場景 → 整合測試 ticket
-- domain map bundle 分層 → 按 domain / data / presentation 切分實作票，並依 domain map §5「對實作票切分指引」對齊各票的層歸屬與依賴方向底線
+建票來源（spec FR、紅燈規格、UC 場景、domain map 各對應哪種票）見 `references/step-details.md`〈Step 6：匯總建票〉。
 
-**PM 工作**：確認 Wave 分配、並行安全（共用檔案需整合票，歸屬後其餘票不得直接修改，見 `.claude/pm-rules/task-splitting.md`〈拆分後檢查清單〉B 檔案所有權）。
+**PM 工作**：確認 Wave 分配、並行安全（共用檔案需整合票，歸屬後其餘票不得直接修改，見 `.claude/pm-rules/task-splitting.md`〈拆分後檢查清單〉B 檔案所有權）。本步建出的實作票在選入後、凍結前，依〈實作票備妥標準〉（`.claude/references/implementation-ticket-readiness.md`）逐項核對。
 
 **票的關係**：建為本版根票，不用 `--parent` 掛在規劃票下（見 `references/step-rationale.md`〈規劃波票的關係〉）。
 
-**Checkpoint**：所有 ticket 建立完成，Wave 分配確認。
+**Checkpoint**：所有 ticket 建立完成，Wave 分配確認；依 `references/set-level-checks.md` 核對，規格條目皆完成，條文對承接票對照表沒有空格。
 
 ---
 

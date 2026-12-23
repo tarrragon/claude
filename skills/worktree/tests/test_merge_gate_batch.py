@@ -174,6 +174,39 @@ class TestBatchChain:
         assert out.ok and dropped == ["feat/t2"]
 
 
+class TestBatchStatePollution:
+    HOOK_TEST = ".claude/hooks/tests/test_h.py"
+    FOO_TEST = ".claude/skills/foo/tests/test_foo.py"
+
+    def test_bisect_rejects_polluter_and_lands_innocent(self, repo):
+        """鏈尾因狀態污染判紅後對半：污染票被退、無辜票合入（真 MergeGate，假套件執行器）。"""
+        ini = '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+        for rel, text in ((".claude/hooks/pyproject.toml", ini), (self.HOOK_TEST, "base\n"),
+                          (".claude/skills/foo/pyproject.toml", ini), (self.FOO_TEST, "base\n")):
+            commit_file(repo, rel, text, f"base {rel}")
+        make_branch(repo, "feat/polluter", [self.HOOK_TEST])
+        make_branch(repo, "feat/innocent", [self.FOO_TEST])
+        writes = []
+
+        def run(argv, cwd):
+            is_foo = any(".claude/skills/foo" in part for part in argv)
+            if not is_foo and (Path(cwd) / self.HOOK_TEST).read_text() == "feat/polluter\n":
+                writes.append(cwd)
+                state = repo / ".claude/state/polluted.json"
+                state.parent.mkdir(parents=True, exist_ok=True)
+                state.write_text(json.dumps({"run": len(writes)}))  # 每次內容不同，重跑仍看得出變動
+            return 0, "1 passed in 0.1s"
+
+        refused = []
+        out = mc.merge_branch_cas("feat/polluter", repo=str(repo),
+                                  pre_merge_check=mg.MergeGate(str(repo), run, periodic=None),
+                                  batch=hooks_for(repo, ["feat/innocent"], refused=refused))
+        landed = {rel: git(repo, "show", f"main:{rel}") for rel in (self.HOOK_TEST, self.FOO_TEST)}
+        assert landed == {self.HOOK_TEST: "base", self.FOO_TEST: "feat/innocent"}, (out, refused)
+        assert not out.ok and "polluted.json" in out.error
+        assert refused == []
+
+
 def add_waiter(slots, seq, pid, branch, sha, repo, **over):
     info = {"pid": pid, "command": ["merge-gate", branch], "estimate": 10.0, "arrived": "x",
             "repo": str(repo.resolve()), "branch": branch, "branch_sha": sha, "target": "main",
@@ -412,3 +445,281 @@ class TestSyncRangePerSegment:
         for old, new in calls:  # 每段範圍都不含外部 commit 的檔
             changed = git(repo, "diff-tree", "-r", "--name-only", old, new).splitlines()
             assert "ext/x.txt" not in changed
+
+
+# ---------- 未判定：卡住與總時長逾時不是紅燈，不對半、不歸咎任何一張票 ----------
+
+def undetermined_check(calls, undetermined_from=1, red_files=()):
+    """第 undetermined_from 次檢查起回未判定；之前依 red_files 判紅或綠。"""
+    def check(commit, ref, old, attempt):
+        calls.append(commit)
+        if len(calls) >= undetermined_from:
+            return mc.CheckResult(False, f"{mc.UNDETERMINED_MARKER} [hooks] 無輸出卡住", undetermined=True)
+        for f in red_files:
+            shown = subprocess.run(["git", "show", f"{commit}:{f}"], capture_output=True, text=True).stdout
+            if shown.strip() != "base":
+                return mc.CheckResult(False, f"[hooks] 全套件紅燈（exit 1），失敗項：{f}")
+        return mc.CheckResult(True)
+    return check
+
+
+def four_branches(repo):
+    for i in (1, 2, 3, 4):
+        make_branch(repo, f"feat/t{i}", [f"lib/f{i}.txt"])
+
+
+class TestUndeterminedBatch:
+    def test_hung_batch_is_not_bisected_and_nobody_is_refused_or_written(self, repo):
+        four_branches(repo)
+        calls, refused = [], []
+        before = git(repo, "rev-parse", "main")
+        out = mc.merge_branch_cas("feat/t1", repo=str(repo), pre_merge_check=undetermined_check(calls),
+                                  batch=hooks_for(repo, ["feat/t2", "feat/t3", "feat/t4"], refused=refused))
+        assert not out.ok and out.error.startswith(mc.UNDETERMINED_MARKER)
+        assert len(calls) == 1  # 套件只跑一次，沒有對半重跑
+        assert git(repo, "rev-parse", "main") == before
+        assert [b for b, _ in refused] == ["feat/t2", "feat/t3", "feat/t4"]
+        assert all(r.startswith(mc.UNDETERMINED_MARKER) for _, r in refused)
+
+    def test_contrast_red_chain_is_still_bisected(self, repo):
+        """對照：同情境改為紅燈，仍對半（檢查次數多於 1）並只拒絕壞票。"""
+        four_branches(repo)
+        calls, refused = [], []
+        out = mc.merge_branch_cas("feat/t1", repo=str(repo),
+                                  pre_merge_check=counting_check(calls, red_files=["lib/f3.txt"]),
+                                  batch=hooks_for(repo, ["feat/t2", "feat/t3", "feat/t4"], refused=refused))
+        assert out.ok and len(calls) > 1
+        assert [b for b, _ in refused] == ["feat/t3"]
+
+    def test_hang_during_bisect_keeps_written_prefix_and_leaves_rest_undetermined(self, repo):
+        four_branches(repo)
+        calls, refused = [], []
+        # 第 1 次（鏈尾）紅燈、第 2 次（前綴 t1+t2）綠燈寫入、第 3 次卡住
+        state = {"n": 0}
+
+        def check(commit, ref, old, attempt):
+            state["n"] += 1
+            calls.append(commit)
+            if state["n"] == 1:
+                return mc.CheckResult(False, "[hooks] 全套件紅燈（exit 1），失敗項：x")
+            if state["n"] == 2:
+                return mc.CheckResult(True)
+            return mc.CheckResult(False, f"{mc.UNDETERMINED_MARKER} [hooks] 無輸出卡住", undetermined=True)
+
+        out = mc.merge_branch_cas("feat/t1", repo=str(repo), pre_merge_check=check,
+                                  message="Merge feat/t1 (T-feat/t1)",
+                                  batch=hooks_for(repo, ["feat/t2", "feat/t3", "feat/t4"], refused=refused))
+        assert out.ok and state["n"] == 3
+        assert sorted(merge_subjects(repo)) == ["Merge feat/t1 (T-feat/t1)", "Merge feat/t2 (T-feat/t2)"]
+        assert [b for b, _ in refused] == ["feat/t3", "feat/t4"]
+        assert all(r.startswith(mc.UNDETERMINED_MARKER) for _, r in refused)
+
+    def test_leader_hang_alone_is_undetermined_without_retry(self, repo):
+        make_branch(repo, "feat/t1", ["lib/f1.txt"])
+        calls = []
+        out = mc.merge_branch_cas("feat/t1", repo=str(repo), pre_merge_check=undetermined_check(calls))
+        assert not out.ok and out.error.startswith(mc.UNDETERMINED_MARKER)
+        assert len(calls) == 1 and out.attempts == 1
+
+    def test_flag_alone_marks_reason(self, repo):
+        """檢查端只設旗標、理由沒帶標記時，合併流程補上標記。"""
+        make_branch(repo, "feat/t1", ["lib/f1.txt"])
+        out = mc.merge_branch_cas("feat/t1", repo=str(repo),
+                                  pre_merge_check=lambda *_a: mc.CheckResult(False, "卡住了", undetermined=True))
+        assert out.error.startswith(mc.UNDETERMINED_MARKER) and "卡住了" in out.error
+
+    def test_result_labels(self):
+        marked = f"{mc.UNDETERMINED_MARKER} [hooks] 無輸出卡住"
+        assert mg.gate_result_label(marked) == mg.GATE_UNDETERMINED == "未判定"
+        assert mg.gate_result_label(f"[暫停] x\n{mc.UNDETERMINED_MARKER} [hooks] 全套件逾時（3600 秒）") == "未判定"
+        assert mg.gate_result_label("[hooks] 等待本機名額逾時，全套件未執行") == mg.GATE_TIMEOUT  # 125 不變
+        assert mg.gate_result_label("[hooks] 全套件紅燈（exit 1）") == mg.GATE_RED
+
+
+HOOK_TEST = ".claude/hooks/tests/test_h.py"
+
+
+def hook_repo(repo):
+    ini = '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+    for rel, text in ((".claude/hooks/pyproject.toml", ini), (HOOK_TEST, "base\n")):
+        commit_file(repo, rel, text, f"base {rel}")
+
+
+def hung_outcome(text="a/t.py::test_slow "):
+    outcome = mg.SuiteOutcome(mg.HANG_RC, text, 301.0)
+    outcome.hung, outcome.process_snapshot = True, "pid ppid pgid"
+    return outcome
+
+
+class TestUndeterminedThroughGate:
+    @pytest.fixture(autouse=True)
+    def clean_env(self, monkeypatch):
+        monkeypatch.delenv(mg.SILENCE_ENV, raising=False)
+        monkeypatch.delenv(mg.BATCH_MAX_ENV, raising=False)
+
+    def merge(self, repo, gate, branch="feat/hung", **kw):
+        gate.batch_hooks(branch, "main")  # 登記分支名，供理由附單獨重送指令
+        return mc.merge_branch_cas(branch, repo=str(repo), pre_merge_check=gate, **kw)
+
+    def test_hung_suite_gives_undetermined_with_resend_command(self, repo):
+        hook_repo(repo)
+        make_branch(repo, "feat/hung", [HOOK_TEST])
+        calls = []
+        gate = mg.MergeGate(str(repo), lambda a, c: calls.append(a) or hung_outcome(), periodic=None)
+        out = self.merge(repo, gate)
+        assert not out.ok and out.error.startswith(mc.UNDETERMINED_MARKER)
+        assert "以原參數重送：MERGE_GATE_BATCH_MAX=1 worktree merge <原參數>" in out.error
+        assert "--branch" not in out.error  # 改用 --branch 會略過票狀態檢查並丟掉 --pre-acceptance 與 --message
+        assert len(calls) == 1
+        assert mg.gate_result_label(out.error) == mg.GATE_UNDETERMINED
+
+    def test_gate_returns_flag_not_just_text(self, repo):
+        hook_repo(repo)
+        make_branch(repo, "feat/hung", [HOOK_TEST])
+        gate = mg.MergeGate(str(repo), lambda a, c: hung_outcome(), periodic=None)
+        branch_sha = sha_of(repo, "feat/hung")
+        commit = git(repo, "commit-tree", f"{branch_sha}^{{tree}}", "-p", "main", "-p", branch_sha, "-m", "m")
+        result = gate(commit, "refs/heads/main", git(repo, "rev-parse", "main"), 1)
+        assert result.passed is False and result.undetermined is True
+
+    def test_total_timeout_124_is_undetermined_too(self, repo):
+        hook_repo(repo)
+        make_branch(repo, "feat/slow", [HOOK_TEST])
+        gate = mg.MergeGate(str(repo), lambda a, c: (124, "step 9\n"), periodic=None)
+        out = self.merge(repo, gate, "feat/slow")
+        assert out.error.startswith(mc.UNDETERMINED_MARKER) and "step 9" in out.error
+        assert mg.gate_result_label(out.error) == mg.GATE_UNDETERMINED
+
+    def test_red_and_slot_timeout_are_not_undetermined(self, repo):
+        hook_repo(repo)
+        make_branch(repo, "feat/red", [HOOK_TEST])
+        red = self.merge(repo, mg.MergeGate(str(repo), lambda a, c: (1, "FAILED x::y\n1 failed"), periodic=None),
+                         "feat/red")
+        assert not red.error.startswith(mc.UNDETERMINED_MARKER)
+        assert mg.gate_result_label(red.error) == mg.GATE_RED
+        wait = self.merge(repo, mg.MergeGate(str(repo), lambda a, c: (125, ""), periodic=None), "feat/red")
+        assert not wait.error.startswith(mc.UNDETERMINED_MARKER)
+        assert mg.gate_result_label(wait.error) == mg.GATE_TIMEOUT
+
+    def test_state_pollution_with_hang_is_red_not_undetermined(self, repo):
+        hook_repo(repo)
+        make_branch(repo, "feat/polluter", [HOOK_TEST])
+
+        def run(argv, cwd):
+            state = repo / ".claude/state/polluted.json"
+            state.parent.mkdir(parents=True, exist_ok=True)
+            state.write_text("{}")
+            return hung_outcome()
+
+        gate = mg.MergeGate(str(repo), run, periodic=None)
+        gate.batch_hooks("feat/polluter", "main")
+        sha = sha_of(repo, "feat/polluter")
+        commit = git(repo, "commit-tree", f"{sha}^{{tree}}", "-p", "main", "-p", sha, "-m", "m")
+        result = gate(commit, "refs/heads/main", git(repo, "rev-parse", "main"), 1)
+        assert result.passed is False and result.undetermined is False
+        assert "polluted.json" in result.reason
+        assert not any(ln.startswith(mc.UNDETERMINED_MARKER) for ln in result.reason.splitlines())
+
+    def test_leader_already_written_gets_no_count_and_no_note(self, repo):
+        """對半途中才未判定、領導者已在綠燈前綴寫入：不替已合入的分支累加次數或寫處置段。"""
+        hook_repo(repo)
+        make_branch(repo, "feat/hung", [HOOK_TEST])
+        git(repo, "merge", "--no-ff", "-m", "Merge feat/hung", "feat/hung")  # 領導者已寫入
+        git(repo, "checkout", "-b", "feat/other", "main")
+        commit_file(repo, ".claude/hooks/tests/test_h2.py", "x\n", "other")
+        git(repo, "checkout", "main")
+        gate = mg.MergeGate(str(repo), lambda a, c: hung_outcome(), periodic=None)
+        gate.batch_hooks("feat/hung", "main")
+        sha = sha_of(repo, "feat/other")
+        commit = git(repo, "commit-tree", f"{sha}^{{tree}}", "-p", "main", "-p", sha, "-m", "m")
+        result = gate(commit, "refs/heads/main", git(repo, "rev-parse", "main"), 1)
+        assert result.undetermined is True and mg.UNDETERMINED_NOTE_HEAD.strip() not in result.reason
+        counts = repo / mg.UNDETERMINED_BRANCH_FILE
+        assert not counts.exists() or "feat/hung" not in counts.read_text()
+
+    def test_check_exception_text_with_marker_line_is_not_undetermined(self, repo):
+        make_branch(repo, "feat/t1", ["lib/f1.txt"])
+
+        def boom(*_a):
+            raise RuntimeError(f"壞掉了\n{mc.UNDETERMINED_MARKER} 偽造")
+        out = mc.merge_branch_cas("feat/t1", repo=str(repo), pre_merge_check=boom)
+        assert not out.ok and not mc.is_undetermined(out.error)
+
+    def test_batch_follower_gets_undetermined_verdict_not_refusal(self, repo, tmp_path):
+        """領導者的批次未判定：跟隨者的裁決檔寫入未判定理由，不寫成被拒的紅燈。"""
+        import os
+        slots = tmp_path / "slots"
+        make_branch(repo, "feat/f", ["lib/f1.txt"])
+        leader = mg.MergeGate(str(repo), lambda a, c: (0, "ok"), periodic=None)
+        item = mc.BatchItem("feat/f", sha_of(repo, "feat/f"), "m", {"pid": os.getpid(), "key": "k1"})
+        leader.batch_id = "b1"
+        leader._refuse(item, f"{mc.UNDETERMINED_MARKER} [hooks] 無輸出卡住")
+        verdict = slot_gate.read_sidecar(str(slots), "verdict", os.getpid(), "k1")
+        assert verdict["reason"].startswith(mc.UNDETERMINED_MARKER)
+        assert verdict["result"] == mg.GATE_UNDETERMINED
+
+
+class TestResendAndConsecutive:
+    @pytest.fixture(autouse=True)
+    def clean_env(self, monkeypatch):
+        monkeypatch.delenv(mg.BATCH_MAX_ENV, raising=False)
+        monkeypatch.delenv(mg.SILENCE_ENV, raising=False)
+
+    def test_batch_max_one_waiter_registers_no_batch_fields(self, repo, monkeypatch):
+        make_branch(repo, "feat/f", ["lib/f1.txt"])
+        gate = gate_for(repo)
+        assert gate.queue_extra("feat/f", "main", None)["branch"] == "feat/f"  # 對照：未設時登錄
+        monkeypatch.setenv(mg.BATCH_MAX_ENV, "1")
+        solo = gate_for(repo)
+        assert solo.queue_extra("feat/f", "main", None) is None
+        assert solo._own is not None  # 自己的已落地偵測不受影響
+
+    def test_waiter_with_batch_fields_is_collected(self, repo, sleepers, tmp_path):
+        """對照：未設 MERGE_GATE_BATCH_MAX 的排隊者欄位齊全，會被領導者收入。"""
+        make_branch(repo, "feat/lead", ["lib/f1.txt"])
+        make_branch(repo, "feat/w", ["lib/f2.txt"])
+        gate = gate_for(repo)
+        with gate.hold("feat/lead", "main"):
+            add_waiter(tmp_path / "slots", 900, sleeper(sleepers), "feat/w", sha_of(repo, "feat/w"), repo)
+            assert [i.branch for i in gate.collect_batch("feat/lead", "main")] == ["feat/w"]
+
+    def test_waiter_without_batch_fields_is_not_collected(self, repo, sleepers, tmp_path):
+        """MERGE_GATE_BATCH_MAX=1 者的排隊檔沒有批次欄位（queue_extra 回 None），不被領導者收入。"""
+        make_branch(repo, "feat/lead", ["lib/f1.txt"])
+        make_branch(repo, "feat/w", ["lib/f2.txt"])
+        gate = gate_for(repo)
+        with gate.hold("feat/lead", "main"):
+            pid = sleeper(sleepers)
+            (tmp_path / "slots" / f"queue-{900:012d}-{pid}.json").write_text(
+                json.dumps({"pid": pid, "command": ["merge-gate", "feat/w"], "estimate": 10.0, "arrived": "x"}))
+            assert gate.collect_batch("feat/lead", "main") == []
+
+    def refuse(self, repo, branch="feat/x", sha=None, tmp_pid=4242):
+        gate = gate_for(repo)
+        item = mc.BatchItem(branch, sha or sha_of(repo, "feat/x"), "m", {"pid": tmp_pid, "key": "k"})
+        gate.batch_id = "b1"
+        gate._refuse(item, f"{mc.UNDETERMINED_MARKER} [hooks] 無輸出卡住")
+        return slot_gate.read_sidecar(slot_gate.slot_dir(), "verdict", tmp_pid, "k")["reason"]
+
+    def test_second_consecutive_undetermined_suggests_checking_the_branch(self, repo):
+        make_branch(repo, "feat/x", ["lib/f1.txt"])
+        first = self.refuse(repo)
+        second = self.refuse(repo)
+        assert "MERGE_GATE_BATCH_MAX=1" in first and "建議查該分支" not in first
+        assert "連續 2 次" in second and "建議查該分支" in second and "feat/x" in second
+
+    def test_new_commit_on_branch_restarts_the_count(self, repo):
+        make_branch(repo, "feat/x", ["lib/f1.txt"])
+        self.refuse(repo)
+        git(repo, "checkout", "feat/x")
+        commit_file(repo, "lib/f1.txt", "again\n", "more")
+        git(repo, "checkout", "main")
+        assert "建議查該分支" not in self.refuse(repo, sha=sha_of(repo, "feat/x"))
+
+    def test_red_result_clears_the_count(self, repo):
+        make_branch(repo, "feat/x", ["lib/f1.txt"])
+        self.refuse(repo)
+        gate = gate_for(repo)
+        item = mc.BatchItem("feat/x", sha_of(repo, "feat/x"), "m", {"pid": 4242, "key": "k"})
+        gate._refuse(item, "[hooks] 全套件紅燈（exit 1）")  # 紅燈：清除
+        assert "建議查該分支" not in self.refuse(repo)

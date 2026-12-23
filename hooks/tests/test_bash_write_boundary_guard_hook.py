@@ -1793,6 +1793,99 @@ class TestPythonScriptFileTargets:
         cmd = "python3 - <<'EOF'\nopen('lib/a.dart','w').write('x')\nEOF"
         assert _scope(cmd, checkout, logger) == "lib/a.dart"
 
+    @pytest.mark.parametrize("prefix", [
+        "uv --directory \"$NOPE_D\" run",
+        "uv --directory=\"$NOPE_D\" run",
+        "uv --directory \"$(pwd)\" run",
+        "uv run --directory \"$NOPE_D\"",
+    ])
+    @pytest.mark.parametrize("loop", [False, True])
+    def test_uv_unknown_directory_keeps_absolute_scope_argv(self, prefix, loop, checkout, logger):
+        """uv 的目錄看不出來時腳本內容取不到；絕對受限引數與目錄無關，仍擋。"""
+        cmd = "%s python x.py %s/.claude/hooks/a.py" % (prefix, checkout)
+        if loop:
+            cmd = "for NOPE_D in a b; do %s; done" % cmd
+        assert _scope(cmd, checkout, logger) == ".claude/hooks/a.py"
+
+    @staticmethod
+    def _chain(body, arg=""):
+        return "cat > tool/e.py <<'EOF'\n%sEOF\npython3 tool/e.py %s" % (body, arg)
+
+    def test_chain_created_read_script_allowed(self, checkout, logger):
+        """同命令建立的唯讀腳本帶受限路徑引數：依正文判定，不擋。"""
+        assert _scope(self._chain(_READ_SCRIPT, ".claude/hooks"), checkout, logger) is None
+
+    def test_chain_created_write_script_denied(self, checkout, logger):
+        """正向對照（E2）：同一引數、寫入 argv 的腳本仍擋。"""
+        assert _scope(self._chain(_WRITE_SCRIPT, ".claude/hooks"), checkout, logger) == ".claude/hooks"
+
+    def test_chain_created_script_writes_sibling_worktree_denied(self, repo_pair, logger):
+        main_repo, sibling = repo_pair
+        body = "open('%s/.claude/scripts/x.py', 'w').write('x')\n" % sibling
+        assert _scope(self._chain(body), main_repo, logger) == ".claude/scripts/x.py"
+
+    def test_missing_script_without_scope_argv_warns(self, checkout, capsys, monkeypatch):
+        """腳本不存在、argv 不帶受限路徑：放行，並以 additionalContext 告知。"""
+        import io
+        import json as json_mod
+        payload = {"tool_name": "Bash", "tool_input": {"command": "python3 tool/missing.py a"},
+                   "cwd": str(checkout), "agent_id": "a-1"}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json_mod.dumps(payload)))
+        with patch.object(hook_module, "is_subagent_environment", return_value=True):
+            code = main()
+        out = capsys.readouterr().out.strip()
+        assert code == 0
+        assert out, "應輸出 opaque 警告"
+        hso = json_mod.loads(out.splitlines()[-1])["hookSpecificOutput"]
+        assert "permissionDecision" not in hso
+        assert "tool/missing.py" in hso["additionalContext"]
+
+    _LITERAL = "open('.claude/scripts/x.py', 'w').write('x')\n"
+    _UNCLEAR = "import sys\nn = 'a' + sys.argv[1]\nopen(n[1:], 'w').write('x')\n"
+    _HOOKS = ".claude/hooks"
+
+    @pytest.mark.parametrize("name,cmd,expected", [
+        ("chain-literal", _chain.__func__(_LITERAL), "deny"),
+        ("chain-tee-literal", "tee tool/e.py <<'EOF'\n%sEOF\npython3 tool/e.py" % _LITERAL, "deny"),
+        ("chain-outside", _chain.__func__("open('/tmp/r', 'w').write('x')\n"), "allow"),
+        ("chain-read-scope-argv", _chain.__func__(_READ_SCRIPT, _HOOKS), "allow"),
+        ("chain-write-scope-argv", _chain.__func__(_WRITE_SCRIPT, _HOOKS), "deny"),
+        ("chain-unclear-scope-argv", _chain.__func__(_UNCLEAR, _HOOKS), "deny"),
+        ("chain-delete-scope-argv",
+         _chain.__func__("import os, sys\nos.remove(sys.argv[1])\n", _HOOKS), "deny"),
+        ("chain-subprocess-plain-argv",
+         _chain.__func__("import subprocess, sys\nsubprocess.run(['ls', sys.argv[1]])\n", "a"), "allow"),
+        ("chain-then-curl-scope-argv",
+         _chain.__func__(_READ_SCRIPT, "a") + "\ncurl -s -o tool/e.py u\npython3 tool/e.py " + _HOOKS, "deny"),
+        ("chain-then-curl-plain-argv",
+         _chain.__func__(_READ_SCRIPT, "a") + "\ncurl -s -o tool/e.py u\npython3 tool/e.py a", "allow"),
+        ("chain-unclear-plain-argv", _chain.__func__(_UNCLEAR, "a"), "warn"),
+        ("chain-then-append-scope-argv",
+         _chain.__func__(_READ_SCRIPT, "a") + "\necho x >> tool/e.py\npython3 tool/e.py " + _HOOKS, "deny"),
+        ("missing-scope-argv", "python3 tool/none.py " + _HOOKS, "deny"),
+        ("missing-plain-argv", "python3 tool/none.py a", "warn"),
+        ("unset-var-scope-argv", "python3 $U/e.py " + _HOOKS, "deny"),
+        ("unset-var-plain-argv", "python3 $U/e.py a", "warn"),
+        ("unknown-cd-scope-argv", "cd $U; python3 e.py " + _HOOKS, "deny"),
+        ("unknown-cd-plain-argv", "cd $U; python3 e.py a", "warn"),
+        ("on-disk-read-scope-argv", "python3 tool/read.py " + _HOOKS, "allow"),
+        ("on-disk-unclear-scope-argv", "python3 tool/unclear.py " + _HOOKS, "allow"),
+        ("echo-created-plain-argv", "echo 'x' > tool/e.py; python3 tool/e.py a", "warn"),
+        ("uv-directory-relative-script", "uv --directory tool run python read.py a", "allow"),
+        ("uv-run-directory-relative-script", "uv run --directory=tool python read.py a", "allow"),
+        ("uv-directory-missing-script", "uv --directory tool run python none.py a", "warn"),
+        ("stdin-heredoc-literal", "python3 - <<'EOF'\n%sEOF" % _LITERAL, "deny"),
+        ("module-form-scope-argv", "python3 -m pytest .claude/hooks/tests", "allow"),
+    ])
+    def test_input_category_inventory(self, name, cmd, expected, checkout, logger):
+        """輸入類別盤點：每類輸入的判定（deny 擋下、warn 放行並警告、allow 放行）。"""
+        self._script(checkout, "read.py", _READ_SCRIPT)
+        self._script(checkout, "unclear.py", self._UNCLEAR)
+        opaque = []
+        hit = hook_module._find_scope_violation(cmd, str(checkout), logger, None, opaque)
+        actual = "deny" if hit else ("warn" if opaque else "allow")
+        assert (name, actual) == (name, expected)
+
 
 class TestAssignedVariableScriptPath:
     """3.7.0-W1-130：腳本路徑含同命令賦值變數時先展開再讀腳本（E2：仍擋輸入各斷言為擋）。"""

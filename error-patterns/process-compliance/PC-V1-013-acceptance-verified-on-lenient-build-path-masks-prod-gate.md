@@ -2,6 +2,9 @@
 id: PC-V1-013
 title: acceptance 用 lenient build 路徑驗證，遮蔽 production-only gate 失敗
 severity: medium
+related:
+  - id: PC-LLM-060
+    kind: sibling
 ---
 
 # PC-V1-013: acceptance 用 lenient build 路徑驗證，遮蔽 production-only gate 失敗

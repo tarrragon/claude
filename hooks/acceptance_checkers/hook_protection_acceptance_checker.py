@@ -116,6 +116,8 @@ _CATEGORY_KEYWORDS = {
 #     |---------|---------|-----------|
 #     | ...     | 是/否    | ...       |
 _PATH_INVENTORY_LABEL = "產生路徑盤點結果"
+# 盤點表表頭字面。ticket CLI 的驗收佔位與格式提示含同一字面，由測試鎖定相等。
+_INVENTORY_TABLE_HEADER = "| 產生路徑 | 是否覆蓋 | 未覆蓋原因 |"
 _INVENTORY_HEADER_MARKER = "產生路徑"
 _COVERAGE_HEADER_MARKER = "覆蓋"
 _TABLE_SEPARATOR_ROW_RE = re.compile(r"^\|?[\s:|-]+\|?$")
@@ -876,7 +878,7 @@ def _format_block_message(
             f"\n"
             f"格式為 markdown 表格（一條產生路徑一列，「是否覆蓋」欄僅接受「是」或"
             f"「否」）：\n"
-            f"  | 產生路徑 | 是否覆蓋 | 未覆蓋原因 |\n"
+            f"  {_INVENTORY_TABLE_HEADER}\n"
             f"  |---------|---------|-----------|\n"
             f"  | 經工具正常寫入 | 是 | — |\n"
             f"  | 先寫註冊後建檔（順序調換） | 否 | 檢查時目標尚不存在，走 "

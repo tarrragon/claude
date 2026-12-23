@@ -140,8 +140,8 @@ $ /worktree status
 | 入口 | 行為 |
 |------|------|
 | `--message` / `-m` | 合併 commit 訊息原文使用（含換行與 Co-Authored-By trailer）；優先於 `--ticket`；省略則用預設訊息 |
-| `--ticket` | 預設訊息變為 `Merge branch '<分支>' (<票號>)`；以 `<ticket-id>` 合併時自動帶入該 ID；兩者皆無則維持 `Merge branch '<分支>'` |
-| `--branch` | 以分支名指定對象，用於萃取不到 ticket ID 的代理人隔離 worktree；有 worktree 則檢查乾淨，不查票狀態；`<ticket-id>` 與 `--branch` 需擇一 |
+| `--ticket` | 預設訊息變為 `Merge branch '<分支>' (<票號>)`；以 `<ticket-id>` 合併時自動帶入該 ID；兩者皆無則維持 `Merge branch '<分支>'`。與 `--branch` 並用時，以該票的 where.files 比對分支改動檔：有漏列時列出檔案與補登命令，查票失敗時印「未比對」警告；兩者都只提示，不阻擋合併、不改變結束碼 |
+| `--branch` | 以分支名指定對象，用於萃取不到 ticket ID 的代理人隔離 worktree；有 worktree 則檢查乾淨，不查票狀態（驗證結果印 `Ticket 狀態：未查（--branch 不查票狀態）`）；不帶 `--ticket` 時不比對 where.files，範圍外的改動不會被提示；`<ticket-id>` 與 `--branch` 需擇一 |
 | `--pre-acceptance` | 略過「票須 completed」；working tree 仍須乾淨；旗標與理由輸出並追加至 `.claude/logs/worktree-merge.log`；不加旗標維持原要求 |
 | 落後 base | 僅提示落後 commit 數，不阻擋；無衝突由三方合併處理，有衝突由 `merge_branch_cas` 中止且 ref 不變 |
 
@@ -185,6 +185,7 @@ suites:
     summary: <正規式>           # 選填；摘要行（取輸出尾端最後一個命中行的命中片段）
     failure: <正規式>           # 選填；失敗行（紅燈時列出所有命中行）
     changed_files: <正規式>     # 選填；只檢查改動檔的套件（如格式檢查）
+    silence_seconds: <秒>       # 選填；無輸出卡住門檻，0 為停用（見〈無輸出卡住與未判定〉）
 ```
 
 - 宣告檔存在：宣告的套件**取代**上表第一列的 Flutter 對應（不疊加）；`.claude/` 下的對應固定保留、不可宣告。宣告的前綴與檔名同時視為「已對應」，不列入未對應路徑警告。套件順序為宣告順序，排在 hooks、scripts、skill 之前。
@@ -195,6 +196,15 @@ suites:
 - 格式錯誤（YAML 無法解析、缺 `command`、`prefixes` 與 `files` 皆空、使用保留名、`artifacts` 缺 `generate`、`summary`／`failure`／`changed_files` 非字串或無法編譯為正規式）：閘門判紅（fail-closed），訊息指名檔案與欄位，不退回內建對應。
 
 「上表第一列」指 `SKILL.md`〈合併前全套件〉套件對應表的 Flutter 列。
+
+#### 無輸出卡住與未判定
+
+- **判定**：套件執行期間超過門檻沒有任何新輸出（stdout 或 stderr）即判無輸出卡住：先以 ps 記錄程序快照（pid、ppid、pgid、狀態、CPU 時間、已執行時間、命令；ps 失敗時寫明原因，仍照樣終止），再對包裝程序送 SIGTERM，由它終止套件的整個程序群組（忽略 SIGTERM 的子程序也被終止）。持續有輸出者不受影響，名額等待提示每 30 秒一行也會重置計時。不自動重跑，也沒有重跑設定。
+- **門檻**：`scripts/merge_gate.py` 的 `SILENCE_THRESHOLDS` 資料表（套件、樣本數、最大靜默、門檻）；判定邏輯只查表，新增套件只加一列，不在表內者不啟用、維持總時長逾時。優先序：環境變數 `MERGE_GATE_SILENCE_SECONDS`（0 為停用；正數只覆寫已有門檻的套件，不替沒有門檻的套件啟用；不是 0 以上的有限數字時印警告並忽略，不會因此停用）> 宣告檔該套件的 `silence_seconds`（可替任何宣告套件啟用，0 為停用）> 內建資料 > 不啟用。較慢的機器調高環境變數即可；停用後不判卡住，等同改回總時長逾時。門檻不可低於名額等待提示的間隔（30 秒）：排隊期間只有每 30 秒一行提示，門檻設得比它短，排隊中就會被判成卡住。主程序已結束（結束碼為真）時不判卡住，即使逃出程序群組的孫程序仍握著管線。
+- **未判定**：無輸出卡住與總時長逾時（結束碼 124）都不是紅燈，結果字樣為「未判定」，日誌的套件結果行分開記「無輸出卡住」與「逾時」並附最後一行；名額等待逾時（125）與紅燈的行為不變。批次合併遇未判定不對半、不寫入後續成員（已寫入的綠燈前綴保留），成員各收到未判定裁決；單票與 CAS 重試直接結束；定期全套件不二分、不新增暫停、不推進 `suite_green` 與 `last_green`，既有暫停維持。
+- **處置**：訊息附單獨重送的指令 `MERGE_GATE_BATCH_MAX=1 worktree merge <原參數>`（沿用原本的參數，不改用 `--branch`：它會略過票狀態檢查並丟掉 `--pre-acceptance` 與 `--message`；設 1 者排隊時不登錄批次欄位，不被別人的批次收入），以及最後開始而未結束的測試（內建 pytest 套件以 `-v` 執行取得，只看 stdout；宣告套件只印最後一行，stdout 無內容才取 stderr）。同一分支（分支名與分支 sha 相同）連續兩次未判定時，訊息改為建議查該分支；分支有新提交即重新計算，得到紅或綠即清除。記錄在 `.claude/logs/merge-gate-undetermined.json`。
+- **連續次數與補償**：定期全套件的未判定記在 `merge-gate-periodic.json` 的 `undetermined`（套件、連續次數、起始時間、最近 head、最後一行），每次寫 `worktree-merge.log` 與 stderr；該套件跑出紅或綠即清除。有套件未判定時，合併閘門選中它會印 WARNING 附連續次數，不收窄 lib 加選，該套件不跑子集也不沿用重試結果。
+- **旁置檔**：輸出邊跑邊寫 `.claude/logs/merge-gate-failures/<commit 前 12 碼>-<套件>.log.partial`；卡住、逾時、紅燈改為正式檔名（含程序快照與記憶體快照），綠燈刪除，中斷時保留 `.partial`。
 
 #### 跨套件加選
 
@@ -212,6 +222,8 @@ skill 被其他 skill 匯入時加跑匯入者的套件：改動落在某 skill 
 - CAS 重試：驗證狀態以套件為單位記錄。依「該套件上次驗過的 commit 到新 commit」的差異，套用上表的套件選擇規則：差異不觸及該套件就沿用其驗證結果，觸及就只重跑該套件；沒有驗證紀錄的套件（例如匯入掃描使套件集合變大）加跑。`RETRY_REUSE_EXEMPT_GLOBS`（`docs/work-logs/**/tickets/*.md`、`docs/work-logs/**/v*-main.md`、`docs/work-logs/topic-assignments.txt`）內的檔案仍不計入差異，語意不變。沿用的套件輸出 `[合併前測試] 套件 <名稱>：沿用｜沿用 <commit 前 12 碼> 的驗證結果｜耗時 0.0s`，重跑者為原本的綠燈／紅燈結果行；重試超過 `GATE_MAX_RETRIES`（預設 3）中止，ref 不變、分支保留。
 - 紅燈保留 ref：套件紅燈（exit 非 124／125）時，閘門在主 repo 建 `refs/merge-gate-failures/<完整合併 commit sha>`，讓 `.claude/logs/merge-gate-failures/` 旁置檔對應的 commit 在 `git gc` 後仍可回放；失敗理由多印一行 `合併 commit 回放 ref：<ref 名>`。保留期 30 天（以 commit 的 committer date 判定），每次建立新 ref 時順手清理過期者，免手動；手動清理用 `git update-ref -d refs/merge-gate-failures/<sha>`。建立或清理失敗只寫 stderr 與 `worktree-merge.log`，不改變閘門結果。
 - 每個套件結束輸出一行結果（套件名、狀態、pytest `N passed` 或 flutter `All tests passed` 等摘要、耗時；紅燈、逾時、中斷也記錄），同時寫入 stdout 與 `.claude/logs/worktree-merge.log`。
+- 每個實跑完畢的套件另寫一行靜默紀錄，只進 `worktree-merge.log`：`[套件靜默] 套件 <名稱>｜<全套件|子集>｜最長靜默 <秒>s｜耗時 <秒>s｜負載 <起>/<訖>｜<狀態>`。最長靜默是 stdout 與 stderr 都沒有新輸出的最長時間，含啟動到第一塊輸出、最後一塊輸出到結束。這行只供日後訂定無輸出門檻，不影響放行，也不終止任何程序。只檢查改動檔的套件記為「子集」；執行器沒有量測時記「未量測」；平台沒有負載資訊時記「無」。定期全套件的套件自行排隊等名額，等待期間的提示行也算輸出。
+- 閘門中斷（SIGTERM、SIGHUP、Ctrl+C）時先對套件的包裝程序送 SIGTERM，由它終止自己啟動的行程群組；10 秒後仍未結束才 SIGKILL，並在 stderr 提醒可能有殘留程序。
 - 每次閘門開始與結束各記一行，預檢無衝突時中間多記一行 `[合併閘門] 預檢｜target <分支>｜分支 <來源分支>｜commit <base HEAD 前 12 碼>｜結果 無衝突`（有衝突則無此行，直接記結束行「預檢衝突」；前綴 `[合併閘門]`，與套件結果行 `[合併前測試]` 刻意不同，名額預估的中位數取樣只認後者）：`[合併閘門] 開始｜target <分支>｜分支 <來源分支>｜commit <base HEAD 前 12 碼>`、`[合併閘門] 結束｜target <分支>｜分支 <來源分支>｜commit <前 12 碼>｜結果 <寫入|拒絕|紅燈|逾時|中止|預檢衝突>`。結束行的 commit 在結果為「寫入」時是合併 commit，其餘仍是 base HEAD。「拒絕」涵蓋持有者超出自身預估過久而放棄等待，以及持有期間子程序的名額等待逾時（兩者同為結束碼 125，無法再分）；「逾時」為套件逾時；「預檢衝突」為進場排隊前以 `merge-tree` 試算當下 main 與分支即有文字衝突（不排隊、不占名額，結束碼 1；已合併、空合併、ref 解析失敗放行，由取得名額後的既有路徑判定）；「中止」為取得名額後的 CAS 衝突（含排隊期間 main 前進產生的新衝突）、重試上限、非預期例外或中斷。
 - 持有者超出自身預估過久（疑似卡住）而放棄等待是預期內結果：只輸出名額閘門的一行說明，不印 traceback，`merge` 以 125 結束，ref 不變；非預期例外仍保留 traceback。佇列總等待不設上限，不再因前方預估過長而提早拒絕；進場與等待提示寫出「順位 N（持有者之後第 N 位，順位不含持有者），前方 M 筆，前方第一筆：<命令或分支>」與預估等待，呼叫端自行決定是否中止。持有者換人是先到者取得名額後後方遞補，不是插隊。
 

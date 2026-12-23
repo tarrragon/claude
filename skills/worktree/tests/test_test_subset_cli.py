@@ -50,3 +50,12 @@ def test_cli_depth_option_matches_gate_entry(root):
 
 def test_cli_no_match_outputs_nothing(root):
     assert run_cli(root, ".claude/skills/demo/README.md") == (0, [])
+
+
+@pytest.mark.parametrize("path, explained", [(".claude/skills/demo/README.md", True), (LIB, False)])
+def test_cli_explains_zero_selection_on_stderr(root, path, explained):
+    """選中 0 檔時說明閘門會退回全套件，避免把空白讀成免跑；有選中時無此行。"""
+    proc = subprocess.run([sys.executable, str(SCRIPTS / "test_subset.py"), "--root", root, path],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0
+    assert ("退回該套件的全套件" in proc.stderr) is explained

@@ -5,10 +5,11 @@ blog 端寫文章時發現材料與事實不符，會在 issue 留言回報差�
 `blog 送件：tarrragon/blog#N` 這一行（submit 回寫）找回自己送出的 issue。
 
 子命令：
-- list：列出有未回覆留言的 issue。未回覆指「最後一則自己的留言之後，他人寫的留言」
+- list：列出有未回覆留言的 issue。未回覆指「最後一則帶回覆標記的留言之後，
+  不帶標記的全部留言」。不比對作者帳號：兩端可能共用同一個 gh 登入
 - reply：回覆一則 issue。必須附核對來源（`<檔案>#<段名>` 或量測檔路徑），
-  來源不存在即拒回覆。回覆內容發到公開 issue，送出前以 submit 的機械掃描檢查；
-  核對來源只回寫到本地來源票，不寫進公開留言
+  來源不存在即拒回覆。回覆內容發到公開 issue，送出前以 submit 的機械掃描檢查，
+  通過後在結尾附回覆標記；核對來源只回寫到本地來源票，不寫進公開留言
 
 結束碼：0 成功（含「無已送出的 issue」）；1 拒回覆或參數錯誤；3 gh 不可用；
 4 留言已發出但回寫來源票失敗。測試替身同 submit_material.py 的環境變數。
@@ -36,6 +37,8 @@ from submit_material import (
 
 SUBMISSION_RE = re.compile(r"blog 送件：tarrragon/blog#(\d+)")
 TICKET_GLOB = "docs/work-logs/**/tickets/*.md"
+# 已發出的公開留言帶此字面，改動會使舊回覆失去標記、重新列為待回覆
+REPLY_MARKER = "<!-- teaching-sync:reply -->"
 
 
 def log(message: str) -> None:
@@ -65,16 +68,12 @@ def gh_detail(result) -> str:
     return "" if result is None else (result.stderr or result.stdout).strip()
 
 
-def current_login() -> str | None:
-    result = gh(["api", "user", "--jq", ".login"])
-    if result is None or result.returncode != 0:
-        log(f"取不到 gh 登入帳號：{gh_detail(result)}")
-        return None
-    return result.stdout.strip() or None
+def is_own_reply(comment: dict) -> bool:
+    return comment.get("body", "").rstrip().endswith(REPLY_MARKER)
 
 
-def pending_comments(number: int, login: str) -> list[dict] | None:
-    """回傳最後一則自己的留言之後、他人寫的留言；讀取失敗回傳 None。"""
+def pending_comments(number: int) -> list[dict] | None:
+    """回傳最後一則帶回覆標記的留言之後的全部留言；讀取失敗回傳 None。"""
     result = gh(["issue", "view", str(number), "-R", BLOG_REPO, "--json", "comments"])
     if result is None or result.returncode != 0:
         log(f"讀不到 #{number} 的留言：{gh_detail(result)}")
@@ -84,9 +83,8 @@ def pending_comments(number: int, login: str) -> list[dict] | None:
     except json.JSONDecodeError as exc:
         log(f"#{number} 的留言格式無法解析：{exc}")
         return None
-    authors = [c.get("author", {}).get("login") for c in comments]
-    last_own = max((i for i, a in enumerate(authors) if a == login), default=-1)
-    return [c for c, a in zip(comments[last_own + 1 :], authors[last_own + 1 :]) if a != login]
+    last_own = max((i for i, c in enumerate(comments) if is_own_reply(c)), default=-1)
+    return comments[last_own + 1 :]
 
 
 def cmd_list(root: Path) -> int:
@@ -95,13 +93,12 @@ def cmd_list(root: Path) -> int:
         print("無已送出的 issue（票面沒有 `blog 送件：tarrragon/blog#N` 紀錄）")
         return 0
     reason = preflight_gh()
-    login = None if reason else current_login()
-    if reason or not login:
-        log(f"未查：{reason or '取不到 gh 登入帳號'}")
+    if reason:
+        log(f"未查：{reason}")
         return EXIT_DEGRADED
     pending_total = 0
     for number, ticket in sorted(submissions.items()):
-        comments = pending_comments(number, login)
+        comments = pending_comments(number)
         if comments is None:
             print(f"{BLOG_REPO}#{number}（來源票 {ticket}）：未查，讀取失敗")
             continue
@@ -164,7 +161,8 @@ def cmd_reply(root: Path, number: int, source: str, body: str, project_names: li
     if reason:
         log(f"未回覆：{reason}")
         return EXIT_DEGRADED
-    result = gh(["issue", "comment", str(number), "-R", BLOG_REPO, "--body", body])
+    marked_body = f"{body}\n\n{REPLY_MARKER}"
+    result = gh(["issue", "comment", str(number), "-R", BLOG_REPO, "--body", marked_body])
     if result is None or result.returncode != 0:
         log(f"未回覆：gh issue comment 失敗：{gh_detail(result)}")
         return EXIT_DEGRADED

@@ -156,7 +156,7 @@ def test_form_t_filled_test_results_allowed(root, log):
 def test_form_t_uses_requires_red_run(root, log):
     write_ticket(root, acceptance=["[ ] 新增測試覆蓋 bar()"], pa=PA_FILLED)
     map_agent(root)
-    with patch.object(hook, "requires_red_run", return_value=False) as spy:
+    with patch("ticket_system.lib.analysis_section.requires_red_run", return_value=False) as spy:
         assert hook.evaluate(payload(root, "src/foo.py"), root, log) == (None, None)
     spy.assert_called_once()
 
@@ -175,6 +175,16 @@ def test_dispatch_managed_subsections_do_not_count_as_filled(root, log):
     map_agent(root)
     decision, _ = hook.evaluate(payload(root, "src/foo.py"), root, log)
     assert decision == "deny"
+
+
+@pytest.mark.parametrize("heading, expected", [("備妥核對", "deny"), ("核對筆記", None)])
+def test_prepared_record_does_not_count_as_filled(root, log, heading, expected):
+    """對照：同一段內容只差標題；mark-prepared 寫入的核對紀錄不是執行者的分析。"""
+    record = "\n### %s\n\n基準：%s\n核對者：reviewer\n\n甲1｜通過｜讀過 src/foo.py\n" % (heading, "0" * 40)
+    write_ticket(root, pa=PA_PLACEHOLDER + record)
+    map_agent(root)
+    decision, _ = hook.evaluate(payload(root, "src/foo.py"), root, log)
+    assert decision == expected
 
 
 def test_append_log_after_dispatch_counts_as_filled(root, log):

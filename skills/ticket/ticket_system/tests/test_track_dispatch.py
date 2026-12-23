@@ -8,13 +8,25 @@
 from __future__ import annotations
 
 import argparse
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
+import yaml
 
+from ticket_system.commands import track as track_mod
 from ticket_system.commands import track_dispatch as td_mod
+from ticket_system.commands import track_dispatch_readiness as tdr_mod
 from ticket_system.commands import track_dispatch_validate as tdv_mod
+from ticket_system.lib.dispatch_common import PrecheckItem
 from ticket_system.lib.dispatch_skeleton import HOOK_TICKET_REMINDER
+from ticket_system.lib.paths import reset_project_root_cache, reset_ticket_state_root_cache
+from ticket_system.lib.prepared_record import CHECK_ITEM_IDS
+from ticket_system.lib.prepared_state import OUTDATED_REASON_TEXT, PreparedState
 
 
 def _write_ticket_md(path: Path, tid: str, where_files=None, ticket_type="IMP") -> None:
@@ -101,6 +113,33 @@ def dispatch_ana_hook_scope(tmp_path: Path, monkeypatch) -> str:
         tmp_path, monkeypatch,
         where_files=[".claude/hooks/example-guard-hook.py"], ticket_type="ANA",
     )
+
+
+def _item(status: str, label: str = "項目", message: str = "訊息", details=None) -> PrecheckItem:
+    return PrecheckItem(
+        id=f"t.{label}", status=status, label=label, message=message, details=details or []
+    )
+
+
+def _stub_commit_ok(monkeypatch) -> None:
+    """派發日誌 auto-commit 以成功替身取代，避免非 git 環境的 stderr 訊息混入整行比對。"""
+    monkeypatch.setattr(
+        td_mod.git_utils, "commit_ticket_md_reporting", lambda *a, **k: False
+    )
+
+
+def _stub_collect(monkeypatch, readiness=(), validate=()) -> list:
+    """以固定清單替換兩個 collect 函式；回傳呼叫記錄（依序 "readiness"/"validate"）。"""
+    calls: list = []
+    monkeypatch.setattr(
+        td_mod, "collect_readiness_items",
+        lambda *a, **k: calls.append("readiness") or list(readiness),
+    )
+    monkeypatch.setattr(
+        td_mod, "collect_validate_items",
+        lambda *a, **k: calls.append("validate") or list(validate),
+    )
+    return calls
 
 
 def _base_args(**overrides) -> argparse.Namespace:
@@ -299,8 +338,7 @@ def test_dispatch_dry_run_does_not_write_ticket_file(dispatch_ticket, tmp_path):
 def test_dispatch_dry_run_prepends_watermark_first_line(dispatch_ticket, monkeypatch, capsys):
     """--dry-run 輸出首行含浮水印（3-F M-7），其餘骨架文字與非 dry-run
     逐字相同（正式骨架不變，差異僅在首行前綴）。"""
-    monkeypatch.setattr(td_mod, "execute_dispatch_readiness", lambda a, v: 0)
-    monkeypatch.setattr(td_mod, "execute_dispatch_validate", lambda a, v: 0)
+    _stub_collect(monkeypatch)
 
     args_normal = _base_args(dry_run=False)
     rc_normal = td_mod.execute_dispatch(args_normal, "0.0.0")
@@ -318,15 +356,7 @@ def test_dispatch_dry_run_prepends_watermark_first_line(dispatch_ticket, monkeyp
 
 def test_dispatch_dry_run_does_not_invoke_precheck(dispatch_ticket, monkeypatch):
     """--dry-run 不落盤，連帶不應呼叫派發前檢查（僅唯讀確認票存在）。"""
-    calls = []
-    monkeypatch.setattr(
-        td_mod, "execute_dispatch_readiness",
-        lambda a, v: calls.append("readiness") or 0,
-    )
-    monkeypatch.setattr(
-        td_mod, "execute_dispatch_validate",
-        lambda a, v: calls.append("validate") or 0,
-    )
+    calls = _stub_collect(monkeypatch)
 
     args = _base_args(dry_run=True)
     rc = td_mod.execute_dispatch(args, "0.0.0")
@@ -341,8 +371,7 @@ def test_dispatch_dry_run_does_not_invoke_precheck(dispatch_ticket, monkeypatch)
 def test_dispatch_records_readiness_and_validate_exit_codes(dispatch_ticket, tmp_path, monkeypatch):
     """非 dry-run 落票時，即使無 --note，派發日誌仍含 readiness／validate
     兩項 exit code（使〈派發前檢查順序〉留下痕跡，不需 PM 另跑）。"""
-    monkeypatch.setattr(td_mod, "execute_dispatch_readiness", lambda a, v: 0)
-    monkeypatch.setattr(td_mod, "execute_dispatch_validate", lambda a, v: 1)
+    _stub_collect(monkeypatch, validate=[_item("warn")])
 
     args = _base_args(note=None, commit_policy="none")
     rc = td_mod.execute_dispatch(args, "0.0.0")
@@ -358,8 +387,7 @@ def test_dispatch_records_readiness_and_validate_exit_codes(dispatch_ticket, tmp
 def test_dispatch_precheck_codes_coexist_with_note(dispatch_ticket, tmp_path, monkeypatch):
     """帶 --note 時，precheck exit code 附加於同一則派發日誌 entry，
     原 note 文字不被覆蓋或截斷。"""
-    monkeypatch.setattr(td_mod, "execute_dispatch_readiness", lambda a, v: 2)
-    monkeypatch.setattr(td_mod, "execute_dispatch_validate", lambda a, v: 0)
+    _stub_collect(monkeypatch, readiness=[_item("fail")])
 
     args = _base_args(note="自訂備註")
     rc = td_mod.execute_dispatch(args, "0.0.0")
@@ -373,26 +401,19 @@ def test_dispatch_precheck_codes_coexist_with_note(dispatch_ticket, tmp_path, mo
 
 
 def test_dispatch_precheck_diagnostic_output_muted(dispatch_ticket, capsys, monkeypatch):
-    """內部呼叫 readiness／validate 的診斷輸出須靜音，不污染骨架 stdout。"""
-    def _readiness(a, v):
-        print("readiness diagnostic noise")
-        return 0
-
-    def _validate(a, v):
-        print("validate diagnostic noise")
-        return 0
-
-    monkeypatch.setattr(td_mod, "execute_dispatch_readiness", _readiness)
-    monkeypatch.setattr(td_mod, "execute_dispatch_validate", _validate)
+    """有 fail 項時轉述只走 stderr，不污染骨架 stdout。"""
+    _stub_collect(monkeypatch, readiness=[_item("fail", "R失敗")], validate=[_item("warn", "V警告")])
 
     args = _base_args()
     rc = td_mod.execute_dispatch(args, "0.0.0")
     assert rc == 0
 
-    out = capsys.readouterr().out
-    assert "readiness diagnostic noise" not in out
-    assert "validate diagnostic noise" not in out
-    assert "ticket track claim" in out
+    captured = capsys.readouterr()
+    assert "[派發前檢查]" not in captured.out
+    assert "R失敗" not in captured.out
+    assert "V警告" not in captured.out
+    assert "[派發前檢查]" in captured.err
+    assert "ticket track claim" in captured.out
 
 
 def test_dispatch_dry_run_missing_ticket_returns_error(tmp_path, monkeypatch, capsys):
@@ -556,6 +577,140 @@ def test_dispatch_ana_hook_scope_omits_hook_reminder(dispatch_ana_hook_scope, ca
     assert HOOK_TICKET_REMINDER.splitlines()[0].strip() not in out
 
 
+# --- hook 類 IMP 票的〈結案前提〉子節 ------------------------------------
+
+_PREREQ = "### 結案前提"
+
+
+def _gate_checker():
+    """結案閘門的 checker；_touches_hook_protection_scope 執行時已把 hooks 目錄加入 sys.path。"""
+    td_mod._touches_hook_protection_scope({"where": {"files": []}})
+    from acceptance_checkers import hook_protection_acceptance_checker as checker
+
+    return checker
+
+
+def _dispatch_and_read(tid: str, tmp_path: Path, **overrides) -> str:
+    assert td_mod.execute_dispatch(_base_args(ticket_id=tid, **overrides), "0.0.0") == 0
+    return (tmp_path / f"{tid}.md").read_text(encoding="utf-8")
+
+
+def test_hook_imp_ticket_gets_closing_prereq_section(dispatch_ticket_hook_scope, tmp_path):
+    content = _dispatch_and_read(dispatch_ticket_hook_scope, tmp_path)
+
+    analysis = content.split("## Problem Analysis", 1)[1].split("\n## ", 1)[0]
+    section = _find_h3_subsection_text(analysis, "結案前提")
+    assert "| 產生路徑 | 是否覆蓋 | 未覆蓋原因 |" in section
+    assert "hook-logs/ 日誌行引文" in section and "`ticket track hook-liveness` 的輸出" in section
+    assert "pytest 輸出" in section and "不算" in section
+    # 範例表就是閘門認得的格式，照抄即可通過解析
+    result = _gate_checker().parse_path_inventory_table(section)
+    assert (result.status, result.total) == ("ok", 1)
+
+
+def test_closing_prereq_section_is_not_evidence(dispatch_ticket_hook_scope, tmp_path):
+    """子節只說明要附什麼；閘門不得把它當成已附的證據或盤點表。"""
+    checker = _gate_checker()
+    path = tmp_path / f"{dispatch_ticket_hook_scope}.md"
+    before = checker.missing_evidence_categories(path.read_text(encoding="utf-8"))
+
+    content = _dispatch_and_read(dispatch_ticket_hook_scope, tmp_path)
+
+    assert before and checker.missing_evidence_categories(content) == before
+    solution = checker._extract_solution_section(content)
+    assert checker.parse_path_inventory_table(solution).status == "absent"
+
+
+@pytest.mark.parametrize("where_files,ticket_type", [
+    (["src/a.py"], "IMP"),
+    ([".claude/hooks/example-guard-hook.py"], "ANA"),
+    ([".claude/hooks/example-guard-hook.py::read"], "IMP"),
+], ids=["imp-non-hook", "ana-hook", "imp-hook-read-only"])
+def test_closing_prereq_section_absent_for_other_tickets(
+    tmp_path, monkeypatch, where_files, ticket_type
+):
+    tid = _make_dispatch_ticket(
+        tmp_path, monkeypatch, where_files=where_files, ticket_type=ticket_type)
+    assert _PREREQ not in _dispatch_and_read(tid, tmp_path)
+
+
+def test_closing_prereq_section_written_once(dispatch_ticket_hook_scope, tmp_path):
+    first = _dispatch_and_read(dispatch_ticket_hook_scope, tmp_path)
+    second = _dispatch_and_read(dispatch_ticket_hook_scope, tmp_path, note="第二次")
+    assert first.count(_PREREQ) == second.count(_PREREQ) == 1
+    assert second.count("### Commit 規範") == 1
+
+
+def test_closing_prereq_section_does_not_change_skeleton(
+    dispatch_ticket_hook_scope, tmp_path, capsys, monkeypatch
+):
+    """stdout 骨架與不寫入子節的 dry-run 逐字相同；dry-run 不寫票面。"""
+    _stub_commit_ok(monkeypatch)
+    _stub_collect(monkeypatch)
+    dry = _dispatch_and_read(dispatch_ticket_hook_scope, tmp_path, dry_run=True)
+    dry_out = capsys.readouterr().out
+    _dispatch_and_read(dispatch_ticket_hook_scope, tmp_path)
+    real_out = capsys.readouterr().out
+
+    assert _PREREQ not in dry
+    assert dry_out.split("\n", 1)[1] == real_out
+    assert "結案前提」" not in real_out and _PREREQ not in real_out
+
+
+def test_closing_prereq_commit_failure_keeps_skeleton(
+    dispatch_ticket_hook_scope, capsys, monkeypatch
+):
+    monkeypatch.setattr(td_mod.git_utils, "commit_ticket_md_reporting", lambda *a, **k: True)
+    rc = td_mod.execute_dispatch(_base_args(ticket_id=dispatch_ticket_hook_scope), "0.0.0")
+    assert rc == td_mod.git_utils.EXIT_AUTO_COMMIT_FAILED
+    assert HOOK_TICKET_REMINDER.splitlines()[0].strip() in capsys.readouterr().out
+
+
+def test_append_log_after_dispatch_stays_outside_closing_prereq(
+    dispatch_ticket_hook_scope, tmp_path
+):
+    from ticket_system.lib.managed_subsections import (
+        CLI_MANAGED_H3_HEADINGS, insert_before_generated)
+
+    content = _dispatch_and_read(dispatch_ticket_hook_scope, tmp_path)
+    analysis = content.split("## Problem Analysis", 1)[1].split("\n## ", 1)[0]
+    updated = insert_before_generated(analysis, "執行者補寫的分析\n")
+
+    assert "結案前提" in CLI_MANAGED_H3_HEADINGS
+    assert updated.index("執行者補寫的分析") < updated.index(_PREREQ)
+    assert "執行者補寫的分析" not in _find_h3_subsection_text(updated, "結案前提")
+
+
+def test_closing_prereq_section_is_not_counted_as_analysis(
+    dispatch_ticket_hook_scope, tmp_path, monkeypatch
+):
+    """只有本子節而沒有人寫的分析時，分析先行檢查仍判為待補；寫了分析才通過。"""
+    import logging
+
+    from ticket_system.lib import analysis_section
+    from ticket_system.lib.analysis_section import pending_section
+
+    path = tmp_path / f"{dispatch_ticket_hook_scope}.md"
+    heading = "## Problem Analysis\n\n"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(f"{heading}占位。", f"{heading}<!-- 選填 -->"),
+        encoding="utf-8")
+    content = _dispatch_and_read(dispatch_ticket_hook_scope, tmp_path)
+    assert _PREREQ in content
+
+    def _pending():
+        return pending_section(path, {"type": "IMP"}, logging.getLogger(__name__))
+
+    assert _pending() is not None
+    with monkeypatch.context() as m:
+        # 對照：沒有登記進管理清單時，範本文字會被當成人寫的分析
+        m.setattr(analysis_section, "CLI_MANAGED_H3_HEADINGS", tuple(
+            h for h in analysis_section.CLI_MANAGED_H3_HEADINGS if h != "結案前提"))
+        assert _pending() is None
+    path.write_text(content.replace("<!-- 選填 -->", "根因是參數順序錯誤。"), encoding="utf-8")
+    assert _pending() is None
+
+
 def test_dispatch_imp_skeleton_has_multi_view_evidence(dispatch_ticket, capsys):
     from ticket_system.lib.dispatch_skeleton import IMP_MULTI_VIEW_LINE
     assert td_mod.execute_dispatch(_base_args(ticket_id=dispatch_ticket), "0.0.0") == 0
@@ -653,9 +808,10 @@ def _fake_ticket_for_validate(body: str, acceptance: list[str]) -> dict:
     }
 
 
-def test_dispatch_validate_reports_both_hard_rules_when_simultaneously_violated(monkeypatch):
+def test_dispatch_validate_reports_both_hard_rules_when_simultaneously_violated(monkeypatch, capsys):
     """規則 1（缺 Context Bundle）與規則 4b（未填樣板）同時違反是主要路徑，
-    不是邊角案例——訊息須列出兩者，exit code 仍為 2（硬性失敗）。"""
+    不是邊角案例——規則 1 為資訊、規則 4b 為失敗，exit code 仍為 2，
+    成因只剩規則 4b，總結行只列規則 4b。"""
     fake_ticket = _fake_ticket_for_validate(
         body="# Execution Log\n\n## Task Summary\n\n無 Context Bundle 章節\n",
         acceptance=[
@@ -674,8 +830,12 @@ def test_dispatch_validate_reports_both_hard_rules_when_simultaneously_violated(
 
     args = argparse.Namespace(ticket_id="0.0.0-W0-BOTHHARD", version="0.0.0")
     rc = tdv_mod.execute_dispatch_validate(args, "0.0.0")
+    lines = capsys.readouterr().out.splitlines()
 
     assert rc == 2
+    assert sum(ln.startswith("  [INFO] 規則 1 ") for ln in lines) == 1
+    assert sum(ln.startswith("  [FAIL] 規則 4b ") for ln in lines) == 1
+    assert lines[-1] == "[FAIL] 規則 4b 違反，視為硬性失敗"
 
 
 def test_dispatch_validate_passes_when_acceptance_is_filled(monkeypatch):
@@ -763,7 +923,11 @@ def test_dispatch_warns_when_non_exempt_files_and_no_isolation(tmp_path, monkeyp
 
 
 def test_dispatch_no_warning_when_all_files_exempt(tmp_path, monkeypatch, capsys):
-    _make_dispatch_ticket(tmp_path, monkeypatch, where_files=_EXEMPT_FILES)
+    # 3.10.0-W1-592.2：寫入集含程式檔時檢查 4 要求測試路徑；補一個豁免目錄內的測試檔，
+    # 使本測試仍只鎖定「全部豁免則無隔離 WARNING」
+    _make_dispatch_ticket(
+        tmp_path, monkeypatch, where_files=_EXEMPT_FILES + ["scripts/experiments/test_e.py"]
+    )
     rc, _, err = _dispatch_out(_base_args(), capsys)
     assert rc == 0
     assert "WARNING" not in err
@@ -771,7 +935,10 @@ def test_dispatch_no_warning_when_all_files_exempt(tmp_path, monkeypatch, capsys
 
 @pytest.mark.parametrize("isolation", ["none", "worktree"])
 def test_dispatch_no_warning_when_isolation_explicit(tmp_path, monkeypatch, capsys, isolation):
-    _make_dispatch_ticket(tmp_path, monkeypatch, where_files=_NON_EXEMPT_FILES)
+    # 3.10.0-W1-592.2：補一個測試檔，避免檢查 4 的測試路徑 WARNING 混入（本測試只鎖隔離 WARNING）
+    _make_dispatch_ticket(
+        tmp_path, monkeypatch, where_files=_NON_EXEMPT_FILES + ["src/app/main_test.dart"]
+    )
     rc, _, err = _dispatch_out(_base_args(isolation=isolation), capsys)
     assert rc == 0
     assert "WARNING" not in err
@@ -1075,8 +1242,7 @@ def test_real_declaration_yields_dart_format_for_dart_files():
 
 
 def _stub_precheck_and_commit(monkeypatch, commit_failed: bool) -> None:
-    monkeypatch.setattr(td_mod, "execute_dispatch_readiness", lambda a, v: 0)
-    monkeypatch.setattr(td_mod, "execute_dispatch_validate", lambda a, v: 0)
+    _stub_collect(monkeypatch)
     monkeypatch.setattr(
         td_mod.git_utils, "commit_ticket_md_reporting", lambda *a, **k: commit_failed
     )
@@ -1128,3 +1294,816 @@ def test_dispatch_no_test_path_warning_when_where_files_has_test(tmp_path, monke
     rc, _, err = _dispatch_out(_base_args(isolation="none"), capsys)
     assert rc == 0
     assert "無測試路徑" not in err
+
+
+# --- --closing 收尾模式旗標 ---------------------------------------------------
+
+_CLOSING_PREFIX = (
+    "收尾：`ticket track set-acceptance 0.0.0-W0-DISPATCH --check <編號>` → 填 Solution"
+    "（含 ### 自檢結果與 Phase 4 評估）/ Test Results → "
+)
+# 改前基準：未帶 --closing 時兩種收尾行（none 與 worktree，逐字）
+_BASELINE_CLOSING_NONE = (
+    _CLOSING_PREFIX
+    + "commit → `ticket track complete 0.0.0-W0-DISPATCH --as thyme-python-developer`。"
+)
+_BASELINE_CLOSING_WORKTREE = (
+    _CLOSING_PREFIX
+    + "`ticket track commit 0.0.0-W0-DISPATCH -m \"<描述>\" --worktree <worktree 絕對路徑> -- <檔案>`"
+    "（只提交產品檔；票面由主 repo CLI 寫入並自動提交，禁止複製或提交票面副本）。"
+    "收尾到 ticket track commit 為止，回報 PM。"
+)
+_EXPECTED_CLOSING_REPORT = (
+    _CLOSING_PREFIX + "commit → 收尾到 commit 為止，回報 PM，不執行 complete。"
+)
+
+
+def _closing_line(out: str) -> str:
+    lines = [ln for ln in out.splitlines() if ln.startswith("收尾：")]
+    assert len(lines) == 1
+    return lines[0]
+
+
+def test_dispatch_closing_report_vs_default_differs(dispatch_ticket, capsys):
+    """E1：同票帶 --closing report 與不帶，stdout 不同。"""
+    _, out_default, _ = _dispatch_out(_base_args(), capsys)
+    _, out_report, _ = _dispatch_out(_base_args(closing="report"), capsys)
+
+    assert out_default != out_report
+    assert "ticket track complete" not in out_report
+    assert "收尾到 commit 為止，回報 PM，不執行 complete" in out_report
+    assert "ticket track complete" in out_default
+
+
+def test_dispatch_closing_report_line_matches_expected(dispatch_ticket, capsys):
+    _, out_report, _ = _dispatch_out(_base_args(closing="report"), capsys)
+    assert _closing_line(out_report) == _EXPECTED_CLOSING_REPORT
+
+
+@pytest.mark.parametrize("isolation, expected", [
+    (None, _BASELINE_CLOSING_NONE),
+    ("none", _BASELINE_CLOSING_NONE),
+    ("worktree", _BASELINE_CLOSING_WORKTREE),
+])
+def test_dispatch_without_closing_keeps_baseline_closing_line(
+    dispatch_ticket, capsys, isolation, expected,
+):
+    _, out, _ = _dispatch_out(_base_args(isolation=isolation), capsys)
+    assert _closing_line(out) == expected
+
+
+def test_dispatch_closing_complete_equals_unspecified(dispatch_ticket, capsys):
+    _, out_default, _ = _dispatch_out(_base_args(), capsys)
+    _, out_complete, _ = _dispatch_out(_base_args(closing="complete"), capsys)
+    assert out_complete == out_default
+    assert _closing_line(out_complete) == _BASELINE_CLOSING_NONE
+
+
+def test_dispatch_closing_report_with_isolation_none_uses_report_line(dispatch_ticket, capsys):
+    _, out, _ = _dispatch_out(_base_args(closing="report", isolation="none"), capsys)
+    assert _closing_line(out) == _EXPECTED_CLOSING_REPORT
+
+
+def test_dispatch_closing_report_with_worktree_equals_worktree_only(dispatch_ticket, capsys):
+    _, out_wt, _ = _dispatch_out(_base_args(isolation="worktree"), capsys)
+    _, out_both, _ = _dispatch_out(_base_args(isolation="worktree", closing="report"), capsys)
+    assert out_both == out_wt
+    assert _closing_line(out_both) == _BASELINE_CLOSING_WORKTREE
+
+
+def test_dispatch_closing_complete_with_worktree_rejected(dispatch_ticket, tmp_path, capsys):
+    """E2：拒絕組合結束碼 1、stderr 說明、無骨架輸出、票檔位元組不變。"""
+    md_path = tmp_path / f"{dispatch_ticket}.md"
+    before = md_path.read_bytes()
+
+    rc, out, err = _dispatch_out(_base_args(closing="complete", isolation="worktree"), capsys)
+
+    assert rc == 1
+    assert "不能併用" in err
+    assert "ticket track claim" not in out
+    assert md_path.read_bytes() == before
+
+
+def test_dispatch_closing_complete_with_isolation_none_accepted(dispatch_ticket, capsys):
+    rc, _, _ = _dispatch_out(_base_args(closing="complete", isolation="none"), capsys)
+    assert rc == 0
+
+
+def test_dispatch_closing_complete_worktree_rejected_in_dry_run(dispatch_ticket, capsys):
+    rc, out, err = _dispatch_out(
+        _base_args(closing="complete", isolation="worktree", dry_run=True), capsys,
+    )
+    assert rc == 1
+    assert "不能併用" in err
+    assert out == ""
+
+
+def test_dispatch_review_ignores_closing_report(dispatch_ticket, capsys):
+    _, out_plain, _ = _dispatch_out(_base_args(kind="review"), capsys)
+    _, out_report, _ = _dispatch_out(_base_args(kind="review", closing="report"), capsys)
+    assert out_report == out_plain
+
+
+def test_dispatch_review_with_closing_complete_worktree_not_rejected(dispatch_ticket, capsys):
+    rc, _, _ = _dispatch_out(
+        _base_args(kind="review", closing="complete", isolation="worktree"), capsys,
+    )
+    assert rc == 0
+
+
+def test_build_skeleton_closing_defaults_to_complete():
+    from ticket_system.lib.dispatch_skeleton import build_skeleton
+
+    out = build_skeleton(kind="normal", ticket_id="T-1", task_summary="x", agent_name="a")
+    assert "ticket track complete T-1 --as a" in out
+
+
+def test_dispatch_closing_flag_parses_with_default_none():
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="cmd")
+    td_mod.register_dispatch_command(sub)
+    base = ["dispatch", "T-1"]
+    assert parser.parse_args(base).closing is None
+    assert parser.parse_args(base + ["--closing", "report"]).closing == "report"
+    with pytest.raises(SystemExit):
+        parser.parse_args(base + ["--closing", "bogus"])
+
+
+# --- 派發骨架指示句依票面有無 Context Bundle 改寫 ------------------------------
+
+from ticket_system.lib.dispatch_skeleton import DRY_RUN_WATERMARK  # noqa: E402
+
+_WITH_CB_LINE = "依 Context Bundle 執行流程。"
+_WITHOUT_CB_LINE = (
+    "依票面 what、how.strategy 與 acceptance 執行流程；"
+    "認領後票面若出現 Context Bundle，作為補充資料閱讀。"
+)
+
+
+def _make_cb_ticket(tmp_path: Path, monkeypatch, cb_section):
+    """以建票端函式 create_ticket_body 產生 body（IMP 模板本身無 Context Bundle）。
+
+    cb_section：None 不加章節；字串則附加 `## Context Bundle` 章節與該內容。
+    """
+    from ticket_system.lib.ticket_builder import create_ticket_body
+
+    tid = _make_dispatch_ticket(tmp_path, monkeypatch)
+    md_path = tmp_path / f"{tid}.md"
+    fm_text = md_path.read_text(encoding="utf-8").split("\n---\n", 1)[0] + "\n---\n\n"
+    body = create_ticket_body("測試任務", "thyme-python-developer", "IMP")
+    if cb_section is not None:
+        body = f"{body}\n\n## Context Bundle\n\n{cb_section}\n"
+    md_path.write_text(fm_text + body, encoding="utf-8")
+    return tid
+
+
+@pytest.fixture
+def no_precheck(monkeypatch):
+    _stub_collect(monkeypatch)
+
+
+def test_dispatch_instruction_line_follows_context_bundle_presence(tmp_path, monkeypatch, capsys, no_precheck):
+    """E1：缺章節 / 章節全空白 / 章節有內容三種真實票形態。"""
+    _make_cb_ticket(tmp_path, monkeypatch, None)
+    _, out_missing, _ = _dispatch_out(_base_args(), capsys)
+    _make_cb_ticket(tmp_path, monkeypatch, "   \n\n")
+    _, out_blank, _ = _dispatch_out(_base_args(), capsys)
+    _make_cb_ticket(tmp_path, monkeypatch, "裁決：採方案 A。")
+    _, out_present, _ = _dispatch_out(_base_args(), capsys)
+
+    assert _WITH_CB_LINE in out_present.split("\n")
+    assert _WITHOUT_CB_LINE not in out_present.split("\n")
+    assert _WITHOUT_CB_LINE in out_missing.split("\n")
+    assert _WITH_CB_LINE not in out_missing.split("\n")
+    assert _WITHOUT_CB_LINE in out_blank.split("\n")
+    assert _WITH_CB_LINE not in out_blank.split("\n")
+
+    # 整份骨架只有指示句這一行不同（行數相同）
+    for out_without in (out_missing, out_blank):
+        a, b = out_present.split("\n"), out_without.split("\n")
+        assert len(a) == len(b)
+        diff = [(x, y) for x, y in zip(a, b) if x != y]
+        assert diff == [(_WITH_CB_LINE, _WITHOUT_CB_LINE)]
+
+
+def test_dispatch_dry_run_matches_real_dispatch_without_context_bundle(tmp_path, monkeypatch, capsys, no_precheck):
+    _make_cb_ticket(tmp_path, monkeypatch, None)
+    _, out_dry, _ = _dispatch_out(_base_args(dry_run=True), capsys)
+    _, out_real, _ = _dispatch_out(_base_args(), capsys)
+
+    assert out_dry.startswith(f"{DRY_RUN_WATERMARK}\n")
+    assert out_dry[len(DRY_RUN_WATERMARK) + 1:] == out_real
+    assert _WITHOUT_CB_LINE in out_dry.split("\n")
+
+
+def test_dispatch_context_bundle_presence_does_not_change_stderr_or_exit_code(tmp_path, monkeypatch, capsys, no_precheck):
+    _make_cb_ticket(tmp_path, monkeypatch, None)
+    rc_without, _, err_without = _dispatch_out(_base_args(), capsys)
+    _make_cb_ticket(tmp_path, monkeypatch, "裁決：採方案 A。")
+    rc_with, _, err_with = _dispatch_out(_base_args(), capsys)
+
+    assert rc_without == rc_with
+    assert err_without == err_with
+
+
+def test_dispatch_instruction_still_holds_after_claim_extracts_context_bundle(monkeypatch, capsys, no_precheck):
+    """派發時沒有 Context Bundle、認領後由 source_ticket 自動抽取的票：指示句不得斷言沒有。
+
+    票寫在隔離根目錄的正式路徑，dispatch 與 claim 都走真實讀寫，只替換 git 提交。
+    """
+    from ticket_system.commands import lifecycle as lifecycle_mod
+    from ticket_system.lib.paths import get_ticket_path
+
+    monkeypatch.setattr(
+        lifecycle_mod, "_commit_lifecycle_write", lambda label, version, tid, rc: rc
+    )
+    source_id, target_id = "0.0.0-W0-001", "0.0.0-W0-002"
+    source_path = get_ticket_path("0.0.0", source_id)
+    target_path = get_ticket_path("0.0.0", target_id)
+    source_path.parent.mkdir(parents=True, exist_ok=True)
+    _write_ticket_md(source_path, source_id)
+    source_path.write_text(
+        source_path.read_text(encoding="utf-8").replace(
+            "status: in_progress\n", "status: completed\nwhat: 來源票的 what\nwhy: 來源票的 why\n", 1
+        ),
+        encoding="utf-8",
+    )
+    _write_ticket_md(target_path, target_id)
+    target_path.write_text(
+        target_path.read_text(encoding="utf-8").replace(
+            "status: in_progress\nassigned: true\n",
+            f"status: pending\nassigned: false\nsource_ticket: {source_id}\n",
+            1,
+        ),
+        encoding="utf-8",
+    )
+
+    rc, out, _ = _dispatch_out(_base_args(ticket_id=target_id), capsys)
+    assert rc == 0
+    assert "## Context Bundle" not in target_path.read_text(encoding="utf-8")
+
+    claim_args = argparse.Namespace(ticket_id=target_id, as_agent="thyme-python-developer")
+    assert lifecycle_mod.execute_claim(claim_args, "0.0.0") == 0
+    claimed = target_path.read_text(encoding="utf-8")
+    assert "## Context Bundle" in claimed
+    assert "來源票的 what" in claimed
+
+    assert _WITHOUT_CB_LINE in out.split("\n")
+    assert "沒有 Context Bundle" not in out
+
+
+def test_build_skeleton_default_keeps_context_bundle_instruction():
+    from ticket_system.lib.dispatch_skeleton import build_skeleton
+
+    default = build_skeleton(kind="normal", ticket_id="T-1", task_summary="x", agent_name="a")
+    explicit = build_skeleton(
+        kind="normal", ticket_id="T-1", task_summary="x", agent_name="a", has_context_bundle=True
+    )
+    assert default == explicit
+    assert default.split("\n")[5] == _WITH_CB_LINE
+
+
+def test_build_skeleton_review_ignores_has_context_bundle():
+    from ticket_system.lib.dispatch_skeleton import build_skeleton
+
+    base = dict(kind="review", ticket_id="T-1", task_summary="x")
+    assert build_skeleton(**base) == build_skeleton(**base, has_context_bundle=False)
+
+
+# --- dispatch 在 stderr 轉述前置檢查的 FAIL、WARN 項 ---------------------------
+
+_TID = "0.0.0-W0-DISPATCH"
+
+
+def test_dispatch_relays_fail_and_warn_items_to_stderr(dispatch_ticket, monkeypatch, capsys):
+    """E2：readiness 的 fail、warn 各 1 項，stderr 整行逐字比對（含 details 前 3 項）。"""
+    _stub_commit_ok(monkeypatch)
+    _stub_collect(
+        monkeypatch,
+        readiness=[
+            _item("warn", "W標籤", "W訊息", ["a", "b", "c", "d"]),
+            _item("fail", "F標籤", "F訊息"),
+        ],
+    )
+    rc, _, err = _dispatch_out(_base_args(isolation="none"), capsys)
+
+    assert rc == 0
+    assert err.split("\n") == [
+        f"[派發前檢查] {_TID}：FAIL 1、WARN 1（完整輸出：ticket track dispatch-readiness {_TID}）",
+        "  [FAIL] F標籤：F訊息",
+        "  [WARN] W標籤：W訊息（a、b、c）",
+        "",
+    ]
+
+
+def test_dispatch_relay_lists_validate_command_when_validate_has_items(dispatch_ticket, monkeypatch, capsys):
+    _stub_commit_ok(monkeypatch)
+    _stub_collect(monkeypatch, readiness=[_item("warn", "R", "r")], validate=[_item("fail", "V", "v")])
+    _, _, err = _dispatch_out(_base_args(isolation="none"), capsys)
+    assert err.split("\n") == [
+        f"[派發前檢查] {_TID}：FAIL 1、WARN 1"
+        f"（完整輸出：ticket track dispatch-readiness {_TID}、ticket track dispatch-validate {_TID}）",
+        "  [FAIL] V：v",
+        "  [WARN] R：r",
+        "",
+    ]
+
+
+def test_dispatch_relay_lists_only_validate_command_when_only_validate_has_items(dispatch_ticket, monkeypatch, capsys):
+    _stub_commit_ok(monkeypatch)
+    _stub_collect(monkeypatch, validate=[_item("warn", "V", "v")])
+    _, _, err = _dispatch_out(_base_args(isolation="none"), capsys)
+    assert err.split("\n") == [
+        f"[派發前檢查] {_TID}：FAIL 0、WARN 1（完整輸出：ticket track dispatch-validate {_TID}）",
+        "  [WARN] V：v",
+        "",
+    ]
+
+
+def test_dispatch_no_relay_when_no_fail_or_warn(dispatch_ticket, monkeypatch, capsys):
+    """對照：只有 pass、info 項時 stderr 不含轉述。"""
+    _stub_collect(monkeypatch, readiness=[_item("pass", "P標籤")], validate=[_item("info", "I標籤")])
+    _, _, err = _dispatch_out(_base_args(isolation="none"), capsys)
+    assert "[派發前檢查]" not in err
+
+
+def test_dispatch_relay_omits_info_and_pass_labels(dispatch_ticket, monkeypatch, capsys):
+    _stub_collect(
+        monkeypatch,
+        readiness=[_item("info", "資訊標籤"), _item("pass", "通過標籤"), _item("warn", "警告標籤")],
+    )
+    _, _, err = _dispatch_out(_base_args(isolation="none"), capsys)
+    assert "警告標籤" in err
+    assert "資訊標籤" not in err
+    assert "通過標籤" not in err
+
+
+def test_dispatch_no_test_path_text_appears_once_in_stderr(tmp_path, monkeypatch, capsys):
+    """檢查 4 命中：真實 collect 結果轉述，「無測試路徑」只出現 1 次。"""
+    _make_dispatch_ticket(tmp_path, monkeypatch, where_files=["docs/a.md"])
+    _set_acceptance(tmp_path, ["[ ] 新增測試全綠"])
+    _, _, err = _dispatch_out(_base_args(isolation="none"), capsys)
+    assert err.count("無測試路徑") == 1
+
+
+def test_dispatch_stdout_and_exit_code_unchanged_by_relayed_items(dispatch_ticket, monkeypatch, capsys):
+    _stub_collect(monkeypatch, readiness=[_item("fail", "F", "f")])
+    rc_fail, out_fail, _ = _dispatch_out(_base_args(isolation="none"), capsys)
+    _stub_collect(monkeypatch)
+    rc_clean, out_clean, _ = _dispatch_out(_base_args(isolation="none"), capsys)
+
+    assert out_fail == out_clean
+    assert rc_fail == rc_clean
+
+
+def test_dispatch_log_records_exit_codes_from_collected_items(dispatch_ticket, tmp_path, monkeypatch):
+    _stub_collect(monkeypatch, readiness=[_item("fail")], validate=[_item("warn")])
+    assert td_mod.execute_dispatch(_base_args(note=None, commit_policy="none"), "0.0.0") == 0
+    content = (tmp_path / f"{dispatch_ticket}.md").read_text(encoding="utf-8")
+    assert "readiness=2 validate=1" in content
+
+
+def test_dispatch_dry_run_has_no_relay_and_skips_collect(dispatch_ticket, monkeypatch, capsys):
+    calls = _stub_collect(monkeypatch, readiness=[_item("fail")])
+    _, _, err = _dispatch_out(_base_args(isolation="none", dry_run=True), capsys)
+    assert calls == []
+    assert "[派發前檢查]" not in err
+
+
+def _set_raw_acceptance_yaml(tmp_path: Path, yaml_lines: str) -> None:
+    md = tmp_path / "0.0.0-W0-DISPATCH.md"
+    text = md.read_text(encoding="utf-8")
+    md.write_text(text.replace("acceptance: []", f"acceptance:\n{yaml_lines}", 1), encoding="utf-8")
+
+
+def test_dispatch_relays_when_acceptance_item_is_dict(tmp_path, monkeypatch, capsys):
+    """YAML 未加引號的 `- 測試: ...` 解析為 dict，命中檢查 4 後 details 含非字串元素，不得崩潰。"""
+    _stub_commit_ok(monkeypatch)
+    _make_dispatch_ticket(tmp_path, monkeypatch, where_files=["docs/a.md"])
+    _set_raw_acceptance_yaml(tmp_path, "- 測試: 新增案例並全綠")
+    rc, out, err = _dispatch_out(_base_args(isolation="none"), capsys)
+
+    assert rc == 0
+    assert "ticket track claim" in out
+    ticket = td_mod.load_ticket("0.0.0", _TID)
+    status, _, message = tdr_mod.check_acceptance_writeset_consistency(
+        ticket["acceptance"], ["docs/a.md"]
+    )
+    assert status == "warn"
+    assert err.rstrip("\n").split("\n") == [
+        f"[派發前檢查] {_TID}：FAIL 0、WARN 1（完整輸出：ticket track dispatch-readiness {_TID}）",
+        f"  [WARN] 檢查 4 acceptance 與寫入集一致性（啟發式）：{message}（{{'測試': '新增案例並全綠'}}）",
+    ]
+
+
+def test_dispatch_relay_collapses_newlines_in_message_and_details(dispatch_ticket, monkeypatch, capsys):
+    _stub_commit_ok(monkeypatch)
+    _stub_collect(
+        monkeypatch,
+        readiness=[
+            _item("fail", "F", "第一行\n  [FAIL] 假項目"),
+            _item("warn", "W", "w", ["x\ny", "z"]),
+        ],
+    )
+    _, _, err = _dispatch_out(_base_args(isolation="none"), capsys)
+    lines = err.rstrip("\n").split("\n")
+    assert len(lines) == 1 + 2
+    assert lines[1] == "  [FAIL] F：第一行   [FAIL] 假項目"
+    assert lines[2] == "  [WARN] W：w（x y、z）"
+
+
+def test_dispatch_real_precheck_does_not_pollute_stdout(tmp_path, monkeypatch, capsys):
+    """以真正的 collect 函式跑非 dry-run dispatch，stdout 與替身回傳空清單時逐字相同。"""
+    _stub_commit_ok(monkeypatch)
+    _make_dispatch_ticket(tmp_path, monkeypatch, where_files=["docs/a.md"])
+    _set_acceptance(tmp_path, ["[ ] 新增測試全綠"])
+    rc_real, out_real, err_real = _dispatch_out(_base_args(isolation="none"), capsys)
+    assert "[派發前檢查]" in err_real  # fixture 命中 warn，轉述存在
+
+    _stub_collect(monkeypatch)
+    rc_stub, out_stub, _ = _dispatch_out(_base_args(isolation="none"), capsys)
+    assert rc_real == rc_stub == 0
+    assert out_real == out_stub
+
+
+# ---------------------------------------------------------------------------
+# 備妥狀態提示：真正的 git repo 與 CLI 進入點，標記以 mark-prepared 產生
+# ---------------------------------------------------------------------------
+
+PREPARED_ID = "9.9.9-W1-001"
+DEPENDENCY_ID = "9.9.9-W1-002"
+NONE_HINT = "[WARNING] 本票已選入但未標記備妥；核對後以 ticket track mark-prepared 標記。不阻擋派發"
+
+
+class _PreparedRepo:
+    """一張待派發的票與它所在的 repo。"""
+
+    def __init__(self, root: Path, logs_dir: Path, capsys):
+        self.root = root
+        self.decision_log = logs_dir / "cli-prepared-decisions.jsonl"
+        self._capsys = capsys
+
+    def git(self, *args: str) -> str:
+        done = subprocess.run(
+            ["git", "-C", str(self.root), *args], check=True, capture_output=True, text=True
+        )
+        return done.stdout.strip()
+
+    def commit_file(self, path: str, text: str) -> None:
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "fixture")
+
+    def ticket_file(self, ticket_id: str = PREPARED_ID) -> Path:
+        return self.root / f"docs/work-logs/v9/v9.9/v9.9.9/tickets/{ticket_id}.md"
+
+    def write_ticket(self, ticket_id: str = PREPARED_ID, files=("lib/a.py",), **overrides) -> None:
+        frontmatter = {
+            "id": ticket_id, "title": "T", "type": "IMP", "status": "pending",
+            "version": "9.9.9", "wave": 1, "priority": "P2", "what": "新增 X",
+            "where": {"layer": "x", "files": list(files)}, "how": {"strategy": "照做"},
+            "acceptance": ["[ ] 條件一"], "blockedBy": [], "scope_blocker": "契約",
+        }
+        frontmatter.update(overrides)
+        dumped = yaml.dump(frontmatter, allow_unicode=True, sort_keys=False)
+        body = "# Execution Log\n\n## Problem Analysis\n\n### 問題根因\n\n---\n\n## Solution\n"
+        relative = self.ticket_file(ticket_id).relative_to(self.root)
+        self.commit_file(str(relative), f"---\n{dumped}---\n\n{body}")
+
+    def replace_in_ticket(self, old: str, new: str) -> None:
+        text = self.ticket_file().read_text(encoding="utf-8")
+        assert text.count(old) == 1
+        self.ticket_file().write_text(text.replace(old, new), encoding="utf-8")
+
+    def mark(self, *extra_lines: str) -> str:
+        """標記備妥，回傳基準 commit。"""
+        base = self.git("rev-parse", "HEAD")
+        record = [*(f"{item}｜通過｜讀碼" for item in CHECK_ITEM_IDS), "錨點｜lib/a.py｜def alpha", *extra_lines]
+        rc, _, err = self.track(
+            "mark-prepared", PREPARED_ID, "--as", "reviewer", "--at-commit", base, "--record", "\n".join(record)
+        )
+        assert rc == 0, err
+        self.decision_log.unlink()
+        return base
+
+    def track(self, *args: str):
+        parser = argparse.ArgumentParser()
+        track_mod.register(parser.add_subparsers())
+        self._capsys.readouterr()
+        rc = track_mod.execute(parser.parse_args(["track", *args]))
+        captured = self._capsys.readouterr()
+        return rc, captured.out, captured.err
+
+    def dispatch(self, *args: str):
+        return self.track("dispatch", PREPARED_ID, "--as", "dev", "--isolation", "none", *args)
+
+    def log_entries(self) -> list:
+        """派發日誌各筆的前置檢查欄位（結束碼的值不在本組測試範圍，代換為 N）。"""
+        text = self.ticket_file().read_text(encoding="utf-8")
+        return [
+            re.sub(r"=\d", "=N", entry)
+            for entry in re.findall(r"^- \[[^\]]+\] (?:.*｜)?(readiness=.*)$", text, re.MULTILINE)
+        ]
+
+    def decisions(self) -> list:
+        if not self.decision_log.exists():
+            return []
+        return [json.loads(line) for line in self.decision_log.read_text(encoding="utf-8").splitlines()]
+
+
+def _prepared_lines(err: str) -> list:
+    return [line for line in err.splitlines() if "備妥" in line]
+
+
+@pytest.fixture
+def prepared_repo(tmp_path, monkeypatch, capsys):
+    root, logs_dir = tmp_path / "repo", tmp_path / "logs"
+    root.mkdir()
+    repo = _PreparedRepo(root, logs_dir, capsys)
+    repo.git("init", "-q")
+    repo.git("config", "user.name", "t")
+    repo.git("config", "user.email", "t@example.com")
+    (root / "CLAUDE.md").write_text("# x\n", encoding="utf-8")
+    (root / ".gitignore").write_text("*.lock\n", encoding="utf-8")
+    repo.commit_file("lib/a.py", "def alpha():\n    return 1\n")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(root))
+    monkeypatch.setenv("HOOK_LOGS_DIR", str(logs_dir))
+    monkeypatch.chdir(root)
+    reset_project_root_cache()
+    reset_ticket_state_root_cache()
+    yield repo
+    reset_project_root_cache()
+    reset_ticket_state_root_cache()
+
+
+def _state_ok(repo):
+    repo.write_ticket()
+    repo.mark()
+
+
+def _state_changed(repo):
+    _state_ok(repo)
+    repo.commit_file("lib/a.py", "def alpha():\n    return 2\n")
+
+
+def _outdated_fingerprint(repo):
+    repo.write_ticket()
+    base = repo.mark()
+    repo.replace_in_ticket("what: 新增 X", "what: 改過的目標")
+    return base
+
+
+def _outdated_anchor(repo):
+    repo.write_ticket()
+    base = repo.mark()
+    repo.commit_file("lib/a.py", "def renamed():\n    return 1\n")
+    return base
+
+
+def _outdated_new_path(repo):
+    repo.write_ticket(files=("lib/a.py", "lib/new.py"))
+    base = repo.mark("新建｜lib/new.py")
+    repo.commit_file("lib/new.py", "x = 1\n")
+    return base
+
+
+def _outdated_dependency(repo):
+    repo.write_ticket(DEPENDENCY_ID, status="completed", completed_at="2099-01-01T00:00:00")
+    repo.write_ticket(blockedBy=[DEPENDENCY_ID])
+    return repo.mark()
+
+
+def _state_invalid(repo):
+    repo.write_ticket(prepared_commit="abc")
+
+
+def _state_unknown(repo):
+    repo.write_ticket()
+    base = repo.mark()
+    repo.replace_in_ticket(f"prepared_commit: {base}", f"prepared_commit: {'f' * 40}")
+
+
+@pytest.mark.parametrize("arrange, reason", [
+    (_outdated_fingerprint, "fingerprint"),
+    (_outdated_anchor, "anchor"),
+    (_outdated_new_path, "new_path_exists"),
+    (_outdated_dependency, "dependency"),
+])
+def test_dispatch_hints_outdated_with_reason_and_base(prepared_repo, arrange, reason):
+    base = arrange(prepared_repo)
+    rc, _, err = prepared_repo.dispatch()
+    assert rc == 0
+    assert _prepared_lines(err) == [
+        f"[WARNING] 備妥核對已過期（{OUTDATED_REASON_TEXT[reason]}；基準 {base[:7]}）；"
+        "重新核對後以 ticket track mark-prepared 重標。不阻擋派發"
+    ]
+    assert prepared_repo.log_entries() == ["readiness=N validate=N prepared=outdated"]
+    assert [(d["code"], d["reason"]) for d in prepared_repo.decisions()] == [("outdated", reason)]
+
+
+@pytest.mark.parametrize("arrange, code, hints", [
+    (_state_ok, "ok", []),
+    (_state_changed, "changed", []),
+    (_PreparedRepo.write_ticket, "none", [NONE_HINT]),
+    (_state_invalid, "invalid", [
+        "[WARNING] 備妥欄位格式錯誤（prepared_commit 不是 40 位十六進位）；"
+        "請以 ticket track mark-prepared 重標。不阻擋派發"
+    ]),
+    (_state_unknown, "unknown", ["[WARNING] 備妥狀態無法判定（基準 commit 不存在）。不阻擋派發"]),
+])
+def test_dispatch_hint_and_log_entry_per_state(prepared_repo, arrange, code, hints):
+    arrange(prepared_repo)
+    rc, _, err = prepared_repo.dispatch()
+    assert rc == 0
+    assert _prepared_lines(err) == hints
+    assert prepared_repo.log_entries() == [f"readiness=N validate=N prepared={code}"]
+
+
+def _directory_declared(repo):
+    repo.write_ticket(files=("lib/",))
+
+
+@pytest.mark.parametrize("arrange, expected_rc", [
+    (_state_ok, 0),
+    (_state_changed, 0),
+    (_outdated_fingerprint, 0),
+    (_PreparedRepo.write_ticket, 0),
+    (_state_invalid, 0),
+    (_state_unknown, 0),
+    (_directory_declared, 1),
+])
+def test_dispatch_prepared_check_adds_only_the_hint(prepared_repo, monkeypatch, arrange, expected_rc):
+    """對照組不判定備妥；結束碼、stdout 與其餘 stderr 逐字相同。"""
+    arrange(prepared_repo)
+    with monkeypatch.context() as patch:
+        patch.setattr(td_mod, "_evaluate_prepared", lambda ticket: None)
+        rc_without, out_without, err_without = prepared_repo.dispatch()
+    rc, out, err = prepared_repo.dispatch()
+    assert rc == rc_without == expected_rc
+    assert out == out_without
+    assert [line for line in err.splitlines() if "備妥" not in line] == err_without.splitlines()
+    first, second = prepared_repo.log_entries()
+    assert first == "readiness=N validate=N"
+    assert second.startswith(first + " prepared=")
+
+
+def test_dispatch_marking_changes_only_stderr(prepared_repo):
+    """同一張已選入的票，標記前後各派發一次。"""
+    prepared_repo.write_ticket()
+    rc_before, out_before, err_before = prepared_repo.dispatch("--dry-run")
+    prepared_repo.mark()
+    rc_after, out_after, err_after = prepared_repo.dispatch("--dry-run")
+    assert rc_before == rc_after == 0
+    assert out_before == out_after
+    assert (err_before, err_after) == (NONE_HINT + "\n", "")
+
+
+@pytest.mark.parametrize("overrides", [
+    {"scope_blocker": None},
+    {"scope_blocker": ""},
+    {"type": "ANA"},
+    {"status": "in_progress"},
+], ids=["unselected", "empty_blocker", "ana", "in_progress"])
+def test_dispatch_out_of_scope_ticket_is_untouched(prepared_repo, overrides):
+    prepared_repo.write_ticket(**overrides)
+    rc, _, err = prepared_repo.dispatch()
+    assert rc == 0
+    assert "prepared" not in err and "備妥" not in err
+    assert prepared_repo.log_entries() == ["readiness=N validate=N"]
+    assert prepared_repo.decisions() == []
+
+
+def test_dispatch_marked_ticket_without_scope_blocker_is_in_scope(prepared_repo):
+    prepared_repo.write_ticket(scope_blocker=None)
+    prepared_repo.mark()
+    prepared_repo.replace_in_ticket("what: 新增 X", "what: 改過的目標")
+    _, _, err = prepared_repo.dispatch()
+    assert "已過期" in err
+    assert prepared_repo.log_entries() == ["readiness=N validate=N prepared=outdated"]
+
+
+def test_dispatch_null_prepared_commit_is_in_scope(prepared_repo):
+    """鍵存在而值為空是寫壞的標記，不是沒標記過。"""
+    prepared_repo.write_ticket(scope_blocker=None, prepared_commit=None)
+    prepared_repo.dispatch()
+    assert prepared_repo.log_entries() == ["readiness=N validate=N prepared=invalid"]
+
+
+def test_dispatch_review_kind_also_hints(prepared_repo):
+    prepared_repo.write_ticket()
+    _, _, err = prepared_repo.dispatch("--kind", "review")
+    assert _prepared_lines(err) == [NONE_HINT]
+
+
+def test_dispatch_dry_run_hints_without_writing(prepared_repo):
+    _outdated_fingerprint(prepared_repo)
+    before = prepared_repo.ticket_file().read_bytes()
+    rc, _, err = prepared_repo.dispatch("--dry-run")
+    assert rc == 0
+    assert "已過期" in err
+    assert prepared_repo.ticket_file().read_bytes() == before
+    assert prepared_repo.decisions() == []
+
+
+def test_dispatch_does_not_outdate_its_own_ticket(prepared_repo):
+    """派發日誌與固定子節寫進同一個章節，不得影響核對紀錄的指紋。"""
+    _state_ok(prepared_repo)
+    prepared_repo.dispatch("--note", "第一次")
+    prepared_repo.dispatch("--note", "第二次")
+    assert prepared_repo.log_entries() == ["readiness=N validate=N prepared=ok"] * 2
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, TypeError])
+def test_dispatch_survives_evaluation_error(prepared_repo, monkeypatch, error_type):
+    prepared_repo.write_ticket()
+
+    def _raise(*_args, **_kwargs):
+        raise error_type("壞掉")
+
+    monkeypatch.setattr(td_mod, "evaluate_prepared_state", _raise)
+    rc, out, err = prepared_repo.dispatch()
+    assert rc == 0
+    assert PREPARED_ID in out
+    assert _prepared_lines(err) == [f"[WARNING] 備妥狀態無法判定（{error_type.__name__}）。不阻擋派發"]
+    assert prepared_repo.log_entries() == ["readiness=N validate=N prepared=unknown"]
+
+
+def test_dispatch_evaluates_once_and_keeps_hint_on_one_line(prepared_repo, monkeypatch):
+    prepared_repo.write_ticket()
+    calls = []
+
+    def _multiline(ticket, repo_root):
+        calls.append((ticket["id"], repo_root))
+        return PreparedState("unknown", "第一行\n第二行")
+
+    monkeypatch.setattr(td_mod, "evaluate_prepared_state", _multiline)
+    _, _, err = prepared_repo.dispatch()
+    assert calls == [(PREPARED_ID, prepared_repo.root)]
+    assert _prepared_lines(err) == ["[WARNING] 備妥狀態無法判定（第一行 第二行）。不阻擋派發"]
+
+
+@pytest.mark.parametrize("extra, first_skeleton_line", [
+    ([], "Ticket: "),
+    (["--dry-run"], td_mod.DRY_RUN_WATERMARK),
+])
+def test_dispatch_prepared_hint_sits_between_warnings_and_skeleton(
+    prepared_repo, monkeypatch, extra, first_skeleton_line
+):
+    """stderr 併入 stdout，才看得到兩者之間的先後。"""
+    prepared_repo.write_ticket()
+    monkeypatch.setattr(sys, "stderr", sys.stdout)
+    _, out, _ = prepared_repo.track("dispatch", PREPARED_ID, "--as", "dev", *extra)
+    lines = out.splitlines()
+    hint = lines.index(NONE_HINT)
+    assert any("未帶 --isolation" in line for line in lines[:hint])
+    assert lines[hint + 1].startswith(first_skeleton_line)
+
+
+def test_dispatch_records_one_decision(prepared_repo):
+    prepared_repo.write_ticket()
+    prepared_repo.dispatch()
+    (decision,) = prepared_repo.decisions()
+    assert datetime.fromisoformat(decision.pop("timestamp"))
+    assert decision == {"ticket_id": PREPARED_ID, "command": "dispatch", "code": "none", "reason": ""}
+
+
+def test_dispatch_decision_log_failure_only_warns(prepared_repo, monkeypatch, tmp_path):
+    prepared_repo.write_ticket()
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("", encoding="utf-8")
+    monkeypatch.setenv("HOOK_LOGS_DIR", str(blocker))
+    rc, _, err = prepared_repo.dispatch()
+    assert rc == 0
+    assert "判定紀錄寫入失敗" in err
+    assert NONE_HINT in err
+
+
+def test_dispatch_blocked_ticket_logs_state_without_hint(prepared_repo):
+    _directory_declared(prepared_repo)
+    rc, out, err = prepared_repo.dispatch()
+    assert rc == 1
+    assert "[BLOCKED]" in out
+    assert _prepared_lines(err) == []
+    assert prepared_repo.log_entries() == ["readiness=N validate=N prepared=none"]
+    assert [d["code"] for d in prepared_repo.decisions()] == ["none"]
+    assert _prepared_lines(prepared_repo.dispatch("--dry-run")[2]) == []
+
+
+def test_dispatch_hints_from_linked_worktree(prepared_repo, tmp_path, monkeypatch):
+    """linked worktree 停在標記當下；過期只存在於主 checkout 的 HEAD。"""
+    prepared_repo.write_ticket()
+    prepared_repo.mark()
+    linked = tmp_path / "linked"
+    prepared_repo.git("worktree", "add", "-q", "--detach", str(linked), "HEAD")
+    prepared_repo.commit_file("lib/a.py", "def renamed():\n    return 1\n")
+    monkeypatch.chdir(linked)
+    # 隔離旗標會讓兩種根解析到同一處，測不到 linked worktree 的解析
+    monkeypatch.delenv("TICKET_SYSTEM_TEST_ISOLATION")
+    reset_project_root_cache()
+    reset_ticket_state_root_cache()
+    rc, _, err = prepared_repo.dispatch()
+    assert rc == 0
+    assert "錨點消失" in err
+    assert prepared_repo.log_entries() == ["readiness=N validate=N prepared=outdated"]

@@ -133,6 +133,21 @@ acceptance 逐一附證據（如「acceptance N：已於 X 檔案 Y 行落實，
 | DOC ticket | 子章節選填（complete 閘門不檢查 DOC，見 `agent-self-check-template.md`〈自檢結果寫入範本〉必填範圍），但仍需執行掃描 |
 | 純機械任務（格式修正、路徑替換） | 僅限 DOC 可省略子章節；IMP／ANA 不論任務性質，complete 閘門皆要求子章節 |
 
+**正向對照：還原舊版後轉紅**
+
+適用於兩種 IMP 票：修正既有行為錯誤的票，以及新增或修改守衛、檢核器、lint 規則、guard hook 的票。其他票不適用。
+
+**固定項**：自檢結果或 Test Results 須含一則紅燈對照的實跑結果。只把本票修改的產品檔還原為修改前版本，測試檔維持修改後，重跑正向對照的測試，記下轉紅的項數與測試名稱；再恢復修改重跑，記下全綠的數字。
+
+```text
+紅燈對照：只把 <本票修改的產品檔> 還原為修改前版本（git stash 該檔）後重跑 <測試命令>，
+正向對照 <N> 項 FAILED（<測試名>），反向對照仍綠；恢復修改後 <M> passed。
+```
+
+- **Why**：測試全綠分不出「修改有效」與「測試本來就不會紅」。還原後轉紅，才證明這些測試對本次修改有鑑別力。
+- **Consequence**：缺這一則時，沒有鑑別力的測試會以綠燈過關，守衛失效也不會被發現。`.claude/rules/core/test-assertion-design-rules.md` 規則 E1、E2 只規定測試怎麼寫，沒有要求留下實跑證據。
+- **Action**：還原後沒有任何測試轉紅時，先補正向對照的測試再收尾。環境無法執行時，寫明原因與所用命令，不以推論代替。
+
 > **與既有「Layer 1 自檢觸發指引」章節的差異**：該章節是通用的文字品質/禁用字/Schema 掃描指令；本項額外要求自檢結果**逐一對照 acceptance 編號**，讓 PM 與 acceptance-gate-hook 可直接核對「每項 acceptance 有無對應證據」，而非僅有一段籠統的自檢摘要。
 
 > **元件票／畫面票的票型專屬必含項**：見 `.claude/skills/component-contract-design/references/step-5-write-tickets.md`〈派發語言：四種票〉的「派發 prompt 必含」列與〈派發 prompt 的三項固定句〉節——內容即本節的自檢結果子章節義務套用到元件契約欄位表投影／import 邊界斷言的具體對照，不重複展開。

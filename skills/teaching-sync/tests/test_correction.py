@@ -15,6 +15,8 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "correction.py"
 PROJECT = "acme-shop"
 TICKET_ID = "1.0.0-W1-001"
+REPLY_MARKER = "<!-- teaching-sync:reply -->"  # 已發出的公開留言帶此字面，改動會使舊回覆失去標記
+OWN_REPLY = f"已更正\n\n{REPLY_MARKER}"
 
 STUB_GH = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -26,6 +28,8 @@ if args[:2] == ["auth", "status"]:
 if args[:2] == ["api", "user"]:
     print("me")
 elif args[:2] == ["issue", "view"]:
+    if os.environ.get("STUB_VIEW_RC", "0") != "0":
+        sys.exit(int(os.environ["STUB_VIEW_RC"]))
     print(os.environ.get("STUB_COMMENTS", '{"comments": []}'))
 sys.exit(0)
 '''
@@ -103,7 +107,7 @@ def test_no_submission_differs_from_gh_unavailable(env):
 def test_list_shows_only_comments_after_own_reply(env):
     record_submission(env)
     result = run(env, "list", STUB_COMMENTS=comments(
-        ("blogger", "舊留言，已回覆過"), ("me", "已更正"), ("blogger", "第二處數字不符"),
+        ("blogger", "舊留言，已回覆過"), ("me", OWN_REPLY), ("blogger", "第二處數字不符"),
     ))
     assert result.returncode == 0
     assert "tarrragon/blog#7（來源票 1.0.0-W1-001）：1 則未回覆" in result.stdout
@@ -113,9 +117,49 @@ def test_list_shows_only_comments_after_own_reply(env):
 
 def test_list_without_pending_comments(env):
     record_submission(env)
-    result = run(env, "list", STUB_COMMENTS=comments(("blogger", "x"), ("me", "已更正")))
+    result = run(env, "list", STUB_COMMENTS=comments(("blogger", "x"), ("me", OWN_REPLY)))
     assert result.returncode == 0
     assert "0 則未回覆" in result.stdout and "無待回覆的更正" in result.stdout
+
+
+def test_list_counts_new_comment_from_same_account(env):
+    """正向對照：兩端共用同一個 gh 帳號時，blog 端的新留言仍列為待回覆。"""
+    record_submission(env)
+    result = run(env, "list", STUB_COMMENTS=comments(("me", "第二處數字不符")))
+    assert result.returncode == 0
+    assert "1 則未回覆" in result.stdout
+    assert "第二處數字不符" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "pairs, count",
+    [
+        pytest.param([], 0, id="no-comment"),
+        pytest.param([("me", OWN_REPLY)], 0, id="only-marked"),
+        pytest.param([("blogger", "數字不符")], 1, id="only-unmarked-other-account"),
+        pytest.param([("me", "改版前的回覆")], 1, id="only-unmarked-own-legacy-reply"),
+        pytest.param([("blogger", "舊"), ("me", OWN_REPLY), ("blogger", "已發佈")], 1,
+                     id="new-after-marked"),
+        pytest.param([("me", "舊"), ("me", OWN_REPLY), ("me", "第二處不符")], 1,
+                     id="same-account-new-after-marked"),
+    ],
+)
+def test_list_pending_count_by_input_class(env, pairs, count):
+    """待回覆只看標記位置：最後一則帶標記的留言之後、不帶標記的全部留言。"""
+    record_submission(env)
+    result = run(env, "list", STUB_COMMENTS=comments(*pairs))
+    assert result.returncode == 0
+    assert f"：{count} 則未回覆" in result.stdout
+    assert ("無待回覆的更正" in result.stdout) == (count == 0)
+
+
+def test_list_reports_unread_comments(env):
+    """留言讀取失敗印「未查」，不當成 0 則。"""
+    record_submission(env)
+    result = run(env, "list", STUB_VIEW_RC="1")
+    assert result.returncode == 0
+    assert "未查，讀取失敗" in result.stdout
+    assert "則未回覆" not in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -161,6 +205,7 @@ def test_reply_posts_and_logs_source_locally(env, source):
     comment = [c for c in gh_calls(env) if c[:2] == ["issue", "comment"]]
     assert len(comment) == 1
     body = comment[0][comment[0].index("--body") + 1]
+    assert body.count(REPLY_MARKER) == 1
     assert source not in body  # 核對來源只回寫本地票
     log = [json.loads(l) for l in Path(env["vars"]["STUB_TICKET_LOG"]).read_text().splitlines()]
     assert log == [["track", "append-log", TICKET_ID, "--section", "Solution",
