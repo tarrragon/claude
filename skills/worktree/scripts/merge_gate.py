@@ -48,7 +48,10 @@ from lib import slot_gate, state_write_ledger  # noqa: E402
 from lib.flutter_launcher import launch_argv  # noqa: E402
 
 try:
-    from .merge_cas import UNDETERMINED_MARKER, BatchHooks, BatchItem, CheckResult, MergeOutcome, is_undetermined
+    from .merge_cas import (
+        SLOT_WAIT_TIMEOUT_TEXT, UNDETERMINED_MARKER, BatchHooks, BatchItem, CheckResult, MergeOutcome,
+        is_not_executed, is_undetermined,
+    )
     from .line_join_scan import warn_on_range
     from .test_subset import (  # noqa: F401  重新匯出：既有呼叫與測試經 merge_gate 取用
         TEST_SUBSET_IMPORT_DEPTH, _SKIP_DIRS, _SOURCE_SCAN_ROOT, _import_closure, _is_test_file,
@@ -57,7 +60,10 @@ try:
     from .test_subset import scan_sources as _scan_sources
 except ImportError:
     # Fallback when running with scripts/ on sys.path (test 與直接執行情境)
-    from merge_cas import UNDETERMINED_MARKER, BatchHooks, BatchItem, CheckResult, MergeOutcome, is_undetermined
+    from merge_cas import (
+        SLOT_WAIT_TIMEOUT_TEXT, UNDETERMINED_MARKER, BatchHooks, BatchItem, CheckResult, MergeOutcome,
+        is_not_executed, is_undetermined,
+    )
     from line_join_scan import warn_on_range
     from test_subset import (  # noqa: F401  重新匯出：既有呼叫與測試經 merge_gate 取用
         TEST_SUBSET_IMPORT_DEPTH, _SKIP_DIRS, _SOURCE_SCAN_ROOT, _import_closure, _is_test_file,
@@ -1299,7 +1305,7 @@ def preserve_failure_commit(repo: str, commit: str, now: Optional[float] = None)
 def _rc_reason(suite: str, rc: int, output: str, detail_path: str = "",
                failure: Optional["re.Pattern"] = None, ref: str = "") -> str:
     if rc == 125:
-        return f"[{suite}] 等待本機名額逾時，全套件未執行"
+        return f"[{suite}] {SLOT_WAIT_TIMEOUT_TEXT}，全套件未執行"
     reason = f"[{suite}] 全套件紅燈（exit {rc}），失敗項：\n  " + "\n  ".join(_failed_items(output, failure))
     if detail_path:
         reason += f"\n  全輸出與記憶體快照：{detail_path}"
@@ -1372,6 +1378,8 @@ def _ensure_artifacts(suite: str, snapshot: str, project_root: str, runner: Suit
         if rc == 124:  # 生成命令總時長逾時：沒有結果，與套件逾時同為未判定
             return _undetermined_reason(suite, (out, out), "", f"生成產物 {artifact} 的命令逾時（{SUITE_TIMEOUT_SECONDS} 秒）",
                                         False)
+        if rc == 125:  # 生成命令等不到名額：同套件的名額等待逾時，不是缺產物的紅燈
+            return _rc_reason(suite, rc, out)
         if rc != 0 or not os.path.exists(os.path.join(snapshot, artifact)):
             tail = out.strip().splitlines()[-3:]
             return (f"[{suite}] 快照缺生成產物 {artifact}，生成命令 {' '.join(generator)} 失敗"
@@ -1504,7 +1512,7 @@ GATE_WRITTEN, GATE_REFUSED, GATE_RED, GATE_TIMEOUT, GATE_ABORTED = "寫入", "�
 GATE_UNDETERMINED = "未判定"  # 無輸出卡住或總時長逾時：測試沒有跑出結果，不是紅燈
 GATE_PRECHECK_CONFLICT = "預檢衝突"
 GATE_PRECHECK_CLEAR = "無衝突"
-_TIMEOUT_MARKERS = ("全套件逾時", "等待本機名額逾時")
+_TIMEOUT_MARKERS = ("全套件逾時", SLOT_WAIT_TIMEOUT_TEXT)
 _RED_MARKER = "全套件紅燈"
 
 
@@ -1824,6 +1832,12 @@ def _stuck_suites(periodic) -> dict:
     return fetch() if fetch is not None else {}
 
 
+def _skipped_suites(periodic) -> dict:
+    """定期全套件最近一輪未執行（名額等待逾時）的套件；替身沒有此方法時視為沒有。"""
+    fetch = getattr(periodic, "not_executed_suites", None)
+    return fetch() if fetch is not None else {}
+
+
 class MergeGate:
     """可掛到 merge_branch_cas(pre_merge_check=...) 的檢查物件；持有跨重試的驗證狀態。
 
@@ -1857,12 +1871,13 @@ class MergeGate:
         """是否收窄 lib 加選。收窄以定期全套件為補償，下列情況不收窄：
 
         定期全套件停用；有套件暫停中（未被選中的暫停套件不會強制實跑，合併會繞過暫停）；
-        有套件未判定中（它在定期全套件沒有結果，補償控制未生效）；暫停狀態讀不到。
+        有套件未判定或未執行（它在定期全套件沒有結果，補償控制未生效）；暫停狀態讀不到。
         """
         if self.periodic is None:
             return False
         try:
-            return not self.periodic.blocked_suites() and not _stuck_suites(self.periodic)
+            return not (self.periodic.blocked_suites() or _stuck_suites(self.periodic)
+                        or _skipped_suites(self.periodic))
         except PeriodicStateError:  # _blocked_hits 讀同一份狀態時會印 WARNING，此處不重複
             return False
 
@@ -2040,8 +2055,8 @@ class MergeGate:
         return None
 
     def _refuse(self, item: BatchItem, reason: str) -> None:
-        """寫跟隨者的裁決檔：紅燈為「拒絕」；未判定為「未判定」，理由改附該跟隨者自己的處置段。"""
-        result = GATE_REFUSED
+        """寫跟隨者的裁決檔：紅燈為「拒絕」；名額等待逾時為「逾時」；未判定為「未判定」，理由改附該跟隨者自己的處置段。"""
+        result = GATE_TIMEOUT if is_not_executed(reason) else GATE_REFUSED
         if is_undetermined(reason):
             result = GATE_UNDETERMINED
             count = _update_branch_counts(self.repo, item.branch, item.branch_sha, True)
@@ -2159,6 +2174,20 @@ class MergeGate:
                   f"（自 {info.get('since', '未知')}），沒有全套件結果可作補償；本次不跑子集、不沿用重試結果")
         return hits
 
+    def _skipped_hits(self, suites: list) -> dict:
+        """選中套件中定期全套件最近一輪未執行者：回 {套件: 紀錄}，各印一行 WARNING。讀不到狀態的處理同上。"""
+        if self.periodic is None:
+            return {}
+        try:
+            skipped = _skipped_suites(self.periodic)
+        except PeriodicStateError:
+            return {}
+        hits = {s: skipped[s] for s in suites if s in skipped}
+        for suite, info in sorted(hits.items()):
+            print(f"[合併前測試] WARNING：套件 {suite} 在 main 定期全套件未執行（名額等待逾時，"
+                  f"{info.get('at', '時間未知')}），沒有全套件結果可作補償；本次不跑子集、不沿用重試結果")
+        return hits
+
     @contextmanager
     def _hold_slot(self, branch: str, base: str) -> Iterator[None]:
         if not self._needs_slot(branch, base):
@@ -2255,7 +2284,8 @@ class MergeGate:
             suites = select_suites(paths, snap, base_decl, self.narrow_lib)
             forced, hits = self._blocked_hits(suites)
             stuck = self._undetermined_hits(suites)
-            forced = forced | set(stuck)
+            skipped = self._skipped_hits(suites)
+            forced = forced | set(stuck) | set(skipped)
             todo = []
             for suite in suites:
                 if suite in forced:  # 暫停中或暫停狀態不明：不沿用重試結果
@@ -2275,8 +2305,8 @@ class MergeGate:
                 if self.periodic is None:  # 補償控制缺席：子集漏抓沒有任何全套件會補上，一律跑全套件
                     full_only = {s: "定期全套件停用" for s in todo}
                 else:
-                    full_only = {s: "套件暫停中" if s in hits else "套件未判定中" if s in stuck else "暫停狀態不明"
-                                 for s in forced}
+                    full_only = {s: "套件暫停中" if s in hits else "套件未判定中" if s in stuck
+                                 else "套件未執行中" if s in skipped else "暫停狀態不明" for s in forced}
                 subsets = plan_test_subsets(paths, snap, todo, self.repo, self.test_selector, full_only)
             offset = ledger_offset(self.repo)  # 須早於快照：之後的寫入才都落在起點之後
             state_before = state_snapshot(self.repo)
@@ -2287,9 +2317,10 @@ class MergeGate:
         if attribution.external:
             print(f"{STATE_EXTERNAL_MESSAGE}\n{_state_list(attribution.external)}", end="")
         violation = _state_violation(attribution)
-        if violation:  # 污染判紅：同時卡住時以污染為準，理由內的未判定標記改寫，下游不誤認為未判定
+        if violation:  # 污染判紅：同時卡住或等不到名額時以污染為準，改寫理由內的辨識字串，下游不誤認為沒有結果
             self._note_own_result(undetermined=False)
-            return CheckResult(False, violation + reason.replace(UNDETERMINED_MARKER, "[同時卡住]"))
+            rewritten = reason.replace(UNDETERMINED_MARKER, "[同時卡住]")
+            return CheckResult(False, violation + rewritten.replace(SLOT_WAIT_TIMEOUT_TEXT, "[同時未取得名額]"))
         for suite in greens:  # 後面的套件紅燈時，前面已綠者仍記錄供重試沿用
             self.verified_suites[suite] = commit
         if not reason:
@@ -2404,8 +2435,9 @@ def launch_detached(repo: str) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     # periodic-run 不組批，移除 BATCH_MAX；靜默門檻要讓它讀到，保留
     env = {k: v for k, v in os.environ.items() if k not in (slot_gate.HELD_ENV, BATCH_MAX_ENV)}
-    # start_new_session 只在 POSIX 有效；Windows 以建立旗標脫離主控台（旗標在 POSIX 不存在，取 0）
-    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    # start_new_session 只在 POSIX 有效；Windows 以建立旗標讓子程序使用無視窗的主控台（旗標在 POSIX 不存在，取 0）。
+    # 不併用 DETACHED_PROCESS：兩者併用時 CREATE_NO_WINDOW 會被忽略
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     with open(out, "a", encoding="utf-8") as fh:
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "periodic-run", "--repo", repo],
                          cwd=repo, stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, env=env,
@@ -2596,28 +2628,33 @@ class PeriodicSuite:
         _emit_result(self.repo, f"{PERIODIC_LINE_PREFIX} 開始｜main {_short(head)}")
         with _sigterm_as_interrupt(), merge_snapshot(self.repo, head) as snap, source_scan_cache():
             suites = all_suites(snap)
-            red, hung = [], {}
+            red, hung, not_run = [], {}, []
             for suite in suites:
                 reason = _run_suites([suite], snap, self.repo, self.runner, self.repo, tag=head, paths=paths)
                 if is_undetermined(reason):  # 卡住或總時長逾時：不是紅燈，不二分、不暫停
                     hung[suite] = reason
+                elif is_not_executed(reason):  # 名額等待逾時：沒跑，結果不能歸給任何提交
+                    not_run.append(suite)
                 elif reason:
                     red.append(suite)
-            self._update(state, head, suites, red, snap, hung)
-        outcome = "red" if red else ("undetermined" if hung else "green")
+            self._update(state, head, suites, red, snap, hung, not_run)
+        outcome = "red" if red else ("undetermined" if hung or not_run else "green")
         parts = ([f"紅燈 {', '.join(red)}"] if red else []) + ([f"未判定 {', '.join(hung)}"] if hung else [])
+        parts += [f"未執行 {', '.join(not_run)}"] if not_run else []
         _emit_result(self.repo, f"{PERIODIC_LINE_PREFIX} 結束｜main {_short(head)}｜結果 {'；'.join(parts) or '綠燈'}")
         return {"result": outcome, "head": head, "suites": suites, "red": red, "undetermined": list(hung)}
 
     def _update(self, state: dict, head: str, suites: list, red: list, snap: str,
-                hung: Optional[dict] = None) -> None:
+                hung: Optional[dict] = None, not_run: Optional[list] = None) -> None:
         """hung：本輪卡住（或總時長逾時）的套件 -> 理由。它們不算綠燈（不推進 suite_green、不解除既有暫停），
-        也不算紅燈（不二分、不新增暫停）；只累計連續次數。"""
-        hung = hung or {}
+        也不算紅燈（不二分、不新增暫停）；只累計連續次數。
+        not_run：名額等待逾時而未執行的套件。同樣不算綠燈或紅燈，且不累計次數；記在 not_executed 欄位，
+        每輪重寫（跑出紅、綠或未判定即不在內），閘門據此對它跑全套件。"""
+        hung, not_run = hung or {}, not_run or []
         suite_green = dict(state.get("suite_green") or {})
         blocked = dict(state.get("blocked") or {})
         undetermined = _dict_field(state, "undetermined")
-        for suite in (s for s in suites if s not in red and s not in hung):
+        for suite in (s for s in suites if s not in red and s not in hung and s not in not_run):
             suite_green[suite] = head
             undetermined.pop(suite, None)
             if blocked.pop(suite, None) is not None:
@@ -2634,10 +2671,13 @@ class PeriodicSuite:
             blocked[suite] = self._locate(suite, suite_green.get(suite), head, snap)
             self._notify(suite, blocked[suite], "紅燈")
         undetermined = {s: v for s, v in undetermined.items() if s in suites}  # 已不存在的套件不留紀錄
-        state.update(suite_green=suite_green, blocked=blocked, undetermined=undetermined,
-                     last_run={"head": head, "result": "red" if red else ("undetermined" if hung else "green"),
+        not_executed = {s: {"head": head, "at": time.strftime("%Y-%m-%dT%H:%M:%S")} for s in not_run}
+        for suite, info in not_executed.items():
+            self._notify_not_executed(suite, info)
+        state.update(suite_green=suite_green, blocked=blocked, undetermined=undetermined, not_executed=not_executed,
+                     last_run={"head": head, "result": "red" if red else ("undetermined" if hung or not_run else "green"),
                                "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
-        if not red and not hung:  # 有套件未判定時整輪不算綠燈，last_green 不推進
+        if not red and not hung and not not_run:  # 有套件沒有結果時整輪不算綠燈，last_green 不推進
             state["last_green"] = head
 
     def _notify_undetermined(self, suite: str, info: dict) -> None:
@@ -2650,6 +2690,17 @@ class PeriodicSuite:
     def undetermined_suites(self) -> dict:
         """未判定中的套件 -> {count, since, head, last_line}；狀態檔不存在回空 dict，無法解析拋 PeriodicStateError。"""
         return _dict_field(self.read_state(), "undetermined")
+
+    def _notify_not_executed(self, suite: str, info: dict) -> None:
+        """未執行通知：寫 worktree-merge.log（同行 stdout）與 stderr。"""
+        line = (f"{PERIODIC_LINE_PREFIX} 未執行｜套件 {suite}｜名額等待逾時｜main {_short(info['head'])}｜"
+                f"不二分、不暫停、不推進綠燈基準；下一輪有結果前，觸及它的合併跑全套件")
+        _emit_result(self.repo, line)
+        sys.stderr.write(line + "\n")
+
+    def not_executed_suites(self) -> dict:
+        """最近一輪未執行的套件 -> {head, at}；欄位缺漏（舊狀態檔）回空 dict，無法解析拋 PeriodicStateError。"""
+        return _dict_field(self.read_state(), "not_executed")
 
     def _notify(self, suite: str, info: dict, label: str) -> None:
         """通知必寫 worktree-merge.log（同行 stdout），並寫 stderr。"""
@@ -2706,7 +2757,7 @@ class PeriodicSuite:
                 return verdict
         with merge_snapshot(self.repo, cand) as cand_snap:
             reason = _run_suites([suite], cand_snap, self.repo, self.runner, self.repo, tag=cand)
-        if is_undetermined(reason):
+        if is_undetermined(reason) or is_not_executed(reason):
             raise _BisectUndetermined(reason)
         return bool(reason)
 

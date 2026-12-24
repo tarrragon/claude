@@ -68,5 +68,7 @@ def test_launch_detached_passes_windows_flags(monkeypatch, tmp_path):
     mg.launch_detached(str(tmp_path))
     monkeypatch.setattr(mg.subprocess, "DETACHED_PROCESS", 0x8, raising=False)
     monkeypatch.setattr(mg.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    monkeypatch.setattr(mg.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     mg.launch_detached(str(tmp_path))
-    assert calls == [0, 0x208]
+    # 整值相等：含 CREATE_NO_WINDOW 與 CREATE_NEW_PROCESS_GROUP，且不含 DETACHED_PROCESS
+    assert calls == [0, 0x08000200]

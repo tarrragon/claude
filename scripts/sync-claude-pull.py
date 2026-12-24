@@ -939,12 +939,32 @@ def _git_text(root: Path, *args: str) -> str:
     return _run_git(root, *args).stdout.decode("utf-8", "replace").strip()
 
 
-def _list_claude_delta(root: Path) -> bytes:
-    """列出 .claude/ 下本次 pull 的 delta 路徑（NUL 分隔；含修改、刪除、新增）。"""
-    return _run_git(
+_CLAUDE_DELTA_PATHSPEC = (".claude", ":(exclude).claude/.sync-conflicts")
+
+
+def _nul_paths(output: bytes) -> list[bytes]:
+    return [p for p in output.split(b"\0") if p]
+
+
+def _list_unstaged_claude_delta(root: Path) -> list[bytes]:
+    """列出 .claude/ 下尚未暫存的 delta 路徑（含修改、刪除、新增）。"""
+    return _nul_paths(_run_git(
         root, "ls-files", "-z", "-m", "-d", "-o", "--exclude-standard",
-        "--", ".claude", ":(exclude).claude/.sync-conflicts",
-    ).stdout
+        "--", *_CLAUDE_DELTA_PATHSPEC,
+    ).stdout)
+
+
+def _list_staged_paths(root: Path, *pathspec: str) -> list[bytes]:
+    """列出 index 相對 HEAD 有變更的路徑（含已暫存刪除）。"""
+    return _nul_paths(_run_git(
+        root, "diff", "--cached", "--name-only", "-z", "--no-renames", "--", *pathspec,
+    ).stdout)
+
+
+def _list_claude_delta(root: Path) -> list[bytes]:
+    """列出 .claude/ 下本次 pull 的 delta 路徑（已暫存與未暫存的聯集）。"""
+    staged = _list_staged_paths(root, *_CLAUDE_DELTA_PATHSPEC)
+    return sorted(set(_list_unstaged_claude_delta(root)) | set(staged))
 
 
 def commit_delta(project_root: Path, short_sha: str) -> int:
@@ -958,16 +978,29 @@ def commit_delta(project_root: Path, short_sha: str) -> int:
     Action：成功傳回 0；失敗傳回 1，訊息含現場位置。
     """
     root = project_root
-    paths = _list_claude_delta(root)
-    if not paths:
-        print_color("沒有 .claude/ 下的 delta，無需提交")  # i18n-exempt
-        return 0
 
     def fail(msg: str) -> int:
         print_color(f"commit-delta 中止：{msg}", "red")  # i18n-exempt
         return 1
 
-    if _run_git(root, "add", "--pathspec-from-file=-", "--pathspec-file-nul", input_bytes=paths).returncode:
+    # 同步提交的 patch 取自整個 index，.claude/ 以外的暫存內容會一併帶入
+    outside = _list_staged_paths(root, ":/", ":(exclude).claude")
+    if outside:
+        listed = "\n".join(f"  {p.decode('utf-8', 'replace')}" for p in outside)
+        return fail(  # i18n-exempt
+            f"index 有 .claude/ 以外的暫存變更，請先提交或取消暫存後重跑：\n{listed}"
+        )
+
+    if not _list_claude_delta(root):
+        print_color("沒有 .claude/ 下的 delta，無需提交")  # i18n-exempt
+        return 0
+
+    # 只 add 未暫存部分：已暫存刪除的路徑不存在於工作區與 index，add 會失敗
+    unstaged = _list_unstaged_claude_delta(root)
+    if unstaged and _run_git(
+        root, "add", "--pathspec-from-file=-", "--pathspec-file-nul",
+        input_bytes=b"\0".join(sorted(set(unstaged))),
+    ).returncode:
         return fail("git add 失敗")  # i18n-exempt
     patch = _run_git(root, "diff", "--cached", "--binary").stdout
     staged_tree = _git_text(root, "write-tree")

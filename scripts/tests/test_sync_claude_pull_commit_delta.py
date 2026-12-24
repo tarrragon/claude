@@ -46,6 +46,8 @@ def repo(tmp_path: Path) -> Path:
     root = tmp_path / "consumer"
     root.mkdir()
     _git(root, "init", "-q", "-b", "main")
+    # 守衛寫的 hook-logs 在 consumer 端屬忽略路徑；不排除會被當成未追蹤的 delta
+    _write(root, ".git/info/exclude", ".claude/hook-logs/\n")
     _write(root, _CORE_PY, "VALUE = 1\n")
     _write(root, ".claude/sync-base.json", '{"last_synced_base_sha": "aaa"}\n')
     _git(root, "add", "-A")
@@ -107,3 +109,79 @@ def test_commit_delta_ignores_non_claude_changes(repo: Path) -> None:
 def test_parse_args_commit_delta() -> None:
     assert pull.parse_args(["--commit-delta"]).commit_delta is True
     assert pull.parse_args([]).commit_delta is False
+
+
+_OLD_PY = ".claude/lib/old_lib.py"
+
+
+def _commit_old_lib(root: Path) -> None:
+    """預先提交一個供刪除情境使用的檔案（以 .claude/ 下的非 core 路徑繞過守衛）。"""
+    _write(root, ".claude/notes.md", "old\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "notes")
+
+
+def _head(root: Path) -> str:
+    return _git(root, "rev-parse", "HEAD").stdout.strip()
+
+
+def _head_changes(root: Path) -> set[str]:
+    out = _git(root, "diff", "--name-status", "--no-renames", "HEAD^1", "HEAD").stdout
+    return {line for line in out.splitlines() if "hook-logs" not in line}
+
+
+_EXPECTED_CHANGES = {
+    f"M\t{_CORE_PY}",
+    f"A\t{_LIB_PY}",
+    "M\t.claude/sync-base.json",
+    "D\t.claude/notes.md",
+}
+
+
+def _assert_clean_landing(root: Path) -> None:
+    dirty = [l for l in _git(root, "status", "--porcelain").stdout.splitlines() if "hook-logs" not in l]
+    assert dirty == []
+    assert _git(root, "stash", "list").stdout.strip() == ""
+    assert _git(root, "branch", "--list", "chore/sync-*").stdout.strip() == ""
+
+
+def test_commit_delta_with_all_delta_staged(repo: Path) -> None:
+    _commit_old_lib(repo)
+    _make_delta(repo)
+    (repo / ".claude/notes.md").unlink()
+    _git(repo, "add", "-A", "--", _CORE_PY, _LIB_PY, ".claude/sync-base.json", ".claude/notes.md")
+    before = _head(repo)
+    assert pull.commit_delta(repo, "abc1234") == 0
+    assert _head(repo) != before
+    assert _head_changes(repo) == _EXPECTED_CHANGES
+    _assert_clean_landing(repo)
+
+
+def test_commit_delta_with_partially_staged_delta(repo: Path) -> None:
+    _commit_old_lib(repo)
+    _make_delta(repo)
+    (repo / ".claude/notes.md").unlink()
+    _git(repo, "add", "--", _CORE_PY, ".claude/notes.md")
+    assert pull.commit_delta(repo, "abc1234") == 0
+    assert _head_changes(repo) == _EXPECTED_CHANGES
+    _assert_clean_landing(repo)
+
+
+@pytest.mark.parametrize("stage_delta", [True, False])
+def test_commit_delta_stops_on_staged_non_claude_change(
+    repo: Path, stage_delta: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _make_delta(repo)
+    if stage_delta:
+        _git(repo, "add", "--", ".claude")
+    _write(repo, "other.txt", "unrelated\n")
+    _git(repo, "add", "other.txt")
+    before_head = _head(repo)
+    before_index = _git(repo, "write-tree").stdout.strip()
+    assert pull.commit_delta(repo, "abc1234") == 1
+    assert "other.txt" in capsys.readouterr().out
+    assert _head(repo) == before_head
+    assert _git(repo, "write-tree").stdout.strip() == before_index
+    assert _git(repo, "stash", "list").stdout.strip() == ""
+    assert _git(repo, "branch", "--list", "chore/sync-*").stdout.strip() == ""
+    assert len(_git(repo, "worktree", "list").stdout.strip().splitlines()) == 1

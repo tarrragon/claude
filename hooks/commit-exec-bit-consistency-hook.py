@@ -11,8 +11,9 @@
     - 無 shebang 卻 index mode 100755 -> 提示應 -x
     提示受眾含模型，走 additionalContext，不阻擋（exit 0）。
 
-判準：一律呼叫 lib/executable_bits.has_shebang；staged 內容以 `git show :<path>`
-寫入暫存檔後交給該函式，不另寫判準。index mode 取自 `git ls-files -s`。
+判準：一律呼叫 lib/executable_bits.is_shebang_bytes，不另寫判準。index mode 與
+物件 ID 取自 `git ls-files -s`，staged 內容以一次 `git cat-file --batch` 全部讀出，
+git 子程序數不隨 staged 檔數增加（逐檔啟動在 Windows 上會超過 hook 逾時）。
 
 失敗語意：任何內部例外 -> 寫日誌 + stderr 一行，exit 0（放行，失敗可見）。
 """
@@ -23,7 +24,6 @@ import re
 import shlex
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import List, Optional
 
@@ -37,7 +37,7 @@ from lib import (  # noqa: E402
     get_project_root,
     emit_hook_output,
 )
-from lib.executable_bits import has_shebang  # noqa: E402
+from lib.executable_bits import is_shebang_bytes  # noqa: E402
 
 HOOK_NAME = "commit-exec-bit-consistency-hook"
 EXIT_SUCCESS = 0
@@ -50,10 +50,10 @@ def is_git_commit_command(command: str) -> bool:
     return bool(GIT_COMMIT_PATTERN.search(command))
 
 
-def _git(cwd: str, *args: str) -> bytes:
+def _git(cwd: str, *args: str, stdin: Optional[bytes] = None) -> bytes:
     result = subprocess.run(
         ["git", "--no-optional-locks", "-C", cwd, *args],
-        capture_output=True, timeout=10,
+        input=stdin, capture_output=True, timeout=10,
     )
     if result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} rc={result.returncode}: {result.stderr.decode(errors='replace')}")
@@ -77,30 +77,54 @@ def _resolve_cwd(command: str, base_dir: str, logger) -> Optional[str]:
     return base_dir
 
 
+def _read_blobs(cwd: str, object_ids: List[str]) -> List[bytes]:
+    """以一次 `git cat-file --batch` 依序讀出 blob；輸出與請求不符即拋 RuntimeError。"""
+    if not object_ids:
+        return []
+    request = "".join(f"{oid}\n" for oid in object_ids).encode("ascii")
+    output = _git(cwd, "cat-file", "--batch", stdin=request)
+    blobs: List[bytes] = []
+    pos = 0
+    for oid in object_ids:
+        # 每筆格式："<oid> blob <size>\n<內容>\n"
+        header_end = output.find(b"\n", pos)
+        header = output[pos:header_end].split() if header_end >= 0 else []
+        if len(header) != 3 or header[1] != b"blob":
+            raise RuntimeError(f"git cat-file --batch 輸出筆數不符或缺物件: {oid}")
+        start = header_end + 1
+        end = start + int(header[2])
+        if output[end:end + 1] != b"\n":
+            raise RuntimeError(f"git cat-file --batch 內容長度不符: {oid}")
+        blobs.append(output[start:end])
+        pos = end + 1
+    return blobs
+
+
 def evaluate_staged(cwd: str, logger) -> Optional[str]:
     """回傳提示文字；staged 檔全部一致回傳 None。"""
     raw = _git(cwd, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=AM", "-z")
     paths = [p for p in raw.decode("utf-8", errors="replace").split("\0") if p]
     if not paths:
         return None
-    modes = {}
+    index = {}
     entries = _git(cwd, "ls-files", "-s", "-z", "--", *paths).decode("utf-8", errors="replace")
     for entry in entries.split("\0"):
         if not entry:
             continue
         meta, _, name = entry.partition("\t")
-        modes[name] = meta.split()[0]
+        mode, object_id = meta.split()[:2]
+        index[name] = (mode, object_id)
+    # 符號連結、子模組等不屬判定對象
+    targets = [
+        (name, *index[name]) for name in paths
+        if name in index and index[name][0] in (MODE_PLAIN, MODE_EXEC)
+    ]
+    blobs = _read_blobs(cwd, [object_id for _, _, object_id in targets])
+    logger.info("批次讀取 staged blob: %d 個（單次 git cat-file --batch）", len(blobs))
     need_exec: List[str] = []
     need_plain: List[str] = []
-    for name in paths:
-        mode = modes.get(name)
-        if mode not in (MODE_PLAIN, MODE_EXEC):
-            continue  # 符號連結、子模組等不屬判定對象
-        blob = _git(cwd, "show", f":{name}")
-        with tempfile.NamedTemporaryFile() as tmp:
-            tmp.write(blob)
-            tmp.flush()
-            shebang = has_shebang(Path(tmp.name))
+    for (name, mode, _), blob in zip(targets, blobs):
+        shebang = is_shebang_bytes(blob)
         if shebang and mode == MODE_PLAIN:
             need_exec.append(name)
         elif not shebang and mode == MODE_EXEC:

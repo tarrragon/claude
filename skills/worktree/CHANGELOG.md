@@ -2,6 +2,16 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.13.2（2026-12-24）— 已調整，待 Windows 實測：定期全套件在 Windows 背景啟動時跳出主控台視窗（tarrragon/claude#137）：
+- `scripts/merge_gate.py` 的 `launch_detached` 建立旗標由 `DETACHED_PROCESS` 改為 `CREATE_NO_WINDOW`，保留 `CREATE_NEW_PROCESS_GROUP`。POSIX 上旗標仍為 0。
+- 效果只在 macOS 以替身驗證旗標值，尚未在 Windows 觀測。
+
+**Version**: 1.13.1（2026-12-24）— 放寬：名額等待逾時（125，測試未執行）不再當成紅燈：
+- 批次合併不對半、不拒絕任何成員，跟隨者裁決結果記「逾時」。定期全套件不二分、不暫停、不推進綠燈基準、不解除既有暫停，結束行寫「未執行 <套件>」。生成產物命令的 125 同此處置。
+- 定期全套件未執行的套件記在 `not_executed`，下一輪有結果前，觸及它的合併跑全套件、不收窄 lib 加選、印 WARNING。
+- 紅燈、卡住、總時長逾時的行為不變；狀態污染與等不到名額同時發生仍判紅（結果字樣由「逾時」改為「中止」）。
+- 說明見 `references/subcommands.md`〈無輸出卡住與未判定〉，同節寫明單一紅燈的對半次數上界。
+
 **Version**: 1.13.0（2026-12-23）— 收緊：合併閘門與定期全套件新增無輸出卡住判定與「未判定」結果：
 - 套件超過門檻沒有新輸出時，記錄程序快照並終止整個程序群組，立刻釋放名額，不再等滿 3600 秒。只對 `SILENCE_THRESHOLDS` 內樣本足夠的套件啟用，門檻 300 秒；其餘維持總時長逾時。以 `MERGE_GATE_SILENCE_SECONDS`（0 停用）或 `merge-gate.yaml` 的 `silence_seconds` 調整。
 - 無輸出卡住與總時長逾時（124）記為「未判定」，不寫入，也不歸咎任何一張票：批次不對半、不重跑；定期全套件不二分、不新增暫停、不推進綠燈基準，既有暫停維持。名額等待逾時（125）與紅燈不變。

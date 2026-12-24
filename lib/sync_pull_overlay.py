@@ -795,6 +795,9 @@ def _confirm_full_overlay(
     確認來源依序：明示旗標 → 互動終端機 y/N。stdin 非 tty 且未帶旗標時無從
     詢問，直接中止並指出旗標，不把 EOF 當成回答 N（/sync-pull command 以
     AskUserQuestion 取得確認後帶旗標執行，腳本自己的 input() 在該環境必讀到 EOF）。
+    isatty() 為真但 input() 讀到 EOF 同樣視為無法詢問（Windows 的 /dev/null 對應
+    NUL，isatty() 回報真）。副作用：在真的終端機按 Ctrl+D 也得到 NON_INTERACTIVE，
+    呼叫端會改以詢問取得確認；取得確認前 overlay 不套用，安全性不變。
 
     參數:
         backup_dir: 備份目錄，中止時隨 SyncAborted 帶回 main
@@ -814,7 +817,9 @@ def _confirm_full_overlay(
         raise SyncAborted(backup_dir, reason=SyncAborted.NON_INTERACTIVE)
     try:
         answer = input("  Apply full overlay? [y/N] ").strip().lower()  # i18n-exempt
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
+        raise SyncAborted(backup_dir, reason=SyncAborted.NON_INTERACTIVE)
+    except KeyboardInterrupt:
         answer = ""
     if answer != "y":
         print_color("  Aborted.", "yellow")  # i18n-exempt

@@ -723,3 +723,87 @@ class TestResendAndConsecutive:
         item = mc.BatchItem("feat/x", sha_of(repo, "feat/x"), "m", {"pid": 4242, "key": "k"})
         gate._refuse(item, "[hooks] 全套件紅燈（exit 1）")  # 紅燈：清除
         assert "建議查該分支" not in self.refuse(repo)
+
+
+# ---------- 名額等待逾時（125，測試未執行）：不對半、不歸咎任何一張票（3.11.0-W1-495） ----------
+
+SLOT_WAIT = "[hooks] 等待本機名額逾時，全套件未執行"
+
+
+class TestNotExecutedBatch:
+    def test_slot_wait_batch_is_not_bisected_and_nothing_is_written(self, repo):
+        four_branches(repo)
+        calls, refused = [], []
+        before = git(repo, "rev-parse", "main")
+
+        def check(commit, *_a):
+            calls.append(commit)
+            return mc.CheckResult(False, SLOT_WAIT)
+
+        out = mc.merge_branch_cas("feat/t1", repo=str(repo), pre_merge_check=check,
+                                  batch=hooks_for(repo, ["feat/t2", "feat/t3", "feat/t4"], refused=refused))
+        assert not out.ok and out.error == SLOT_WAIT
+        assert len(calls) == 1
+        assert git(repo, "rev-parse", "main") == before
+        assert refused == [(f"feat/t{i}", SLOT_WAIT) for i in (2, 3, 4)]  # 全員同一結果，沒有人被單獨歸咎
+
+    def test_slot_wait_during_bisect_keeps_written_prefix(self, repo):
+        four_branches(repo)
+        calls, refused = [], []
+
+        def check(commit, *_a):
+            calls.append(commit)
+            if len(calls) == 1:
+                return mc.CheckResult(False, "[hooks] 全套件紅燈（exit 1），失敗項：x")
+            return mc.CheckResult(True) if len(calls) == 2 else mc.CheckResult(False, SLOT_WAIT)
+
+        out = mc.merge_branch_cas("feat/t1", repo=str(repo), pre_merge_check=check,
+                                  message="Merge feat/t1 (T-feat/t1)",
+                                  batch=hooks_for(repo, ["feat/t2", "feat/t3", "feat/t4"], refused=refused))
+        assert out.ok and len(calls) == 3
+        assert sorted(merge_subjects(repo)) == ["Merge feat/t1 (T-feat/t1)", "Merge feat/t2 (T-feat/t2)"]
+        assert refused == [("feat/t3", SLOT_WAIT), ("feat/t4", SLOT_WAIT)]
+
+    @pytest.mark.parametrize("reason,expected", [
+        (SLOT_WAIT, True),
+        ("[暫停] 套件 hooks 暫停中\n[skill:foo] 等待本機名額逾時，全套件未執行", True),
+        ("[hooks] 全套件紅燈（exit 1），失敗項：\n  等待本機名額逾時", False),
+        ("[hooks] [同時未取得名額]，全套件未執行", False),
+        ("[未判定] [hooks] 全套件逾時（3600 秒）", False),
+        ("", False),
+    ])
+    def test_is_not_executed(self, reason, expected):
+        assert mc.is_not_executed(reason) is expected
+
+    def test_follower_verdict_is_timeout_not_refusal(self, repo, tmp_path):
+        import os
+        make_branch(repo, "feat/f", ["lib/f1.txt"])
+        leader = mg.MergeGate(str(repo), lambda a, c: (0, "ok"), periodic=None)
+        item = mc.BatchItem("feat/f", sha_of(repo, "feat/f"), "m", {"pid": os.getpid(), "key": "k1"})
+        leader.batch_id = "b1"
+        leader._refuse(item, SLOT_WAIT)
+        verdict = slot_gate.read_sidecar(str(tmp_path / "slots"), "verdict", os.getpid(), "k1")
+        assert verdict["reason"] == SLOT_WAIT and verdict["result"] == mg.GATE_TIMEOUT
+
+    def test_state_pollution_with_slot_wait_is_still_red_and_bisected(self, repo):
+        """正向對照：污染與等不到名額同時發生仍判紅：對半重跑、不寫入。"""
+        hook_repo(repo)
+        make_branch(repo, "feat/polluter", [HOOK_TEST])
+        make_branch(repo, "feat/other", [".claude/hooks/tests/test_h2.py"])
+        runs, refused = [], []
+        before = git(repo, "rev-parse", "main")
+
+        def run(argv, cwd):
+            runs.append(cwd)
+            state = repo / ".claude/state/polluted.json"
+            state.parent.mkdir(parents=True, exist_ok=True)
+            state.write_text(json.dumps({"run": len(runs)}))  # 每次內容不同，重跑仍看得出變動
+            return 125, ""
+
+        out = mc.merge_branch_cas("feat/polluter", repo=str(repo),
+                                  pre_merge_check=mg.MergeGate(str(repo), run, periodic=None),
+                                  batch=hooks_for(repo, ["feat/other"], refused=refused))
+        assert not out.ok and "polluted.json" in out.error
+        assert len(runs) > 1  # 判紅：有對半重跑
+        assert git(repo, "rev-parse", "main") == before
+        assert mg.gate_result_label(out.error) != mg.GATE_TIMEOUT

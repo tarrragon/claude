@@ -133,9 +133,14 @@ def clone_repo(temp_dir: Path) -> None:
     env["GIT_HTTP_LOW_SPEED_LIMIT"] = GIT_HTTP_LOW_SPEED_LIMIT_BYTES
     env["GIT_HTTP_LOW_SPEED_TIME"] = GIT_HTTP_LOW_SPEED_TIME_SECONDS
 
+    # 暫存 clone 的工作樹須與 blob 同為 LF，否則系統層 core.autocrlf=true 會使
+    # _is_crlf_checkout 的換行正規化失效而產生假衝突（#158）。clone -c 寫入新 repo，
+    # 之後在該 clone 內的 checkout 也沿用。
+    clone_command = ["git", "clone", "-c", "core.autocrlf=false"]
+
     # 先嘗試 blob:none partial clone（保留 commit graph，blob lazy fetch）
     result = subprocess.run(
-        ["git", "clone", "--filter=blob:none", REPO_URL, str(temp_dir)],
+        [*clone_command, "--filter=blob:none", REPO_URL, str(temp_dir)],
         capture_output=True,
         text=True,
         env=env,
@@ -148,7 +153,7 @@ def clone_repo(temp_dir: Path) -> None:
             shutil.rmtree(temp_dir, ignore_errors=True)
         temp_dir.mkdir(parents=True, exist_ok=True)
         result = subprocess.run(
-            ["git", "clone", REPO_URL, str(temp_dir)],
+            [*clone_command, REPO_URL, str(temp_dir)],
             capture_output=True,
             text=True,
             env=env,

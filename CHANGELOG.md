@@ -1,3 +1,38 @@
+## [3.10.1] - 2026-12-24
+
+3.10.0 發版後回饋中承諾未達成的六項修補，主要是 Windows 上的 sync-pull 與提交檢查，另含合併閘門把「等不到測試名額」當成紅燈的誤判。五項在 macOS 以測試重現後修正，一項（主控台視窗）只能驗證旗標值；Windows 實機都還沒驗證，驗證步驟附在各 issue。
+
+### 對 consumer 的影響
+
+#### 修正
+- **Windows 且系統層 `core.autocrlf=true` 時 sync-pull 不再產生假衝突**（tarrragon/claude#158）：暫存 clone 以 `core.autocrlf=false` 檢出。升級到本版的那一次拉取仍執行舊版腳本，要用 3.10.0〈Known issues〉的命令：`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=false uv run ./.claude/scripts/sync-claude-pull.py`（寫法適用 Git Bash）。
+- **`sync-claude-pull.py --commit-delta` 在 delta 已暫存時照常提交**（tarrragon/claude#168）：delta 全部 `git add` 後原本回報沒有 delta、結束碼 0 而未提交。
+- **全量 overlay 確認讀到 EOF 時改回結束碼 10**：stdin 的 isatty() 為真但讀到 EOF（例如 Windows 將 /dev/null 對應到 NUL）時，原本當成回答 N 並以 1 結束，現在視為無法詢問，以 10 結束並指出 `--confirm-overlay`。在終端機按 Ctrl+D 也會得到 10；回答 N、直接 Enter 與 Ctrl+C 不變。（tarrragon/claude#131）
+- **定期全套件在 Windows 啟動時的主控台視窗（已調整，待 Windows 實測）**：worktree skill 1.13.2 將背景啟動 `periodic-run` 的建立旗標由 `DETACHED_PROCESS` 改為 `CREATE_NO_WINDOW`，保留 `CREATE_NEW_PROCESS_GROUP`；POSIX 行為不變。尚未在 Windows 觀測效果。（tarrragon/claude#137）
+- **權限位一致性提示不再逐檔啟動 git**：`commit-exec-bit-consistency-hook` 原本對每個 staged 檔各執行一次 `git show`，檔案多時在 Windows 超過 hook 逾時而擋下 `git commit`（tarrragon/claude#216）。改以一次 `git cat-file --batch` 讀取全部內容，git 子程序數不隨檔數增加；提示內容與判準不變，讀取失敗時寫日誌與 stderr 後放行。
+- **合併閘門的名額等待逾時不再當成套件紅燈**（tarrragon/claude#212，worktree skill 1.13.1）：套件等不到本機名額（125，測試未執行）時，批次合併不對半、不拒絕任何成員；定期全套件不二分、不暫停、不推進綠燈基準、不解除既有暫停；沒跑到的套件在下一輪有結果前，觸及它的合併改跑全套件並提出警告。
+
+#### 收緊
+- **`--commit-delta` 遇到 `.claude/` 以外的暫存變更時一律先停手**：在任何改動前以結束碼 1 結束並列出路徑，先提交或取消暫存再重跑。原本有 delta 時會在合併階段失敗，並留下分支、worktree 與 stash；沒有 delta 時原本回 0，現在也回 1。
+
+### 遷移步驟
+
+- **Windows 且系統層 `core.autocrlf=true`**：升級到本版的這一次拉取仍執行舊腳本，要用下列命令，否則會出現大量假衝突（寫法適用 Git Bash）。之後的拉取不再需要。
+
+  ```bash
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=false uv run ./.claude/scripts/sync-claude-pull.py
+  ```
+
+- 其他專案照常拉取，不需額外動作。
+
+### Known issues
+
+- **全量 overlay 的「將覆蓋」清單會列出只差換行的檔**：本地為 CRLF（`core.autocrlf=true`），且沒有基準點或基準點不可達時發生。不遺失資料，但真正的本地修改可能埋在清單裡，確認前後以 `git diff` 核對；非互動執行時可能以結束碼 10 停下等候確認。本版修正換行後才出現。已建票，列入下一個 minor 的候選池。
+- **權限位一致性提示仍有兩個上限**：三次 git 呼叫各有 10 秒上限，合計可達 hook 的 30 秒，碰到時在 Windows 仍可能擋下提交；staged 檔很多時路徑清單會超過 Windows 的命令列長度，屆時沒有提示，但不擋提交。一次提交很大的檔案時，記憶體用量比前版高（實測 4 個 150MB 檔由約 556MB 增為約 1.5GB）。已建票，列入下一個 minor 的候選池。
+- **宣告的測試命令自己以 125 結束時，會被當成等不到名額**：例如 `docker run` 失敗。定期全套件不判紅、不暫停；合併閘門仍不放行，之後觸及該套件的合併會跑全套件並警告。已建票，列入下一個 minor 的候選池。
+- **`--commit-delta` 會把已暫存的 `.claude/.sync-conflicts` 一起提交**：發生在另有 delta 時，請不要把該目錄加入暫存。已建票，列入下一個 minor 的候選池。
+- **3.10.0 列出的 Windows 項目**：sync-pull 假衝突、`/dev/null` 的結束碼、`--commit-delta` 誤報三項已修，主控台視窗已調整待實測。`test-hook-imports.sh` 在 Windows 逾時而顯示未驗證，尚未處理，已建票，列入下一個 minor 的候選池。3.10.0 的其餘已知問題不變。
+
 ## [3.10.0] - 2026-12-24
 
 主題「教學回饋」與「票的完整度」：記錄經驗時一併判斷是否值得寫成教學材料；實作票有「備妥」狀態，派發前可用命令逐項核對；提交時的內容檢查擴到所有提交路徑，不再只看 `git commit` 命令；合併閘門能辨識測試卡住，並與紅燈分開處理。

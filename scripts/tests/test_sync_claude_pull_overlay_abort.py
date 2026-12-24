@@ -102,12 +102,32 @@ def test_eof_aborts_nonzero_without_success_or_base(tmp_path, monkeypatch, capsy
     monkeypatch.setattr("builtins.input", _eof)
     rc, out = _run_main(capsys)
 
-    assert rc == 1
-    assert rc != pull.EXIT_CONFIRM_REQUIRED
+    # Windows 的 NUL 使 isatty() 為真而讀到 EOF：等同無法詢問（tarrragon/claude#131）
+    assert rc == pull.EXIT_CONFIRM_REQUIRED
+    assert CONFIRM_NEEDED_SIGNATURE in out
+    assert "--confirm-overlay" in out
     assert SUCCESS_MSG not in out
     assert "拉取已中止" in out and "重跑" in out
     assert not _base_written(project_root)
     assert (project_root / ".claude" / "rules" / "keep.md").read_text("utf-8") == "old\n"
+
+
+def test_ctrl_c_stays_declined(tmp_path, monkeypatch, capsys) -> None:
+    """對照：Ctrl+C 是使用者主動拒絕，不得被當成等確認。"""
+    project_root, _ = _setup(tmp_path, monkeypatch)
+    _tty(monkeypatch, True)
+
+    def _interrupt(*_a, **_k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("builtins.input", _interrupt)
+    rc, out = _run_main(capsys)
+
+    assert rc == 1
+    assert "拉取已中止：全量 overlay 未獲確認" in out
+    assert CONFIRM_NEEDED_SIGNATURE not in out
+    assert SUCCESS_MSG not in out
+    assert not _base_written(project_root)
 
 
 def test_answer_y_applies_zero_exit_success_and_base(tmp_path, monkeypatch, capsys) -> None:

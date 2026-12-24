@@ -4,7 +4,7 @@ description: "Use this skill for managing git worktrees for Ticket-based develop
 argument-hint: "<subcommand> [args]"
 allowed-tools: Bash, Read, Write, Edit
 metadata:
-  version: 1.13.0
+  version: 1.13.2
 ---
 
 # Worktree Management SKILL
@@ -108,9 +108,9 @@ cc runtime 派發 `isolation: "worktree"` 的 subagent 時自動建立隔離 wor
 **快照內跑的是受影響子集，全套件改在 main 上定期跑**（標題沿用「全套件」以保留既有引用錨點）：
 
 - **子集**：hooks、scripts、`skill:<名稱>` 三類 pytest 套件，只跑 `select_test_files` 選出的測試檔。選法是直接參照（匯入或字面提及改動檔，檔名不唯一時接受引號包住的父目錄名與檔名分別出現）加上沿匯入邊往上 2 層；遞移觸及的 conftest 不展開整個目錄。Flutter 與專案宣告套件照舊跑全套件。
-- **退回全套件**：選擇函式拋例外、依賴缺席、逾時（120 秒）、回傳 None、子集為 0 檔，該套件在定期全套件的暫停名單內（含暫停狀態讀不到），或定期全套件已停用，該套件改跑全套件。`worktree-merge.log` 每個套件記一行 `[合併前測試] 測試子集：套件 <名> 選中 N 檔` 或 `…退回全套件（<理由>）`。
+- **退回全套件**：選擇函式拋例外、依賴缺席、逾時（120 秒）、回傳 None、子集為 0 檔，該套件在定期全套件的暫停名單內（含暫停狀態讀不到）、定期全套件中未判定或未執行，或定期全套件已停用，該套件改跑全套件。`worktree-merge.log` 每個套件記一行 `[合併前測試] 測試子集：套件 <名> 選中 N 檔` 或 `…退回全套件（<理由>）`。
 - **main 定期全套件**：從上次定期全套件完成時的 head 起算，累計 4 筆合併且 heavy 名額空閒時，在 main 上跑全套件；累計 8 筆時不論是否空閒都強制排入。以脫離 session 的子程序執行，合併不等它。狀態在 `.claude/logs/merge-gate-periodic.json`；標記為執行中但 pid 已死、超過 4 小時或標記無法解析時，判為殘留並重跑。手動執行：`python3 .claude/skills/worktree/scripts/merge_gate.py periodic-run|periodic-status --repo <主 checkout>`。
-- **紅燈處置**：在上次全綠以來的合併中二分定位，暫停受影響套件，寫 `worktree-merge.log` 與 stderr，通知所屬線與主控，不自動 revert。暫停期間，觸及暫停套件的合併一律實跑該套件全套件，綠燈才放行（修正或 revert 由此合入），之後重跑全套件綠燈即解除。
+- **紅燈處置**：在上次全綠以來的合併中二分定位，暫停受影響套件，寫 `worktree-merge.log` 與 stderr，通知所屬線與主控，不自動 revert。名額等待逾時（125，測試未執行）不算紅燈，不二分、不暫停；下一輪有結果前，觸及該套件的合併改跑全套件並印 WARNING（見 `references/subcommands.md`〈無輸出卡住與未判定〉）。暫停期間，觸及暫停套件的合併一律實跑該套件全套件，綠燈才放行（修正或 revert 由此合入），之後重跑全套件綠燈即解除。
 - **停用開關**：`MERGE_GATE_PERIODIC=0` 停用定期全套件，只用於排除故障。停用期間合併閘門不跑子集，一律全套件，日誌理由寫「定期全套件停用」；補償控制不在時，閘門回到全套件，不留沒有全套件守著的區間。
 
 **Why**：全套件閘門的服務率（每小時約 4 筆）低於多線並行的到達率（每小時約 8 筆），佇列無法收斂；子集在關鍵路徑上只剩約一至三成秒數。子集會漏抓行程內狀態汙染與 main 既有失敗，所以必須由定期全套件兜底，延遲上限由 8 筆決定。**Action**：合併以子集綠燈為放行條件；main 被暫停的套件由所屬線修正或 revert，不以 `--skip-gate` 繞過。

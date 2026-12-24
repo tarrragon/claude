@@ -28,6 +28,11 @@ SHEBANG_PREFIX = b"#!"
 _ALWAYS_SKIP_DIR_NAMES = frozenset({".git"})
 
 
+def is_shebang_bytes(data: bytes) -> bool:
+    """判斷內容首兩個位元組是否為 shebang（`#!`）。"""
+    return data.startswith(SHEBANG_PREFIX)
+
+
 def has_shebang(path: Path) -> bool:
     """判斷檔案首兩個位元組是否為 shebang（`#!`）。
 
@@ -39,7 +44,7 @@ def has_shebang(path: Path) -> bool:
     """
     try:
         with path.open("rb") as handle:
-            return handle.read(len(SHEBANG_PREFIX)) == SHEBANG_PREFIX
+            return is_shebang_bytes(handle.read(len(SHEBANG_PREFIX)))
     except OSError:
         # 讀不到的檔案不屬判定對象（不改其權限），略過
         return False

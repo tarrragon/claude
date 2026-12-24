@@ -655,3 +655,123 @@ class TestUndeterminedPeriodic:
         out = wm.merge_branch_cas("feat-lib", repo=str(repo), pre_merge_check=mg.MergeGate(
             str(repo), FakeRunner(), periodic=ps))
         assert out.ok, out.error
+
+
+# ---------- 名額等待逾時（125，測試未執行）不是紅燈（3.11.0-W1-495） ----------
+
+class PubWaitRunner(FakeRunner):
+    """生成產物的命令（flutter pub get）等不到名額。"""
+
+    def __call__(self, argv, cwd):
+        return (125, "") if "pub" in argv else super().__call__(argv, cwd)
+
+
+class TestSlotWaitPeriodic:
+    def test_slot_wait_is_not_bisected_not_blocked_and_baselines_do_not_advance(self, repo):
+        base = baseline(repo)
+        merge_change(repo, 1, FOO, "VALUE = 1  # HANG\n")
+        merge_change(repo, 2, "lib/n2.txt", "x\n")
+        runner = HangRunner(rc=125)
+        result = periodic(repo, runner).run()
+        state = read_state(repo)
+        assert result["result"] == "undetermined" and result["red"] == []
+        assert len([1 for s, _ in runner.runs if s == "skill:foo"]) == 1  # 沒有二分重跑
+        assert state["blocked"] == {}
+        assert state["suite_green"]["skill:foo"] == base
+        assert state["last_green"] == base
+        assert state["last_run"]["result"] == "undetermined"
+        assert "skill:foo" not in (state.get("undetermined") or {})  # 不累計次數
+        assert "結果 未執行 skill:foo" in log_text(repo)
+
+    def test_existing_block_is_kept_and_undetermined_count_unchanged(self, repo):
+        _red_history(repo)
+        periodic(repo, HangRunner()).run()
+        state = read_state(repo)
+        state["undetermined"] = {"skill:foo": {"count": 1, "since": "2026-01-01T00:00:00",
+                                               "head": "x", "last_line": ""}}
+        (repo / mg.PERIODIC_STATE_FILE).write_text(json.dumps(state))
+        green_before = state["suite_green"].get("skill:foo")
+        merge_change(repo, 9, FOO, "VALUE = 1  # HANG\n")
+        assert periodic(repo, HangRunner(rc=125)).run()["result"] == "undetermined"
+        after = read_state(repo)
+        assert after["blocked"] == state["blocked"]
+        assert after["suite_green"].get("skill:foo") == green_before
+        assert after["undetermined"] == state["undetermined"]
+
+    def test_slot_wait_during_bisect_stops_bisect_and_still_blocks(self, repo):
+        _base, merges = _red_history(repo)
+        result = periodic(repo, HangRunner(hang_heads=[merges[1]], rc=125)).run()
+        info = read_state(repo)["blocked"]["skill:foo"]
+        assert result["result"] == "red"
+        assert info["culprit"] is None and info["red_head"] == merges[3]
+        assert "二分" in info["reason"] and "名額" in info["reason"]
+
+    def test_slot_wait_while_generating_artifacts_is_not_red(self, repo):
+        baseline(repo)
+        merge_change(repo, 1, "lib/n1.txt", "x\n")
+        result = periodic(repo, PubWaitRunner()).run()
+        assert result["result"] == "undetermined" and result["red"] == []
+        assert read_state(repo)["blocked"] == {}
+
+
+class TestSlotWaitCompensation:
+    """定期全套件沒跑到的套件沒有全套件結果可作補償：閘門對它跑全套件、不收窄、印 WARNING。"""
+
+    def skipped_setup(self, repo):
+        baseline(repo)
+        merge_change(repo, 1, FOO, "VALUE = 1  # HANG\n")
+        ps = periodic(repo, HangRunner(rc=125))
+        ps.run()
+        return ps
+
+    def merge_foo(self, repo, ps, branch):
+        make_branch(repo, branch, f".claude/skills/foo/{branch}.py", "Y = 3\n")
+        return wm.merge_branch_cas(branch, repo=str(repo), pre_merge_check=mg.MergeGate(
+            str(repo), FakeRunner(), periodic=ps, test_selector=lambda *_a: [".claude/skills/foo/tests/test_foo.py"]))
+
+    def test_skipped_suite_is_notified_and_next_merge_runs_full_with_warning(self, repo, capsys):
+        baseline(repo)
+        merge_change(repo, 1, FOO, "VALUE = 1  # HANG\n")
+        ps = periodic(repo, HangRunner(rc=125))
+        gate = mg.MergeGate(str(repo), FakeRunner(), periodic=ps)
+        assert gate.narrow_lib is True  # 對照
+        capsys.readouterr()
+        ps.run()
+        assert "[定期全套件] 未執行｜套件 skill:foo" in capsys.readouterr().err
+        assert "[定期全套件] 未執行｜套件 skill:foo" in log_text(repo)
+        entry = read_state(repo)["not_executed"]["skill:foo"]
+        assert entry["head"] == git(repo, "rev-parse", "main") and entry["at"]
+        assert gate.narrow_lib is False
+        out = self.merge_foo(repo, ps, "after-skip")
+        text = capsys.readouterr().out
+        assert out.ok, out.error
+        assert "WARNING" in text and "skill:foo" in text and "未執行" in text
+        assert "退回全套件（套件未執行中）" in log_text(repo)
+
+    def test_green_run_clears_the_entry_and_restores_subset(self, repo, capsys):
+        ps = self.skipped_setup(repo)
+        merge_change(repo, 2, FOO, "VALUE = 1\n")
+        assert periodic(repo).run()["result"] == "green"
+        assert read_state(repo)["not_executed"] == {}
+        capsys.readouterr()
+        assert self.merge_foo(repo, ps, "after-green").ok
+        assert "WARNING" not in capsys.readouterr().out
+        assert "套件 skill:foo 選中 1 檔" in log_text(repo)
+
+    @pytest.mark.parametrize("rc,value", [(124, "HANG"), (None, "BROKEN")])
+    def test_hung_or_red_run_clears_the_entry(self, repo, rc, value):
+        self.skipped_setup(repo)
+        merge_change(repo, 2, FOO, f"VALUE = 2  # {value}\n")
+        periodic(repo, HangRunner(rc=rc)).run()
+        assert read_state(repo)["not_executed"] == {}
+
+    def test_state_without_the_field_is_read_as_empty(self, repo, capsys):
+        baseline(repo)
+        state = read_state(repo)
+        state.pop("not_executed", None)
+        (repo / mg.PERIODIC_STATE_FILE).write_text(json.dumps(state))
+        ps = periodic(repo)
+        assert mg.MergeGate(str(repo), FakeRunner(), periodic=ps).narrow_lib is True
+        capsys.readouterr()
+        assert self.merge_foo(repo, ps, "old-state").ok
+        assert "WARNING" not in capsys.readouterr().out

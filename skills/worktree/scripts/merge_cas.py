@@ -8,6 +8,7 @@ MergeOutcome 為結果。_sleep／_clock 是測試接縫，只在本模組替換
 
 import contextlib
 import os
+import re
 import subprocess
 import sys
 import time
@@ -73,6 +74,10 @@ _LOG_FILE = os.path.join(".claude", "logs", "worktree-merge.log")  # 與 merge_g
 # 未判定：套件卡住或總時長逾時，測試沒有跑出紅燈或綠燈。理由文字以此標記起頭，批次與單票路徑靠它辨識
 UNDETERMINED_MARKER = "[未判定]"
 
+# 名額等待逾時（結束碼 125）：測試沒有開始跑，結果不能歸給任何提交。理由行為「[<套件>] <本字串>…」
+SLOT_WAIT_TIMEOUT_TEXT = "等待本機名額逾時"
+_NOT_EXECUTED_LINE = re.compile(rf"^\[[^\]]+\] {SLOT_WAIT_TIMEOUT_TEXT}")
+
 
 @dataclass(frozen=True)
 class CheckResult:
@@ -86,6 +91,11 @@ class CheckResult:
 def is_undetermined(reason: str) -> bool:
     """理由是否為未判定：標記必須在某一行的開頭（暫停說明等前綴行之後仍算）。"""
     return any(line.startswith(UNDETERMINED_MARKER) for line in (reason or "").splitlines())
+
+
+def is_not_executed(reason: str) -> bool:
+    """理由是否為測試未執行（名額等待逾時）：不是紅燈，不對半、不歸咎任何一張票。"""
+    return any(_NOT_EXECUTED_LINE.match(line) for line in (reason or "").splitlines())
 
 
 # 簽名：(merge_commit_sha, target_ref, expected_old_sha, attempt) -> CheckResult
@@ -570,14 +580,14 @@ class _BatchRun:
         if not red:
             self.green_ids = {id(u) for u in units}
             return self._write(units, commits, lo, hi)
-        if is_undetermined(red):
+        if is_undetermined(red) or is_not_executed(red):
             return self._abandon(units, lo, red)
         while True:
             if hi == lo + 1:
                 return self._reject(units, hi, red)
             mid = (lo + hi) // 2
             reason = self._check(commits, mid, lo)
-            if is_undetermined(reason):  # 已寫入的綠燈前綴保留，其餘成員未判定
+            if is_undetermined(reason) or is_not_executed(reason):  # 已寫入的綠燈前綴保留，其餘成員沒有結果
                 return self._abandon(units, lo, reason)
             if reason:
                 hi, red = mid, reason
@@ -588,7 +598,7 @@ class _BatchRun:
             lo = mid
 
     def _abandon(self, units: list, lo: int, reason: str) -> str:
-        """未判定：units[lo:] 都沒有結果，不對半、不重跑；領導者記理由，跟隨者以裁決檔回報同一理由。"""
+        """未判定或測試未執行：units[lo:] 都沒有結果，不對半、不重跑；領導者記理由，跟隨者以裁決檔回報同一理由。"""
         for unit in units[lo:]:
             if unit is self.leader:
                 self.leader_error = reason
