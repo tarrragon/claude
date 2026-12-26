@@ -1,3 +1,31 @@
+## [3.11.1] - 2026-12-27
+
+3.11.0 發版後回饋的修補。主要是 sync-pull 把 `.claude/worktrees/` 一起備份到系統暫存目錄，worktree 多時可寫滿系統磁碟；另修正 Rust 的 `tests.rs` 被當成產品檔，以及 3.11.0 帶出的一個 skill-sync 測試紅燈（只影響測試，不影響同步功能）。都在 macOS 驗證，Windows 實機尚未驗證。
+
+### 對 consumer 的影響
+
+#### 修正
+- **sync-pull 的備份不再寫滿系統磁碟**（tarrragon/claude#225）：原本每次執行（含預覽）都把整個 `.claude/`（連同 `.claude/worktrees/` 下的 linked worktree）備份到系統暫存目錄，中止也不清理，worktree 多時可寫滿系統磁碟。
+  - 備份排除 `.claude/` 根層的 `worktrees/`；其他層的同名目錄照常備份。`/sync-pull` 的穩定備份指令同樣排除。
+  - 全量 overlay 中止時刪除備份，只留 dry-run 清單檔。
+  - 備份建立失敗時刪除不完整的備份，印出原因、`.claude/` 未改動與處置，結束碼為 1。
+  - 從 3.11.0 以前的版本升級時，第一次拉取仍先由舊腳本備份一次；換用新腳本後該備份即刪除。
+- **分析先行檢查點把 Rust 的 tests.rs 當成測試檔**（tarrragon/claude#54）：檔名恰為 `tests.rs` 的檔案不再因票面章節未填而被擋下。寫在產品檔內的 `#[cfg(test)]` 模組無法由檔名判斷，寫入該產品檔仍會擋下。
+- **版號一致性測試讀取帶日期的 CHANGELOG 條目**：`**Version**: X.Y.Z（YYYY-MM-DD）` 格式只取版號本體比對，日期不再被當成版號的一部分。
+
+### 遷移步驟
+
+- **`.claude/worktrees/` 較大的專案**：升級到本版的這一次拉取，仍由舊腳本先備份一次，換用新腳本後才刪除該備份。系統磁碟放不下時，先移除不用的 worktree，或把 `TMPDIR`、`TEMP`、`TMP` 指到空間足夠的磁碟再拉取。之後的拉取不再需要。
+- **本地改過同步腳本，或把它列入 sync-preserve 的專案**：不會換用新腳本，每次拉取仍會備份 worktree。先收回本地修改，或自行合併本版的 `.claude/scripts/sync-claude-pull.py` 與 `.claude/lib/sync_pull_overlay.py`。
+- **從 3.10.x 以前升級**：另照 3.11.0〈遷移步驟〉調整。Windows 且從 3.10.0 以前升級時，拉取命令見 3.10.1〈遷移步驟〉。
+
+### Known issues
+
+- **sync-pull 在系統暫存目錄仍有兩種殘留**：三方合併後留下 `claude-rb` 開頭的回滾暫存檔；指定的版本不存在或無法 checkout 時，留下一份不含 worktree 的備份（由程式碼判讀，尚未重現）。都可手動刪除。已建票，列入下一個 minor 的候選池。
+- **寫在 Rust 產品檔內的 `#[cfg(test)]` 模組仍會被分析先行檢查點擋下**：無法由檔名判斷。先填好票的 Problem Analysis 再寫入。
+- **測試命令可能被說成寫入 `lib/_bash_guard_combination_overflow` 而擋下**（tarrragon/claude#180）：同一個變數有多個可能值，又在經 python 啟動的命令中出現多次時發生，不是越界。把路徑寫完整、逐條下命令即可通過。已建票，列入下一個 minor 的候選池。
+- 3.11.0 的其餘已知問題不變。
+
 ## [3.11.0] - 2026-12-26
 
 主題四個：合併閘門與 worktree、hook 執行基礎設施與輸出可見性、寫入守衛與命令守衛、ticket CLI。完整套件在 main 上分段定期執行並沿用綠燈結果；`complete` 一次列出全部未滿足的條件，結案後自動清理已交付的 worktree。本版有多項收緊，升級前先看〈遷移步驟〉。三項 Windows 首次安裝的問題（tarrragon/claude#222、#223、#224）一併修正，Windows 實機尚未驗證。

@@ -57,15 +57,17 @@ description: 從獨立 repo 拉取最新 .claude 配置 (https://github.com/tarr
      - **先建立穩定備份再套用**：先執行以下備份指令，再執行 `uv run ./.claude/scripts/sync-claude-pull.py --confirm-overlay <target SHA>`
        ```bash
        BACKUP_DIR=".claude-backup-$(date +%Y%m%d-%H%M%S)"
-       cp -r .claude "$BACKUP_DIR/"
+       mkdir -p "$BACKUP_DIR"
+       tar -cf - --exclude=.claude/worktrees .claude | tar -xf - -C "$BACKUP_DIR"
        echo "備份已建立：$BACKUP_DIR"
        ```
      - **取消**：不再執行腳本。步驟 2 那次執行沒有改動 `.claude/`
+   - 腳本取消或中止時不留備份：步驟 2 的中止只留 dry-run 清單檔。腳本自動備份與上述穩定備份都不含 `.claude/worktrees`（linked worktree 是另外的 checkout，同步不寫入）
    - 帶 SHA 重跑會重新 clone；實際上游 commit 與帶入的 SHA 相符才套用。不符時腳本中止（結束碼 10，`.claude/` 未改動），並印出依新 commit 重算的 dry-run 清單與新 target SHA：回到本步驟，以新清單與新 SHA 重新詢問用戶
 
 4. **顯示備份位置**
-   - 腳本會輸出備份目錄位置
-   - 告知用戶如需還原可使用備份
+   - 套用成功時腳本才輸出備份目錄位置；取消或中止時不留備份，不向用戶回報備份位置
+   - 告知用戶如需還原可使用備份（備份不含 `.claude/worktrees`）
 
 5. **自動偵測需要重新安裝的套件**
    - 使用 `git diff` 自動掃描 `.claude/skills/*/pyproject.toml` 的版本變更

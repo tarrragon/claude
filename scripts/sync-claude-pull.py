@@ -195,6 +195,7 @@ from lib.sync_pull_overlay import (  # noqa: E402,F401
     _sha_matches,
     _should_skip_sync_item,
     _write_overlay_list_file,
+    OVERLAY_LIST_FILE_NAME,
     backup_claude_dir,
     cleanup_stale_files,
     collect_remote_files,
@@ -410,6 +411,24 @@ def _rerun_with_upstream_script(exc: ScriptUpgradeRerun, project_root: Path) -> 
         shutil.rmtree(exc.backup_dir, ignore_errors=True)
 
 
+class BackupFailed(Exception):
+    """建立備份失敗（磁碟空間不足等）；main 據此印原因與處置後以 1 結束。
+
+    temp_root 是備份所在的系統暫存目錄，cause 是原始例外。
+    """
+
+    def __init__(self, temp_root: Path, cause: OSError) -> None:
+        super().__init__(str(cause))
+        self.temp_root = temp_root
+        self.cause = cause
+
+
+def _discard_backup(backup_dir: Path) -> None:
+    """刪除備份內容，保留 backup_dir 內的 dry-run 清單檔。"""
+    shutil.rmtree(backup_dir / ".claude", ignore_errors=True)
+    (backup_dir / "FLUTTER.md").unlink(missing_ok=True)
+
+
 def _sync_with_backup(
     project_root: Path,
     temp_dir: Path,
@@ -436,10 +455,14 @@ def _sync_with_backup(
     # 備份當前配置
     print_color("備份當前配置...")
     backup_dir = Path(tempfile.mkdtemp(prefix="claude-backup-"))
-    backup_claude_dir(claude_dir, backup_dir / ".claude")
     flutter_md = project_root / "FLUTTER.md"
-    if flutter_md.exists():
-        shutil.copy2(flutter_md, backup_dir / "FLUTTER.md")
+    try:
+        backup_claude_dir(claude_dir, backup_dir / ".claude")
+        if flutter_md.exists():
+            shutil.copy2(flutter_md, backup_dir / "FLUTTER.md")
+    except OSError as err:  # 含 shutil.Error
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        raise BackupFailed(backup_dir.parent, err) from err
 
     # 載入本地特化檔案清單
     preserve = load_preserve_list(claude_dir)
@@ -800,6 +823,9 @@ def _clone_and_backup(
         )
     except ScriptUpgradeRerun as rerun:
         rerun.temp_dir = temp_dir
+        raise
+    except BaseException:
+        shutil.rmtree(temp_dir, ignore_errors=True)
         raise
     return temp_dir, backup_dir
 
@@ -1198,12 +1224,20 @@ def main() -> None:
             print_color("拉取已中止：全量 overlay 未獲確認（回答非 y，或 stdin 為 EOF）。", "red")  # i18n-exempt
             print_color("未更新 .claude、未寫入基準點、未執行模板更新。", "red")  # i18n-exempt
             print_color("處置：在可互動的終端機重跑並回答 y，或先建立基準點後再拉取。", "red")  # i18n-exempt
-        print_color(f"備份位置: {aborted.backup_dir}", "yellow")  # i18n-exempt
+        _discard_backup(aborted.backup_dir)
+        print_color(f"完整清單檔: {aborted.backup_dir / OVERLAY_LIST_FILE_NAME}（備份已刪除）", "yellow")  # i18n-exempt
         sys.exit(
             EXIT_CONFIRM_REQUIRED
             if aborted.reason in (SyncAborted.NON_INTERACTIVE, SyncAborted.SHA_MISMATCH)
             else 1
         )
+    except BackupFailed as failed:
+        cause = failed.cause
+        first = cause.args[0][0] if isinstance(cause, shutil.Error) and cause.args and cause.args[0] else cause
+        print_color(f"拉取已中止：備份 .claude 失敗（{first}）", "red")  # i18n-exempt
+        print_color(".claude/ 未改動，不完整的備份已刪除。", "red")
+        print_color(f"處置：清出 {failed.temp_root} 的空間，或把 TMPDIR、TEMP、TMP 指到空間足夠的磁碟後重跑。", "red")
+        sys.exit(1)
     except BaseBlobReadError as blob_error:
         # fail-loud 但不印 traceback：訊息已含處置；變更已於 apply 階段回滾
         print_color(str(blob_error), "red")

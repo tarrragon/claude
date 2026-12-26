@@ -13,6 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from skill_sync.cli import (  # noqa: E402
+    _VERSION_LINE_RE,
     _apply_prune,
     _check_push_revert,
     _check_suspect_revert,
@@ -3469,13 +3470,11 @@ _SKILL_ROOT = Path(__file__).resolve().parents[1]
 def _changelog_leading_version(changelog: Path) -> str | None:
     """取 CHANGELOG 最上方（最新）的 `**Version**:` 版號。
 
-    逐行掃到第一個命中就停：本檔慣例是新到舊排列，首個條目即當前版本。
+    取第一個命中：本檔慣例是新到舊排列，首個條目即當前版本。
+    只取 semver，日期尾綴不計入。
     """
-    for line in changelog.read_text(encoding="utf-8").splitlines():
-        matched = re.match(r"\*\*Version\*\*:\s*(\S+)", line.strip())
-        if matched:
-            return matched.group(1)
-    return None
+    matched = _VERSION_LINE_RE.search(changelog.read_text(encoding="utf-8"))
+    return matched.group(1) if matched else None
 
 
 def _pyproject_version(pyproject: Path) -> str | None:
@@ -3495,11 +3494,10 @@ def _pyproject_version(pyproject: Path) -> str | None:
     return tomllib.loads(text).get("project", {}).get("version")
 
 
-def test_three_version_addresses_agree():
-    """CHANGELOG 首個條目、SKILL.md metadata.version、pyproject.toml 三處版號必須相等。"""
-    changelog = _changelog_leading_version(_SKILL_ROOT / "CHANGELOG.md")
-    skill_md = _extract_single_version(_SKILL_ROOT / "SKILL.md")
-    pyproject = _pyproject_version(_SKILL_ROOT / "pyproject.toml")
+def _assert_version_addresses_agree(root: Path) -> None:
+    changelog = _changelog_leading_version(root / "CHANGELOG.md")
+    skill_md = _extract_single_version(root / "SKILL.md")
+    pyproject = _pyproject_version(root / "pyproject.toml")
 
     assert changelog is not None, "CHANGELOG.md 讀不到任何 **Version**: 條目"
     assert skill_md is not None, "SKILL.md frontmatter 讀不到 metadata.version"
@@ -3510,6 +3508,44 @@ def test_three_version_addresses_agree():
         f"  SKILL.md metadata.version : {skill_md}\n"
         f"  pyproject.toml version    : {pyproject}"
     )
+
+
+def test_three_version_addresses_agree():
+    """CHANGELOG 首個條目、SKILL.md metadata.version、pyproject.toml 三處版號必須相等。"""
+    _assert_version_addresses_agree(_SKILL_ROOT)
+
+
+def _write_version_addresses(root: Path, changelog_entry: str, version: str) -> None:
+    (root / "CHANGELOG.md").write_text(
+        f"# demo\n\n**Version**: {changelog_entry}\n", encoding="utf-8"
+    )
+    (root / "SKILL.md").write_text(
+        f"---\nname: demo\nmetadata:\n  version: {version}\n---\n\n# demo\n",
+        encoding="utf-8",
+    )
+    (root / "pyproject.toml").write_text(
+        f'[project]\nname = "demo"\nversion = "{version}"\n', encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    "changelog_entry",
+    ["9.9.9（2026-12-26）— x", "9.9.9 — x"],
+    ids=["dated", "undated"],
+)
+def test_version_addresses_agree_with_or_without_date_suffix(tmp_path, changelog_entry):
+    _write_version_addresses(tmp_path, changelog_entry, "9.9.9")
+
+    _assert_version_addresses_agree(tmp_path)
+
+
+def test_version_addresses_disagree_with_date_suffix(tmp_path):
+    _write_version_addresses(tmp_path, "9.9.8（2026-12-26）— x", "9.9.9")
+
+    # 先驗讀出值：讀取式把日期併入版號時同樣會紅，只驗拋錯分不出原因。
+    assert _changelog_leading_version(tmp_path / "CHANGELOG.md") == "9.9.8"
+    with pytest.raises(AssertionError, match="三個版號住址不一致"):
+        _assert_version_addresses_agree(tmp_path)
 
 
 def test_version_address_readers_extract_each_address(tmp_path):

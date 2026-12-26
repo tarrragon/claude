@@ -248,11 +248,24 @@ def test_subagent_mapped_ticket_missing_allowed(root, log, caplog):
     ".claude/hooks/tests/test_x.py",
     "docs/notes.md",
     "docs/work-logs/v9/v9.9/v9.9.0/tickets/9.9.0-W1-001.md",
+    "src/foo/tests.rs",
 ])
 def test_excluded_paths_allowed(root, log, rel):
     write_ticket(root)
     map_agent(root)
     assert hook.evaluate(payload(root, rel), root, log) == (None, None)
+
+
+@pytest.mark.parametrize("rel", [
+    "src/foo/mod.rs",
+    "src/foo/mytests.rs",
+    "src/foo/tests.rs.bak",
+])
+def test_rust_product_files_still_denied(root, log, rel):
+    """E2 正向對照：只有檔名恰為 tests.rs 才視為測試檔"""
+    write_ticket(root)
+    map_agent(root)
+    assert hook.evaluate(payload(root, rel), root, log)[0] == "deny"
 
 
 @pytest.mark.parametrize("path", [

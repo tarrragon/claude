@@ -69,6 +69,9 @@ SKIP_DURING_SYNC = REMOTE_ONLY | LOCAL_ONLY_PATTERNS
 BACKUP_IGNORE_PATTERNS = tuple(sorted(ALL_TOOL_ARTIFACT_PATTERNS)) + tuple(
     f"*{suffix}" for suffix in sorted(TOOL_ARTIFACT_DIR_SUFFIXES)
 )
+# 只在 .claude 根層排除：linked worktree 是另外的 checkout，同步不寫入，還原時也不需要
+BACKUP_ROOT_EXCLUDES = frozenset({"worktrees"})
+OVERLAY_LIST_FILE_NAME = "overlay-dry-run-list.txt"
 
 
 def should_use_full_overlay(claude_dir: Path, base_reachable: bool) -> bool:
@@ -761,22 +764,26 @@ def detect_changed_packages(project_root: Path) -> None:
 
 
 def backup_claude_dir(claude_dir: Path, dest: Path) -> None:
-    """備份 .claude 目錄至 dest，排除工具產物（Q）。
+    """備份 .claude 目錄至 dest，排除工具產物（Q）與根層 worktrees。
 
     使用 shutil.ignore_patterns 排除 BACKUP_IGNORE_PATTERNS（manifest 工具產物類別），
-    避免備份 bloat / 變慢 / 遇 broken symlink 拋例外。symlinks=False
+    避免備份 bloat / 變慢 / 遇 broken symlink 拋例外。BACKUP_ROOT_EXCLUDES 只在
+    來源根層排除，其他層同名目錄照常備份。symlinks=False
     沿用主同步行為（複製 symlink 指向的內容而非連結本身）。
 
     參數:
         claude_dir: 來源 .claude 目錄
         dest: 備份目標路徑（例如 backup_dir / ".claude"）
     """
-    shutil.copytree(
-        claude_dir,
-        dest,
-        symlinks=False,
-        ignore=shutil.ignore_patterns(*BACKUP_IGNORE_PATTERNS),
-    )
+    ignore_artifacts = shutil.ignore_patterns(*BACKUP_IGNORE_PATTERNS)
+
+    def _ignore(dir_path, names):
+        ignored = set(ignore_artifacts(dir_path, names))
+        if Path(dir_path) == claude_dir:
+            ignored |= BACKUP_ROOT_EXCLUDES & set(names)
+        return ignored
+
+    shutil.copytree(claude_dir, dest, symlinks=False, ignore=_ignore)
 
 
 class SyncAborted(Exception):
@@ -868,6 +875,6 @@ def _write_overlay_list_file(
     lines += [f"- delete: {r}" for r, t in will_delete if not t]
     lines.append(f"跳過復活 {len(will_skip_resurrection)} 個")
     lines += [f"x skip-resurrection: {r}" for r in will_skip_resurrection]
-    list_file = backup_dir / "overlay-dry-run-list.txt"
+    list_file = backup_dir / OVERLAY_LIST_FILE_NAME
     list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return list_file

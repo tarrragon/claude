@@ -70,6 +70,7 @@ _TEST_DIR_NAMES = {"test", "tests", "__tests__", "spec"}
 _TEST_FILE_PATTERNS = (
     re.compile(r"^test_.*\.py$"),
     re.compile(r"^conftest\.py$"),
+    re.compile(r"^tests\.rs$"),
     re.compile(r"_test\.[A-Za-z0-9]+$"),
     re.compile(r"\.(test|spec)\.[A-Za-z0-9]+$"),
 )
