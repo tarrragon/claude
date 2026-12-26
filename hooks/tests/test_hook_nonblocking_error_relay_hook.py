@@ -387,3 +387,142 @@ def test_e2e_relays_own_failure_once_after_recovery(tmp_path):
     assert "hook-nonblocking-error-relay-hook.py" in _context_of(recovered)
     again = _run_hook(tmp_path, _payload(t, "PostToolUse"))
     assert _context_of(again) == ""
+
+
+# ---------------------------------------------------------------------------
+# hook 逾時（hook_cancelled）與代理人 transcript
+# ---------------------------------------------------------------------------
+
+TIMEOUT_COMMAND = "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/slow-hook.py"
+# 真實 transcript 的另一種 command 形狀：沒有檔名
+OPAQUE_COMMAND = "command hook 12"
+AGENT_FILE = "agent-a1.jsonl"
+
+
+def _cancelled_entry(
+    uuid: str, *, command: str = TIMEOUT_COMMAND, timed_out: bool = True
+) -> dict:
+    return {
+        "attachment": {
+            "type": "hook_cancelled",
+            "hookName": "SessionStart:compact",
+            "hookEvent": "SessionStart",
+            "command": command,
+            "durationMs": 40005,
+            "timedOut": timed_out,
+            "timeoutMs": 40000,
+        },
+        "type": "attachment",
+        "uuid": uuid,
+    }
+
+
+def _agent_path(t: Path) -> Path:
+    d = t.with_suffix("") / "subagents"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / AGENT_FILE
+
+
+@pytest.mark.parametrize(
+    "command, label", [(TIMEOUT_COMMAND, "slow-hook.py"), (OPAQUE_COMMAND, OPAQUE_COMMAND)]
+)
+def test_e2e_relays_timeout_once(tmp_path, command, label):
+    t = tmp_path / "t.jsonl"
+    _write_lines(t, [_cancelled_entry("c1", command=command)])
+
+    ctx = _context_of(_run_hook(tmp_path, _payload(t)))
+    assert "runtime 記錄到 1 筆 hook 逾時（runtime 終止該 hook，輸出沒有送達）：" in ctx
+    assert f"- {label}（SessionStart:compact）：逾時（40000 毫秒）" in ctx
+    assert "非阻擋錯誤" not in ctx
+    assert _context_of(_run_hook(tmp_path, _payload(t, "PostToolUse"))) == ""
+
+
+def test_e2e_ignores_cancel_without_timeout(tmp_path):
+    t = tmp_path / "t.jsonl"
+    _write_lines(t, [_cancelled_entry("c1", timed_out=False)])
+    proc = _run_hook(tmp_path, _payload(t))
+    assert proc.returncode == 0, proc.stderr
+    assert _context_of(proc) == ""
+
+
+def test_e2e_header_lists_both_kinds(tmp_path):
+    t = tmp_path / "t.jsonl"
+    _write_lines(t, [_error_entry("e1"), _cancelled_entry("c1")])
+    header = _context_of(_run_hook(tmp_path, _payload(t))).splitlines()[0]
+    assert "1 筆 hook 非阻擋錯誤（" in header
+    assert "）、1 筆 hook 逾時（" in header
+
+
+def test_e2e_error_only_text_is_unchanged(tmp_path):
+    t = tmp_path / "t.jsonl"
+    _write_lines(t, [_error_entry("e1")])
+    assert _context_of(_run_hook(tmp_path, _payload(t))) == (
+        "[hook-nonblocking-error-relay] runtime 記錄到 1 筆 hook 非阻擋錯誤"
+        "（exit 非 0 非 2：runtime 只寫進 transcript、不送模型，工具照常執行，"
+        "該 hook 這次沒有發揮作用）：\n"
+        "- crash-hook.py（PreToolUse:Bash，exit 1）："
+        "ModuleNotFoundError: No module named 'does_not_exist_mod'\n"
+        "請告知用戶哪支 hook 失效；累計筆數可用 "
+        "`ticket track hook-liveness <hook 路徑>` 查詢。"
+    )
+
+
+@pytest.mark.parametrize(
+    "make_entry, kind", [(_error_entry, "error"), (_cancelled_entry, "timeout")]
+)
+def test_e2e_relays_agent_transcript_once(tmp_path, make_entry, kind):
+    t = tmp_path / "t.jsonl"
+    _write_lines(t, [_plain_entry("u0")])
+    _write_lines(_agent_path(t), [make_entry("a1")])
+
+    ctx = _context_of(_run_hook(tmp_path, _payload(t)))
+    assert f"［代理人檔 {AGENT_FILE}］" in ctx
+    assert _context_of(_run_hook(tmp_path, _payload(t, "PostToolUse"))) == ""
+    record = json.loads((tmp_path / "records" / "sess-1.jsonl").read_text(encoding="utf-8"))
+    assert (record["agent_file"], record["kind"]) == (AGENT_FILE, kind)
+
+
+def test_e2e_reads_append_to_known_agent_file(tmp_path):
+    t = tmp_path / "t.jsonl"
+    _write_lines(t, [_plain_entry("u0")])
+    _write_lines(_agent_path(t), [_error_entry("a1")])
+    _run_hook(tmp_path, _payload(t))
+    _write_lines(_agent_path(t), [_cancelled_entry("a2")], mode="a")
+    ctx = _context_of(_run_hook(tmp_path, _payload(t)))
+    assert "slow-hook.py" in ctx
+    assert "crash-hook.py" not in ctx
+
+
+def test_agent_payload_skips_subagents_and_keeps_last_scan(tmp_path):
+    t = tmp_path / "t.jsonl"
+    _write_lines(t, [_plain_entry("u0")])
+    _run_hook(tmp_path, _payload(t))
+    state_file = tmp_path / "state" / "sess-1.json"
+    last_scan = json.loads(state_file.read_text(encoding="utf-8"))["last_scan"]
+    _write_lines(_agent_path(t), [_error_entry("a1")])
+
+    agent_payload = dict(_payload(t, "PostToolUse"), agent_id="a1")
+    assert _context_of(_run_hook(tmp_path, agent_payload)) == ""
+    assert json.loads(state_file.read_text(encoding="utf-8"))["last_scan"] == last_scan
+    assert "crash-hook.py" in _context_of(_run_hook(tmp_path, _payload(t)))
+
+
+def test_agent_file_older_than_last_scan_is_not_opened(tmp_path):
+    t = tmp_path / "t.jsonl"
+    _write_lines(t, [_plain_entry("u0")])
+    _run_hook(tmp_path, _payload(t))
+    agent = _agent_path(t)
+    _write_lines(agent, [_error_entry("a1")])
+    os.utime(agent, (0, 0))
+    assert _context_of(_run_hook(tmp_path, _payload(t))) == ""
+
+
+def test_old_state_format_does_not_repeat_relayed_errors(tmp_path):
+    t = tmp_path / "t.jsonl"
+    _write_lines(t, [_error_entry("e1")])
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "sess-1.json").write_text(
+        json.dumps({"offset": t.stat().st_size, "recent_uuids": []}), encoding="utf-8"
+    )
+    assert _context_of(_run_hook(tmp_path, _payload(t))) == ""

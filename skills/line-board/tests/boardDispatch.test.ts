@@ -235,11 +235,11 @@ describe('Pane', () => {
   test('預設展開：有派發中代理人（L7）、session 為 waiting（L13）的線展開；無活動的線（L9）收合為只有標題', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
     const { ui } = await startBoard($, on, dispatchFiles(JSON.stringify({ dispatches: [] })))
     // 沒有任何派發：L7 的 session 為 busy、無派發，收合；L13 的 session 為 waiting，展開
-    expect(await titleOf(ui, laneGroupId(13))).toEqual(['▾ L13 graph-project-docs-manager-1b［waiting：input needed］', '等你處理 · 2 排隊'])
+    expect(await titleOf(ui, laneGroupId(13))).toEqual(['▾ L13 graph-project-docs-manager-1b［等你：input needed］', '等你處理 · 2 排隊'])
     expect(await bodyOf(ui, laneGroupId(13))).toEqual(['排隊：337.3〔unknown〕 → 337.2.1〔unknown〕'])
-    expect(await titleOf(ui, laneGroupId(7))).toEqual(['▸ L7 graph-project-docs-manager-f9［busy］', '2 排隊'])
+    expect(await titleOf(ui, laneGroupId(7))).toEqual(['▸ L7 graph-project-docs-manager-f9［進行中 0／2］', '2 排隊'])
     expect(await bodyOf(ui, laneGroupId(7))).toBeUndefined()
-    expect(await titleOf(ui, laneGroupId(9))).toEqual(['▸ L9 graph-project-docs-manager-3e［離線］', '4 排隊'])
+    expect(await titleOf(ui, laneGroupId(9))).toEqual(['▸ L9 graph-project-docs-manager-3e［待開線・請開 session］', '4 排隊'])
     expect(await bodyOf(ui, laneGroupId(9))).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /^排隊：356/ })).toBeUndefined()
     await ui.unmount()
@@ -260,13 +260,13 @@ describe('Pane', () => {
   test('預設展開：佇列票的 feat 分支持有閘門的線即使沒有派發也展開，內容列出閘門票；對照：同一條線在閘門結束後收合', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
     const stub = { files: { [`/repo/${COORDINATION_TICKET_FILE}`]: TICKET_349, [`/repo/${MERGE_LOG_PATH}`]: MERGE_LOG_HOLDING } }
     const { ui, clock } = await startBoard($, on, stub)
-    expect(await titleOf(ui, laneGroupId(7))).toEqual(['▾ L7 graph-project-docs-manager-f9［狀態不明］', '1 閘門 · 2 排隊'])
+    expect(await titleOf(ui, laneGroupId(7))).toEqual(['▾ L7 graph-project-docs-manager-f9［進行中 0／2］', '1 閘門 · 2 排隊'])
     expect(await bodyOf(ui, laneGroupId(7))).toEqual(['閘門｜351｜自 16:41:49', '排隊：351〔unknown〕 → 145〔unknown〕'])
     expect(await bodyOf(ui, laneGroupId(9))).toBeUndefined()
     // 閘門結束（寫入結束行）後重讀：L7 沒有其他活動，回到預設收合
     stub.files[`/repo/${MERGE_LOG_PATH}`] = `${MERGE_LOG_HOLDING}2026-10-19T16:50:00 [合併閘門] 結束｜target main｜分支 feat/0.5.0-W1-351｜commit 1a2b3c4d5e6f｜結果 寫入\n`
     await clock.advance(REFRESH_MS)
-    expect(await titleOf(ui, laneGroupId(7))).toEqual(['▸ L7 graph-project-docs-manager-f9［狀態不明］', '2 排隊'])
+    expect(await titleOf(ui, laneGroupId(7))).toEqual(['▸ L7 graph-project-docs-manager-f9［進行中 0／2］', '2 排隊'])
     expect(await bodyOf(ui, laneGroupId(7))).toBeUndefined()
     await ui.unmount()
   })
@@ -278,9 +278,9 @@ describe('Pane', () => {
     await ui.press({ key: groupToggleKey(laneGroupId(9)) })
     const ids = [laneGroupId(7), laneGroupId(9), laneGroupId(13), OTHER_GROUP_ID]
     expect(await Promise.all(ids.map(id => titleOf(ui, id)))).toEqual([
-      ['▾ L7 graph-project-docs-manager-f9［busy］', '2 派發中 · 1 閘門 · 2 排隊'],
-      ['▾ L9 graph-project-docs-manager-3e［離線］', '4 排隊'],
-      ['▾ L13 graph-project-docs-manager-1b［waiting：input needed］', '2 派發中 · 1 閘門 · 等你處理 · 2 排隊'],
+      ['▾ L7 graph-project-docs-manager-f9［進行中 0／2］', '2 派發中 · 1 閘門 · 2 排隊'],
+      ['▾ L9 graph-project-docs-manager-3e［待開線・請開 session］', '4 排隊'],
+      ['▾ L13 graph-project-docs-manager-1b［等你：input needed］', '2 派發中 · 1 閘門 · 等你處理 · 2 排隊'],
       ['▾ 其他', '1 派發中'],
     ])
     for (const id of ids) {
@@ -308,11 +308,11 @@ describe('Pane', () => {
     stub.files[`/repo/${TICKET_FOLDER}/0.5.0-W1-145.md`] = ticketFile('completed')
     const { ui } = await startBoard($, on, stub)
     // L13：337.1 已完成，佇列列只剩 337.3 與 337.2.1
-    expect(await titleOf(ui, laneGroupId(13))).toEqual(['▾ L13 graph-project-docs-manager-1b［waiting：input needed］', '等你處理 · 2 排隊'])
+    expect(await titleOf(ui, laneGroupId(13))).toEqual(['▾ L13 graph-project-docs-manager-1b［等你：input needed］', '等你處理 · 2 排隊'])
     expect(await bodyOf(ui, laneGroupId(13))).toEqual(['排隊：337.3〔unknown〕 → 337.2.1〔unknown〕'])
     expect(await ui.find({ type: 'Text', text: /〔completed〕/ })).toBeUndefined()
     // L7：351 與 145 都已完成，標頭沒有排隊數，按開後沒有佇列列
-    expect(await titleOf(ui, laneGroupId(7))).toEqual(['▸ L7 graph-project-docs-manager-f9［busy］'])
+    expect(await titleOf(ui, laneGroupId(7))).toEqual(['▸ L7 graph-project-docs-manager-f9［佇列做完・待收線］'])
     await ui.press({ key: groupToggleKey(laneGroupId(7)) })
     expect(await bodyOf(ui, laneGroupId(7))).toEqual([])
     await ui.unmount()
@@ -364,7 +364,7 @@ describe('Pane', () => {
 
   /** 派發紀錄失敗時，其餘內容（線群組、各 session、閘門紀錄）照常顯示。 */
   async function expectOtherBlocksIntact(ui: Ui) {
-    expect(await titleOf(ui, laneGroupId(7))).toEqual(['▸ L7 graph-project-docs-manager-f9［busy］', '2 排隊'])
+    expect(await titleOf(ui, laneGroupId(7))).toEqual(['▸ L7 graph-project-docs-manager-f9［進行中 0／2］', '2 排隊'])
     expect(await ui.find({ type: 'Text', text: /^graph-project-docs-manager-1b｜waiting：input needed｜/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^閘門使用中：agent-a352c3（自 16:19:45）$/ })).toBeDefined()
     expect(await allDispatchRows(ui)).toEqual([])

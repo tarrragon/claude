@@ -4,7 +4,7 @@ description: "Use this skill whenever the user needs to check or set up developm
 argument-hint: "<subcommand>"
 allowed-tools: Bash(project-init *), Read, Write, Edit
 metadata:
-  version: 1.7.1
+  version: 1.7.2
 ---
 
 # Project Init Tool v1.0
@@ -21,7 +21,7 @@ metadata:
 
 ```bash
 # 安裝 shim（SessionStart 會自動執行）
-python3 .claude/scripts/install-skill-clis.py
+uv run --no-project .claude/scripts/install-skill-clis.py
 
 # 之後在任何目錄執行
 project-init check
@@ -151,7 +151,7 @@ project-init setup — 環境設定
 ### 首次安裝
 
 ```bash
-python3 .claude/scripts/install-skill-clis.py
+uv run --no-project .claude/scripts/install-skill-clis.py
 ```
 
 ### 更新（程式碼修改後）
@@ -192,7 +192,7 @@ project-init setup
 
 ```bash
 # project-init 為 shim，改原始碼即時生效；shim 損壞時重裝
-python3 .claude/scripts/install-skill-clis.py
+uv run --no-project .claude/scripts/install-skill-clis.py
 
 # 重新檢查環境
 project-init check
@@ -244,7 +244,7 @@ project-init check
 cd .claude/skills/project-init && uv run project-init check
 
 # 錯誤 — 直接執行 Python 檔案
-python3 .claude/skills/project-init/project_init/scripts/main.py
+uv run --no-project .claude/skills/project-init/project_init/scripts/main.py
 ```
 
 ### project-init 找不到
@@ -256,7 +256,7 @@ python3 .claude/skills/project-init/project_init/scripts/main.py
 which project-init
 
 # 如未安裝，執行 shim 安裝
-python3 .claude/scripts/install-skill-clis.py
+uv run --no-project .claude/scripts/install-skill-clis.py
 ```
 
 ### 環境檢查失敗
@@ -284,8 +284,8 @@ python3 .claude/scripts/install-skill-clis.py
 **檢查 / 安裝指令**（SessionStart 會自動執行安裝）：
 
 ```bash
-python3 .claude/scripts/install-skill-clis.py          # 安裝 / 更新 shim
-python3 .claude/scripts/install-skill-clis.py --check  # 檢查是否已 shim 化（exit 0/1）
+uv run --no-project .claude/scripts/install-skill-clis.py          # 安裝 / 更新 shim
+uv run --no-project .claude/scripts/install-skill-clis.py --check  # 檢查是否已 shim 化（exit 0/1）
 ```
 
 ---

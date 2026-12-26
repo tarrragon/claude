@@ -24,7 +24,7 @@
 | 實機驗證（`/verify`、`/run` 驅動 app 觀察 runtime 行為） | — |
 | 分析/讀取/更新 Ticket context | — |
 
-**PM 可寫路徑**：`.claude/**`、`docs/**`、`CLAUDE.md`、`CHANGELOG.md`、`package.json`、`manifest.json`、`.gitignore`、`.gitattributes`、任意層級 `README.md`。**禁止**：`test/`、`lib/`、`*.dart`、scratchpad（`/private/tmp/...`）。
+**PM 可寫路徑**：`.claude/**`、`docs/**`、`CLAUDE.md`、`CHANGELOG.md`、`package.json`、`manifest.json`、`.gitignore`、`.gitattributes`、任意層級 `README.md`、專案外的 session 暫存區（scratchpad，以絕對路徑寫入）。**禁止**：專案內的 `test/`、`lib/`、`*.dart`。.claude/lib、.claude/hooks、.claude/skills 的 .py 由守衛強制：主 checkout 直接編輯、main 上直接提交都會被擋，合併 commit 與只改版號欄位的 commit 除外（`__version__` 的版號豁免只限 `.claude/skills/` 下的 `__init__.py`）。
 
 ---
 
@@ -81,4 +81,4 @@
 
 ---
 
-**Last Updated**: 2026-12-04 | **Version**: 5.1.0（版本歷史：`.claude/references/auto-load-version-history.md`）
+**Last Updated**: 2026-12-24 | **Version**: 5.2.0（版本歷史：`.claude/references/auto-load-version-history.md`）

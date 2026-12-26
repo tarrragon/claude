@@ -648,7 +648,7 @@ class ValidationMessages:
 
 建議: 改用 git -C <abs>（git 操作首選，完全不換 cwd）或子 shell (cd ... && ...)
 
-理由: 本環境 zsh 有 chpwd hook，裸 cd 觸發 ls 淹沒工具結果，是 confabulation 觸發鏈第 1 環
+理由: 主線程的 cd 會延續到之後的 Bash 呼叫，後續相對路徑改以新目錄解析（IMP-008）
 詳情: 參考 .claude/rules/core/bash-tool-usage-rules.md 規則一"""
 
     # ========================================================================

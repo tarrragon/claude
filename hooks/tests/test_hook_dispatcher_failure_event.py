@@ -72,6 +72,7 @@ class TestEventNameInMergedOutput:
 
     def test_event_of_group(self):
         assert disp.event_of_group(FAILURE_GROUP) == "PostToolUseFailure"
+        assert disp.event_of_group("UserPromptSubmit") == "UserPromptSubmit"
         assert disp.event_of_group("") == ""
 
 

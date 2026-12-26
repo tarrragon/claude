@@ -7,6 +7,8 @@ Test create 子命令
 import pytest
 import sys
 import os
+import signal
+import subprocess
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
@@ -14,6 +16,7 @@ from unittest.mock import patch, MagicMock
 scripts_dir = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(scripts_dir))
 
+import worktree_manager
 from worktree_manager import cmd_create, derive_worktree_path
 
 
@@ -195,67 +198,6 @@ class TestCreateMergesMainBaseline:
         assert "無新變更" in captured.out
         assert "阻擋" not in captured.out
 
-    @patch('worktree_manager.run_git_command')
-    @patch('worktree_manager.check_branch_exists')
-    @patch('worktree_manager.os.path.exists')
-    def test_create_stops_on_main_merge_conflict(
-        self, mock_path_exists, mock_check_branch, mock_run_git, capsys
-    ):
-        """merge main 衝突時明確停下：exit code 1，輸出後果與下一步，不自動解。"""
-        mock_check_branch.side_effect = [True, False]
-        mock_path_exists.return_value = False
-
-        def _fake_run_git(args, cwd=None, timeout=10):
-            if args[:2] == ["worktree", "add"]:
-                return (True, "")
-            if args[:2] == ["merge", "main"]:
-                return (
-                    False,
-                    "CONFLICT (content): Merge conflict in foo.py\n"
-                    "Automatic merge failed; fix conflicts and then commit the result.",
-                )
-            return (True, "")
-
-        mock_run_git.side_effect = _fake_run_git
-
-        result = cmd_create("0.1.1-W9-002.1")
-
-        assert result == 1
-        captured = capsys.readouterr()
-        assert "[阻擋]" in captured.out
-        assert "衝突" in captured.out
-        assert "git status" in captured.out
-        assert "git merge --abort" in captured.out
-        # 不自動解：輸出中不應出現任何自動執行 abort/commit 的宣稱
-        assert "已自動" not in captured.out
-
-    @patch('worktree_manager.run_git_command')
-    @patch('worktree_manager.check_branch_exists')
-    @patch('worktree_manager.os.path.exists')
-    def test_create_main_merge_conflict_skips_blocked_by_merge(
-        self, mock_path_exists, mock_check_branch, mock_run_git, capsys
-    ):
-        """main 合併衝突後不疊加 blockedBy 合併（避免在已衝突的 working tree 上繼續操作）。"""
-        mock_check_branch.side_effect = [True, False]
-        mock_path_exists.return_value = False
-
-        def _fake_run_git(args, cwd=None, timeout=10):
-            if args[:2] == ["worktree", "add"]:
-                return (True, "")
-            if args[:2] == ["merge", "main"]:
-                return (False, "CONFLICT (content): Merge conflict in foo.py")
-            return (True, "")
-
-        mock_run_git.side_effect = _fake_run_git
-
-        result = cmd_create("0.1.1-W9-002.1")
-
-        assert result == 1
-        captured = capsys.readouterr()
-        assert "blockedBy" not in captured.out
-        assert "依賴分支" not in captured.out
-
-
 class TestCreateSyncsMacosXcconfig:
     """0.2.1-W3-1069：worktree create 補齊 gitignored 的 macOS xcconfig 建置檔案
 
@@ -351,3 +293,233 @@ class TestCreateSyncsMacosXcconfig:
         debug_path = os.path.join(worktree_path, "macos", "Flutter", "Flutter-Debug.xcconfig")
         with open(debug_path, encoding="utf-8") as f:
             assert "自訂內容" in f.read()
+
+
+# ===== 合併失敗：真實 git fixture =====
+
+TICKET = "0.1.1-W9-002.1"
+DEP_TICKET = "0.1.1-W9-001"
+BRANCH = f"feat/{TICKET}"
+
+
+def _git(repo: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
+    )
+    return done.stdout.strip()
+
+
+def _commit(repo: Path, name: str, content: str) -> None:
+    (repo / name).write_text(content)
+    _git(repo, "add", name)
+    _git(repo, "commit", "-m", f"{name}={content}")
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    """拋棄式 repo：main 上只有 a.txt；不讀使用者的全域 git 設定。"""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+    root = tmp_path / "proj"
+    root.mkdir()
+    _git(root, "init", "-b", "main")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    _commit(root, "a.txt", "base")
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(root))
+    return root
+
+
+def _diverge(repo: Path, branch: str, name: str) -> None:
+    """自目前的 main 分出 branch，兩邊各提交一次；name 為 a.txt 時兩邊衝突。"""
+    _git(repo, "checkout", "-b", branch)
+    _commit(repo, name, "branch-side")
+    _git(repo, "checkout", "main")
+    _commit(repo, "a.txt", "main-side")
+
+
+def _declare_dependencies(monkeypatch, *dep_ids: str) -> None:
+    monkeypatch.setattr(
+        worktree_manager, "_parse_ticket_blocked_by", lambda _id: list(dep_ids)
+    )
+    monkeypatch.setattr(
+        worktree_manager, "_query_ticket_file_status", lambda _id: "completed"
+    )
+
+
+def _install_hook(repo: Path, name: str, body: str) -> None:
+    hooks = repo / "test-hooks"
+    hooks.mkdir(exist_ok=True)
+    hook = hooks / name
+    hook.write_text("#!/bin/sh\n" + body)
+    hook.chmod(0o755)
+    _git(repo, "config", "core.hooksPath", str(hooks))
+
+
+class TestCreateMergeFailureWithRealGit:
+    """合併失敗以 git 狀態判定：衝突、其他失敗、逾時各走各的訊息。"""
+
+    def test_create_stops_on_main_merge_conflict(self, repo, capsys):
+        """併 main 衝突：結束碼 1、列衝突檔與中止命令、不印建立成功、不自動解。"""
+        _diverge(repo, "other", "a.txt")
+
+        result = cmd_create(TICKET, base="other")
+
+        out = capsys.readouterr().out
+        print(out)
+        assert result == 1
+        assert "[阻擋]" in out
+        assert "衝突詳情：\na.txt\n" in out
+        assert "git status" in out
+        assert "git merge --abort" in out
+        assert "GIT_EDITOR=true git merge --continue" in out
+        assert "git commit" not in [line.strip() for line in out.splitlines()]
+        assert "建立成功" not in out
+        assert "已自動" not in out
+        assert _git(Path(derive_worktree_path(TICKET)), "rev-parse", "-q", "--verify", "MERGE_HEAD")
+
+    def test_create_main_merge_conflict_skips_blocked_by_merge(self, repo, monkeypatch, capsys):
+        """main 合併衝突後不疊加 blockedBy 合併。"""
+        _diverge(repo, "other", "a.txt")
+        _declare_dependencies(monkeypatch, DEP_TICKET)
+
+        result = cmd_create(TICKET, base="other")
+
+        out = capsys.readouterr().out
+        assert result == 1
+        assert "blockedBy" not in out
+        assert "依賴分支" not in out
+
+    def test_dependency_merge_conflict_fails_create(self, repo, monkeypatch, capsys):
+        _diverge(repo, f"feat/{DEP_TICKET}", "a.txt")
+        _declare_dependencies(monkeypatch, DEP_TICKET)
+
+        result = cmd_create(TICKET)
+
+        out = capsys.readouterr().out
+        print(out)
+        assert result == 1
+        assert f"合併依賴分支失敗：feat/{DEP_TICKET}" in out
+        assert "a.txt" in out
+        assert f"cd {derive_worktree_path(TICKET)}" in out
+        assert "git merge --abort" in out
+        assert "建立成功" not in out
+
+    def test_dependency_merge_rejected_by_hook_shows_git_error(self, repo, monkeypatch, capsys):
+        """合併停在「合併中、沒有衝突檔」時要印出原因，否則重做會再被同一個 hook 拒絕。"""
+        _diverge(repo, f"feat/{DEP_TICKET}", "b.txt")
+        _declare_dependencies(monkeypatch, DEP_TICKET)
+        _install_hook(repo, "commit-msg", 'echo "hook-reject-reason-493" >&2\nexit 1\n')
+
+        result = cmd_create(TICKET)
+
+        out = capsys.readouterr().out
+        print(out)
+        assert result == 1
+        assert "合併未完成（沒有衝突檔）" in out
+        assert "hook-reject-reason-493" in out
+
+    def test_dependency_merge_failure_stops_later_dependencies(self, repo, monkeypatch, capsys):
+        _diverge(repo, f"feat/{DEP_TICKET}", "a.txt")
+        _git(repo, "branch", "feat/0.1.1-W9-003", "main")
+        _declare_dependencies(monkeypatch, DEP_TICKET, "0.1.1-W9-003")
+
+        assert cmd_create(TICKET) == 1
+        assert "feat/0.1.1-W9-003" not in capsys.readouterr().out
+
+    @pytest.mark.parametrize("with_dependency", [False, True])
+    def test_no_conflict_reports_success_after_sync(
+        self, repo, monkeypatch, capsys, with_dependency
+    ):
+        _diverge(repo, "other", "b.txt")
+        if with_dependency:
+            _git(repo, "checkout", "-b", f"feat/{DEP_TICKET}")
+            _commit(repo, "c.txt", "dep")
+            _git(repo, "checkout", "main")
+            _declare_dependencies(monkeypatch, DEP_TICKET)
+
+        result = cmd_create(TICKET, base="other")
+
+        out = capsys.readouterr().out
+        assert result == 0
+        assert out.index("已合併 main") < out.index("建立成功。")
+        if with_dependency:
+            assert out.index("已合併依賴分支") < out.index("建立成功。")
+
+    def test_unrelated_history_is_failure_not_conflict(self, repo, capsys):
+        _git(repo, "checkout", "--orphan", "other")
+        _commit(repo, "a.txt", "orphan")
+        _git(repo, "checkout", "main")
+
+        result = cmd_create(TICKET, base="other")
+
+        out = capsys.readouterr().out
+        assert result == 1
+        assert "合併 main 失敗：" in out
+        assert "unrelated histories" in out
+        assert "[阻擋]" not in out
+        assert "合併未完成" not in out
+        assert "殘留鎖檔" not in out
+        assert "建立成功" not in out
+
+    def test_empty_git_error_is_spelled_out(self, repo, monkeypatch, capsys):
+        real = worktree_manager.run_git_command
+
+        def fake(args, cwd=None, timeout=10):
+            if args[:1] == ["merge"]:
+                return (False, "")
+            return real(args, cwd=cwd, timeout=timeout)
+
+        monkeypatch.setattr(worktree_manager, "run_git_command", fake)
+
+        assert cmd_create(TICKET) == 1
+        assert "合併 main 失敗：git 沒有輸出訊息" in capsys.readouterr().out
+
+    def test_leftover_index_lock_is_reported_and_kept(self, repo, capsys):
+        _diverge(repo, "other", "b.txt")
+        _install_hook(repo, "post-checkout", ': > "$(git rev-parse --git-path index.lock)"\n')
+
+        result = cmd_create(TICKET, base="other")
+
+        out = capsys.readouterr().out
+        worktree = Path(derive_worktree_path(TICKET))
+        lock = Path(_git(worktree, "rev-parse", "--git-dir")) / "index.lock"
+        assert result == 1
+        assert f"殘留鎖檔：{lock}（0 位元組）" in out
+        assert "[阻擋]" not in out
+        assert lock.exists()
+
+    def test_merge_timeout_reports_locks_and_incomplete_merge(self, repo, monkeypatch, capsys):
+        """更新分支時 hook 睡眠，git 逾時被終止：留下 HEAD.lock、分支鎖與 MERGE_HEAD。"""
+        _diverge(repo, "other", "b.txt")
+        pid_file = repo.parent / "hook.pid"
+        # 只在合併中更新 feat 分支時睡眠；worktree add 也會更新該分支，但沒有 MERGE_HEAD
+        _install_hook(repo, "reference-transaction", f"""
+[ "$1" = prepared ] || exit 0
+[ -e "$(git rev-parse --git-path MERGE_HEAD)" ] || exit 0
+while read -r old new ref; do
+  case "$ref" in refs/heads/feat/*) echo $$ > "{pid_file}"; exec sleep 60 ;; esac
+done
+exit 0
+""")
+        monkeypatch.setattr(worktree_manager, "MAIN_MERGE_TIMEOUT_SECONDS", 1, raising=False)
+        try:
+            result = cmd_create(TICKET, base="other")
+        finally:
+            if pid_file.exists():
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+        out = capsys.readouterr().out
+        print(out)
+        worktree = Path(derive_worktree_path(TICKET))
+        head_lock = Path(_git(worktree, "rev-parse", "--git-dir")) / "HEAD.lock"
+        ref_lock = repo.resolve() / ".git" / "refs" / "heads" / f"{BRANCH}.lock"
+        assert result == 1
+        assert str(head_lock) in out
+        assert str(ref_lock) in out
+        assert "合併未完成（沒有衝突檔）：git merge --abort 後重新合併" in out
+        assert "確認沒有 git 程序在執行後再刪除" in out
+        assert "[阻擋]" not in out
+        assert "建立成功" not in out
+        assert head_lock.exists() and ref_lock.exists()

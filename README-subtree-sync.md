@@ -43,7 +43,7 @@ git add .claude
 git commit -m "feat: 更新 .claude 配置"
 
 # 2. 推送到獨立 repo
-python3 ./.claude/scripts/sync-claude-push.py "更新說明"
+uv run --no-project ./.claude/scripts/sync-claude-push.py "更新說明"
 ```
 
 ### 從獨立 Repo 拉取更新

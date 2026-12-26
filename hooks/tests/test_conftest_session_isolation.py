@@ -24,3 +24,22 @@ def test_real_project_root_fixture_opts_out(real_project_root):
     assert "HOOK_TEST_ISOLATION" not in os.environ
     assert real_project_root == Path(__file__).resolve().parents[3]
 
+
+def test_shared_root_is_isolated_without_flag(isolate_hook_logs, monkeypatch):
+    from lib import hook_base, hook_logging
+
+    real_root = Path(__file__).resolve().parents[3]
+    monkeypatch.delenv("HOOK_TEST_ISOLATION", raising=False)
+    monkeypatch.setattr(hook_base, "_main_repo_root_of_linked_worktree", lambda: real_root)
+    assert hook_logging._default_log_root() == isolate_hook_logs
+
+
+def test_shared_root_outside_real_repo_is_untouched(tmp_path, monkeypatch):
+    from lib import hook_base, hook_logging
+
+    other = tmp_path / "other_main"
+    other.mkdir()
+    monkeypatch.delenv("HOOK_TEST_ISOLATION", raising=False)
+    monkeypatch.setattr(hook_base, "_main_repo_root_of_linked_worktree", lambda: other)
+    assert hook_logging._default_log_root() == other
+

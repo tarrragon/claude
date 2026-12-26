@@ -80,14 +80,13 @@ pathspec 無法靜態列舉時採 fail-closed 的原則矛盾：兩種「不確�
    本 hook 既有邊界）。理由：該命令本身在真正執行時就會因路徑不存在
    而失敗，不需要 hook 額外把關。
 
-**已知且無法收口的殘留類別**：一旦 `-C` 目標含 shell 展開語法，hook
-無法判斷該變數展開後是否恰好等於本專案路徑——`os.environ` 不含 Bash 工具
-持久 shell 內的變數賦值（該 shell 狀態不跨 Bash 呼叫持久化，更不透傳給
-另一個行程啟動的 hook）。因此 **凡 `-C` 目標含展開語法者一律 fail-closed，
-不分是否恰好指向本專案**。若使用者確實需要對本專案套用變數化 `-C` 目標，
-建議改用字面絕對路徑，或省略 `-C`（cwd 隱含形式完全不受本 hook 解析）。
-此為結構性限制而非本票遺漏，已於 Solution 記錄供 PM 評估是否需要另立
-Ticket 處理（如降級為模糊比對或提示式警告）。
+**同命令字面賦值例外**：變數在同一命令內以字面值賦值一次且早於使用處時
+（`W=/path; git -C $W commit`），以賦值結果判定目標；採用條件見
+`.claude/lib/shell_literal_env.py`。展開值須指向既有 repo 的絕對路徑。
+
+**其餘含展開語法的目標一律 fail-closed，不分是否恰好指向本專案**——
+`os.environ` 不含 Bash 工具 shell 內的變數值，無從靜態得知。可改用字面
+絕對路徑，或省略 `-C`（cwd 隱含形式不受本 hook 解析）。
 
 同批修復 pathspec 解析誤把 shell 重導向 token（`2>`、`2>&1`、`>>` 等）當
 路徑的問題（acceptance 5）：`_parse_literal_paths`/`_parse_commit_pathspec`
@@ -170,7 +169,9 @@ from lib.git_command_parse import (
     find_git_invocations,
     is_literal_pathspec_token,
     is_shell_redirection_token,
+    normalize_msys_path,
 )
+from lib.shell_literal_env import expand_known, literal_assignments, statement_index
 from lib.git_utils import (
     GENERIC_EXEMPT_EXACT,
     find_target_repo,
@@ -259,6 +260,7 @@ def _find_write_invocations(command: str) -> Optional[List[Dict[str, object]]]:
                 "subcmd": inv.subcommand,
                 "args": inv.args,
                 "scope_content": None,
+                "statement": inv.statement,
             }
         )
 
@@ -279,6 +281,8 @@ def _find_write_invocations(command: str) -> Optional[List[Dict[str, object]]]:
                     "subcmd": inv.subcommand,
                     "args": inv.args,
                     "scope_content": content,
+                    # 變數賦值須早於 cd 語句（shlex 已去引號，故比對時一併去除）
+                    "statement": ["cd", cd_match.group("repo").strip('"')],
                 }
             )
 
@@ -428,8 +432,45 @@ def _parse_commit_pathspec(tokens: List[str]) -> Tuple[bool, Optional[List[str]]
     return False, paths
 
 
+def _repo_path(inv: Dict[str, object]) -> str:
+    """目標 repo 路徑：有字面賦值展開值時用展開值，否則用原字串。"""
+    return str(inv.get("repo_path") or inv["repo_hint"])
+
+
+def _expand_repo_hint(command: str, inv: Dict[str, object]) -> Optional[str]:
+    """以同命令內的字面賦值展開 repo_hint；不能確定目標時回 None（維持阻擋）。
+
+    展開值必須是指向既有 git repo 的絕對路徑。不存在的路徑可能在同一命令內
+    才建立（symlink、worktree add），視為無法判定。命令另以 --git-dir、
+    --work-tree 或第二個 -C 改變目標時，`$W` 不代表實際目標，同樣不展開。
+    """
+    statement = inv["statement"]
+    if "--git-dir" in command or "--work-tree" in command:
+        return None
+    if statement[0] != "cd":
+        global_part = statement[: statement.index(inv["subcmd"])]
+        if sum(token.startswith("-C") for token in global_part) > 1:
+            return None
+    hint = str(inv["repo_hint"])
+    if len(hint) > 1 and hint[0] == hint[-1] == '"':
+        hint = hint[1:-1]  # 子 shell cd 形式的 repo_hint 保留引號
+    before = statement_index(command, inv["statement"])
+    if before is None:
+        return None
+    value = expand_known(hint, literal_assignments(command, before=before))
+    if value is None:
+        return None
+    value = normalize_msys_path(value)
+    if _resolve_repo_root(value)[0] != "resolved":
+        return None
+    return value
+
+
 def _find_add_invocations_in_scope(
-    command: str, repo_hint: str, scope_content: Optional[str]
+    command: str,
+    repo_hint: str,
+    scope_content: Optional[str],
+    repo_path: Optional[str] = None,
 ) -> Optional[List[List[str]]]:
     """回傳同範圍內 `git add` 呼叫的 args（token 清單）清單。
 
@@ -438,6 +479,8 @@ def _find_add_invocations_in_scope(
     -C 形式（scope_content=None）：在整個命令內搜尋相同 repo_hint 的
     `git -C <repo_hint> add ...`（字面字串比對，非路徑語意等價比對，
     已知限制見檔頭範疇邊界）。
+    repo_path 為 repo_hint 的展開值：另併入展開後同值的 add（`$W`、`${W}`、
+    字面路徑混寫），只增不減。
     子 shell 形式（scope_content 非 None）：只在該子 shell 內容內搜尋。
     """
     if scope_content is not None:
@@ -449,13 +492,20 @@ def _find_add_invocations_in_scope(
     top_level = find_git_invocations(command, {"add"}, scan=True)
     if top_level is None:
         return None
-    return [inv.args for inv in top_level if inv.dash_c_path == repo_hint]
+    values = literal_assignments(command) if repo_path else {}
+    return [
+        inv.args
+        for inv in top_level
+        if inv.dash_c_path == repo_hint
+        or (repo_path and expand_known(inv.dash_c_path or "", values) == repo_path)
+    ]
 
 
 def _normalize_paths(paths: List[str], repo_hint: str, target_root: str) -> List[str]:
     """將 add/commit 引數路徑正規化為相對 repo root 的路徑。
 
-    repo_hint 恆為絕對路徑（呼叫時機已通過 `_resolve_repo_root` 篩選）。
+    repo_hint 恆為絕對路徑（呼叫時機已通過 `_resolve_repo_root` 篩選；變數
+    目標傳入展開值）。
     repo_hint 可能指向 repo 內子目錄（git -C 語意），故相對路徑引數需先
     併入 repo_hint 相對 root 的偏移，才是相對 root 的正確路徑。
     """
@@ -555,7 +605,7 @@ def _resolve_cross_repo_protected_target(
     - outcome="hit"：命中跨專案保護分支，target={"target_root":..., "branch":...}，
       交由呼叫端做檔案集合檢查。
     """
-    resolve_outcome, target_root = _resolve_repo_root(inv["repo_hint"])
+    resolve_outcome, target_root = _resolve_repo_root(_repo_path(inv))
 
     if resolve_outcome == "shell_expansion":
         logger.info(
@@ -596,7 +646,7 @@ def _files_from_commit_pathspec(
     has_stage_all, commit_paths = _parse_commit_pathspec(list(commit_args))
     if has_stage_all or commit_paths is None:
         return None
-    return _normalize_paths(commit_paths, str(inv["repo_hint"]), target_root)
+    return _normalize_paths(commit_paths, _repo_path(inv), target_root)
 
 
 def _files_from_git_add(
@@ -609,7 +659,7 @@ def _files_from_git_add(
     """
     files: List[str] = []
     add_invocations = _find_add_invocations_in_scope(
-        command, str(inv["repo_hint"]), inv.get("scope_content")
+        command, str(inv["repo_hint"]), inv.get("scope_content"), inv.get("repo_path")
     )
     if add_invocations is None:
         return None
@@ -617,7 +667,7 @@ def _files_from_git_add(
         add_paths = _parse_literal_paths(args, _ADD_UNENUMERABLE_FLAGS)
         if add_paths is None:
             return None
-        files.extend(_normalize_paths(add_paths, str(inv["repo_hint"]), target_root))
+        files.extend(_normalize_paths(add_paths, _repo_path(inv), target_root))
     return files
 
 
@@ -697,7 +747,16 @@ def _check_invocation(command: str, inv: Dict[str, object], host_root: str, logg
     Phase 4 重構：拆為「解析 invocation 的三態結果」與「命中時
     的檔案集合檢查」兩段，前者交由 `_resolve_cross_repo_protected_target`，
     後者交由 `_check_files_for_target`，本函式僅負責依 outcome 分派。
+
+    repo_hint 含展開語法時先以同命令內的字面賦值展開；展開不成即沿用原字串，
+    走 shell_expansion 阻擋。
     """
+    if _has_shell_expansion_syntax(str(inv["repo_hint"])):
+        value = _expand_repo_hint(command, inv)
+        if value is not None:
+            logger.info("repo_hint_expanded raw=%s value=%s", inv["repo_hint"], value)
+            inv = dict(inv, repo_path=value)
+
     outcome, target = _resolve_cross_repo_protected_target(inv, host_root, logger)
 
     if outcome == "shell_expansion":

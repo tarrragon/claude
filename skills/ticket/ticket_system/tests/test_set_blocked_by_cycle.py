@@ -35,12 +35,15 @@ def _store(**blocked_by) -> dict:
     return store
 
 
-def _run(store: dict, version: str, target: str, value: str, *, add=False, remove=False):
+def _run(store: dict, version: str, target: str, value: str, *, add=False, remove=False,
+         confirm_empty=False):
     def load(v, tid):
         ticket = store.get((v, tid))
         return dict(ticket) if ticket is not None else None
 
-    args = argparse.Namespace(ticket_id=target, value=value, add=add, remove=remove)
+    args = argparse.Namespace(
+        ticket_id=target, value=value, add=add, remove=remove, confirm_empty=confirm_empty
+    )
     with patch("ticket_system.commands.track_relations.load_ticket", side_effect=load), \
          patch("ticket_system.commands.track_relations.get_ticket_path", return_value=_LOCK_TARGET), \
          patch("ticket_system.commands.track_relations.save_ticket") as mock_save:
@@ -90,6 +93,8 @@ class TestLegalWriteStillSucceeds:
 
     def test_remove_mode_skips_cycle_check(self):
         # 既有資料已含環（A→B、B→A），--remove 移除仍可執行
-        rc, mock_save = _run(_store(A=[B], B=[A]), "0.3.1", A, B, remove=True)
+        rc, mock_save = _run(
+            _store(A=[B], B=[A]), "0.3.1", A, B, remove=True, confirm_empty=True
+        )
         assert rc == 0
         assert mock_save.call_args[0][0]["blockedBy"] == []

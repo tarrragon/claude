@@ -2,7 +2,7 @@
 name: branch-worktree-guardian
 description: "Branch Worktree Guardian - Git 分支和 Worktree 管理工具。Use for: (1) 新開發需求時建立隔離分支, (2) 使用 worktree 機制避免分支衝突, (3) 驗證當前工作分支正確性, (4) 預防在錯誤分支上開發"
 metadata:
-  version: 1.0.4
+  version: 1.0.5
 ---
 
 # Branch Worktree Guardian
@@ -91,7 +91,7 @@ git branch -d branch-name
 
 ```bash
 # 使用 SKILL 腳本
-python .claude/skills/branch-worktree-guardian/scripts/verify_branch.py
+uv run --no-project .claude/skills/branch-worktree-guardian/scripts/verify_branch.py
 
 # 手動檢查
 git branch --show-current
@@ -108,12 +108,12 @@ git worktree list | grep $(pwd)
 
 ```bash
 # 基本用法
-python .claude/skills/branch-worktree-guardian/scripts/create_feature_worktree.py \
+uv run --no-project .claude/skills/branch-worktree-guardian/scripts/create_feature_worktree.py \
     --branch feat/new-feature \
     --worktree ../project-new-feature
 
 # 從特定基礎分支創建
-python .claude/skills/branch-worktree-guardian/scripts/create_feature_worktree.py \
+uv run --no-project .claude/skills/branch-worktree-guardian/scripts/create_feature_worktree.py \
     --branch feat/new-feature \
     --worktree ../project-new-feature \
     --base develop
@@ -125,10 +125,10 @@ python .claude/skills/branch-worktree-guardian/scripts/create_feature_worktree.p
 
 ```bash
 # 檢查當前目錄
-python .claude/skills/branch-worktree-guardian/scripts/verify_branch.py
+uv run --no-project .claude/skills/branch-worktree-guardian/scripts/verify_branch.py
 
 # 檢查指定目錄
-python .claude/skills/branch-worktree-guardian/scripts/verify_branch.py --path /path/to/project
+uv run --no-project .claude/skills/branch-worktree-guardian/scripts/verify_branch.py --path /path/to/project
 ```
 
 ---
@@ -184,7 +184,7 @@ Hook 整合和分支保護規則的配置說明：
 
 ## 修改 source 後不需安裝
 
-本 skill 沒有 CLI 入口（`pyproject.toml` 無 `[project.scripts]`），不經 `uv tool` 安裝，也不在 `install-skill-clis.py` 的 shim 清單內。`scripts/` 下的腳本一律以 `python .claude/skills/branch-worktree-guardian/scripts/<腳本>.py` 從原始碼直接執行，修改後下一次執行即生效，沒有過期的安裝副本需要同步。
+本 skill 沒有 CLI 入口（`pyproject.toml` 無 `[project.scripts]`），不經 `uv tool` 安裝，也不在 `install-skill-clis.py` 的 shim 清單內。`scripts/` 下的腳本一律以 `uv run --no-project .claude/skills/branch-worktree-guardian/scripts/<腳本>.py` 從原始碼直接執行，修改後下一次執行即生效，沒有過期的安裝副本需要同步。
 
 ---
 

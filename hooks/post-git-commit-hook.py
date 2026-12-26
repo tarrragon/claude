@@ -40,7 +40,7 @@ from lib import (
     scan_ticket_files_by_version,
 )
 from lib.hook_base import get_shared_state_root
-from lib.git_utils import run_with_graceful_timeout
+from lib.git_utils import list_commit_files, run_with_graceful_timeout
 from lib.hook_messages import AskUserQuestionMessages
 from lib.ask_user_question_reminders import AskUserQuestionReminders
 
@@ -93,15 +93,13 @@ def _changelog_should_skip(tool_input: dict) -> bool:
     return False
 
 
-def _changelog_in_commit(project_dir: Path, logger) -> bool:
-    """檢查最近一次 commit 是否包含 CHANGELOG.md 變更。"""
-    output = run_git(
-        ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"],
-        cwd=project_dir, timeout=5, logger=logger,
-    )
-    if output:
-        return "CHANGELOG.md" in output.split("\n")
-    return False
+def _changelog_in_commit(project_dir: Path, logger) -> Optional[bool]:
+    """檢查最近一次 commit 是否包含 CHANGELOG.md 變更；git 失敗無法判定時回 None。"""
+    files = list_commit_files(project_dir)
+    if files is None:
+        logger.warning("changelog: 取得 commit file list 失敗（git show HEAD, root=%s），不判定", project_dir)
+        return None
+    return "CHANGELOG.md" in files
 
 
 def _get_commit_subject(project_dir: Path, logger) -> str:
@@ -129,7 +127,11 @@ def check_changelog_update(input_data: dict, tool_input: dict, logger):
 
     project_dir = get_project_root()
 
-    if _changelog_in_commit(project_dir, logger):
+    in_commit = _changelog_in_commit(project_dir, logger)
+    if in_commit is None:
+        return None
+
+    if in_commit:
         logger.debug("changelog: CHANGELOG.md 已在 commit 中更新")
         return None
 

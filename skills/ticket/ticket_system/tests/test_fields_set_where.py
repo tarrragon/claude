@@ -173,7 +173,7 @@ class TestSetWhereValueAndLayer:
         tid, md_path = set_where_ticket
         args = argparse.Namespace(
             ticket_id=tid,
-            value="N/A",
+            value="Domain Layer",
             layer="Presentation",
             files=None,
         )
@@ -255,7 +255,7 @@ class TestParseWhereRootLevelFilename:
         fields_mod.execute_set_where(seed_args, "0.0.0")
         capsys.readouterr()  # 清空前一次呼叫的輸出
 
-        args = argparse.Namespace(ticket_id=tid, value="N/A", layer=None, files=None)
+        args = argparse.Namespace(ticket_id=tid, value="Domain Layer", layer=None, files=None)
         rc = fields_mod.execute_set_where(args, "0.0.0")
 
         assert rc == 0
@@ -369,3 +369,91 @@ class TestSetWhereAutoCommit:
 
         assert rc == 0
         assert len(calls) == 1
+
+
+def _run_set_where(tid, value=None, layer=None, files=None) -> int:
+    args = argparse.Namespace(ticket_id=tid, value=value, layer=layer, files=files)
+    return fields_mod.execute_set_where(args, "0.0.0")
+
+
+class TestSetWhereAmbiguousValueRejected:
+    """含路徑特徵但無法判定為路徑清單的位置參數：拒絕且票檔不寫。"""
+
+    @pytest.mark.parametrize("value", [
+        "CHANGELOG.md,docs/y.md",
+        "Presentation/UI",
+        "N/A",
+        "docs/missing-dir",
+        "DOES_NOT_EXIST.md",
+        "DOES_NOT_EXIST.md::write",
+        "DOES_NOT_EXIST.py::read",
+        "src/core/example.py 與 說明",
+    ])
+    @pytest.mark.parametrize("layer,files", [
+        (None, None),
+        ("Infrastructure", None),
+        (None, ["src/core/example.py"]),
+    ])
+    def test_rejected_and_ticket_unchanged(self, set_where_ticket, capsys, value, layer, files):
+        tid, md_path = set_where_ticket
+        before = md_path.read_bytes()
+
+        rc = _run_set_where(tid, value=value, layer=layer, files=files)
+
+        assert rc == 1
+        assert md_path.read_bytes() == before
+        out = capsys.readouterr().out
+        assert "WHERE_VALUE_AMBIGUOUS" in out
+        assert "--files" in out and "--layer" in out
+
+
+class TestSetWhereValueFilesConflict:
+    """位置參數為路徑清單又另給 --files：沒有 --layer 時拒絕。"""
+
+    def test_without_layer_rejected(self, set_where_ticket, capsys):
+        tid, md_path = set_where_ticket
+        before = md_path.read_bytes()
+
+        rc = _run_set_where(tid, value="src/core/example.py", files=["src/core/b.py"])
+
+        assert rc == 1
+        assert md_path.read_bytes() == before
+        assert "WHERE_VALUE_CONFLICT" in capsys.readouterr().out
+
+    def test_with_layer_accepted(self, set_where_ticket):
+        tid, _ = set_where_ticket
+
+        rc = _run_set_where(
+            tid, value="src/core/example.py", layer="Domain", files=["src/core/b.py"]
+        )
+
+        assert rc == 0
+        assert _load_where(tid) == {"layer": "Domain", "files": ["src/core/b.py"]}
+
+    def test_layer_name_with_files_writes_both(self, set_where_ticket):
+        tid, _ = set_where_ticket
+
+        rc = _run_set_where(tid, value="Domain", files=["src/core/b.py"])
+
+        assert rc == 0
+        assert _load_where(tid) == {"layer": "Domain", "files": ["src/core/b.py"]}
+
+
+class TestSetWhereUnaffectedInputs:
+    """對照：不含路徑特徵、可判定清單、--layer 的含斜線值結果不變。"""
+
+    @pytest.mark.parametrize("kwargs,expected", [
+        ({"value": "Domain"}, {"layer": "Domain", "files": []}),
+        ({"value": "Domain Layer"}, {"layer": "Domain Layer", "files": []}),
+        ({"value": "v1.0"}, {"layer": "v1.0", "files": []}),
+        ({"value": "src/core/"}, {"layer": "待定義", "files": ["src/core/"]}),
+        ({"value": "src/core/example.py::read"},
+         {"layer": "待定義", "files": ["src/core/example.py::read"]}),
+        ({"files": ["src/a.py,src/b.py"]}, {"layer": "待定義", "files": ["src/a.py", "src/b.py"]}),
+        ({"layer": "Presentation/UI"}, {"layer": "Presentation/UI", "files": []}),
+    ])
+    def test_result_unchanged(self, set_where_ticket, kwargs, expected):
+        tid, _ = set_where_ticket
+
+        assert _run_set_where(tid, **kwargs) == 0
+        assert _load_where(tid) == expected

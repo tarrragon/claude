@@ -75,7 +75,7 @@
 | 視頻 | 影片 |
 | 優化（品質語境） | 最佳化 |
 
-**計數 helper**：`python .claude/lib/scan_count.py PATTERN FILE...`；結束碼 0 = 全部讀到（印命中數，可為 0）、3 = 有檔沒掃到（stderr 列出）、2 = 參數錯誤。
+**計數 helper**：`uv run --no-project .claude/lib/scan_count.py PATTERN FILE...`；結束碼 0 = 全部讀到（印命中數，可為 0）、3 = 有檔沒掃到（stderr 列出）、2 = 參數錯誤。
 
 **快速掃描指令**（對產出文字段落使用）：
 

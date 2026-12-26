@@ -5,6 +5,7 @@ audit_version 模組測試
 和 CLI 命令功能（execute_audit_version、報告格式化等）。
 """
 
+import argparse
 import os
 import tempfile
 from pathlib import Path
@@ -22,6 +23,7 @@ from ticket_system.lib.audit_version import (
     detect_mismatches,
     detect_duplicates,
     detect_orphan_references,
+    detect_stale_blocked,
 )
 from ticket_system.commands.audit_version import (
     execute_audit_version,
@@ -958,6 +960,70 @@ source_ticket: null
         assert "0.1.0-W1-001" in captured.out
         assert "0.1.0-W1-003" in captured.out
         assert "add-spawned" in captured.out
+
+
+# ============================================================================
+# 前驅皆終態而仍為 blocked 的稽核
+# ============================================================================
+
+STALE_TARGET = "0.1.0-W1-010"
+STALE_BLOCKER = "0.1.0-W1-001"
+
+
+def _write_status_ticket(root: Path, version: str, ticket_id: str,
+                         status: str, blocked_by=None) -> Path:
+    path = create_ticket_file(root, version, ticket_id)
+    data = {"id": ticket_id, "version": version, "status": status}
+    if blocked_by is not None:
+        data["blockedBy"] = blocked_by
+    path.write_text("---\n" + yaml.dump(data) + "---\n\n# Body\n", encoding="utf-8")
+    return path
+
+
+def _run_audit(version_filter=None) -> int:
+    args = argparse.Namespace(fix=False, audit_version=version_filter)
+    return execute_audit_version(args, "0.1.0")
+
+
+@pytest.mark.parametrize("blocker_dir,blocker_status", [
+    ("0.1.0", "completed"),
+    ("0.1.0", "closed"),
+    ("0.2.0", "completed"),  # 前驅已搬到其他版本目錄
+])
+def test_stale_blocked_is_listed(clean_project_env, capsys, blocker_dir, blocker_status):
+    _write_status_ticket(clean_project_env, "0.1.0", STALE_TARGET, "blocked", [STALE_BLOCKER])
+    _write_status_ticket(clean_project_env, blocker_dir, STALE_BLOCKER, blocker_status)
+    assert _run_audit() == 1
+    assert f"[殘留 blocked] {STALE_TARGET}" in capsys.readouterr().out
+
+
+def test_stale_blocked_with_version_filter_reads_other_versions(clean_project_env, capsys):
+    _write_status_ticket(clean_project_env, "0.1.0", STALE_TARGET, "blocked", [STALE_BLOCKER])
+    _write_status_ticket(clean_project_env, "0.2.0", STALE_BLOCKER, "completed")
+    assert _run_audit("0.1.0") == 1
+    assert f"[殘留 blocked] {STALE_TARGET}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("blocked_by,blocker_status", [
+    ([STALE_BLOCKER], "pending"),
+    (["0.1.0-W1-999"], "completed"),
+    ([], "completed"),
+    (None, "completed"),
+])
+def test_legit_blocked_is_not_listed(clean_project_env, capsys, blocked_by, blocker_status):
+    _write_status_ticket(clean_project_env, "0.1.0", STALE_TARGET, "blocked", blocked_by)
+    _write_status_ticket(clean_project_env, "0.1.0", STALE_BLOCKER, blocker_status)
+    assert _run_audit() == 0
+    assert "[殘留 blocked]" not in capsys.readouterr().out
+
+
+def test_unreadable_candidate_warns_and_audit_continues(clean_project_env, capsys):
+    path = _write_status_ticket(clean_project_env, "0.1.0", STALE_TARGET, "blocked",
+                                [STALE_BLOCKER])
+    path.write_bytes(b"---\nstatus: blocked\n\xff\xfe\n---\n")
+    info = TicketVersionInfo(str(path), STALE_TARGET, "0.1.0", "0.1.0", "0.1.0")
+    assert detect_stale_blocked([info]) == []
+    assert STALE_TARGET in capsys.readouterr().err
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ upstream_status 位於 .claude/skills/error-pattern/lib/upstream_status.py；
 以 tmp_path 建本地與上游兩棵 error-patterns 樹。
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -84,3 +85,53 @@ def test_non_pattern_files_ignored(tmp_path):
     (local / "_project-registry.yaml").write_text("x", encoding="utf-8")
     status = classify(local, upstream)
     assert not status.pending and status.installed == 0
+
+
+def test_second_local_file_of_same_id_listed_as_pending(tmp_path):
+    local, upstream = _trees(tmp_path)
+    _write(local, "process-compliance", "PC-ZZZ-007-a.md")
+    _write(local, "process-compliance", "PC-ZZZ-007-b.md", body="第二則\n")
+    _write(upstream, "process-compliance", "PC-ZZZ-007-a.md")
+    status = classify(local, upstream)
+    text = "\n".join(format_summary_lines(status))
+    assert status.installed == 1
+    assert ".claude/error-patterns/process-compliance/PC-ZZZ-007-b.md" in text
+    assert "intake_draft.py" in text
+
+
+def test_two_identical_files_on_both_sides_both_installed(tmp_path):
+    local, upstream = _trees(tmp_path)
+    for root in (local, upstream):
+        _write(root, "process-compliance", "PC-ZZZ-008-a.md", body="甲\n")
+        _write(root, "process-compliance", "PC-ZZZ-008-b.md", body="乙\n")
+    status = classify(local, upstream)
+    assert status.installed == 2
+    assert format_summary_lines(status) == []
+
+
+def test_extra_local_file_after_upstream_paired_is_pending(tmp_path):
+    local, upstream = _trees(tmp_path)
+    _write(local, "process-compliance", "PC-ZZZ-009-a.md", body="本地甲\n")
+    _write(local, "process-compliance", "PC-ZZZ-009-b.md", body="本地乙\n")
+    _write(upstream, "process-compliance", "PC-ZZZ-009-b.md", body="上游\n")
+    status = classify(local, upstream)
+    assert [p.name for _, p in status.differing] == ["PC-ZZZ-009-b.md"]
+    assert [p.name for _, p in status.pending] == ["PC-ZZZ-009-a.md"]
+
+
+def test_unreadable_directory_reported_and_others_classified(tmp_path, monkeypatch, capsys):
+    local, upstream = _trees(tmp_path)
+    _write(local, "implementation", "IMP-ZZZ-010-a.md")
+    blocked = _write(local, "process-compliance", "PC-ZZZ-011-a.md").parent
+    real_scandir = os.scandir
+
+    def fake_scandir(path="."):
+        if Path(path) == blocked:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", fake_scandir)
+    status = classify(local, upstream)
+    err = capsys.readouterr().err
+    assert err == f"[upstream-status] 無法讀取 {blocked}：Permission denied\n"
+    assert [i for i, _ in status.pending] == ["IMP-ZZZ-010"]

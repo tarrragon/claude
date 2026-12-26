@@ -118,5 +118,32 @@ class TestCreateSimpleOutput(unittest.TestCase):
         self.assertEqual(output["reason"], "All checks passed")
 
 
+class TestBuildTextOrFallback(unittest.TestCase):
+    """測試 build_text_or_fallback"""
+
+    def _build(self, builder, logger):
+        from lib.hook_io import build_text_or_fallback
+        with patch("sys.stderr", new_callable=StringIO) as err:
+            result = build_text_or_fallback(builder, "固定", "demo-hook", logger)
+        return result, err.getvalue()
+
+    def test_returns_builder_result(self):
+        logger = MagicMock()
+        self.assertEqual(self._build(lambda: "原文", logger), ("原文", ""))
+        logger.error.assert_not_called()
+
+    def test_failure_returns_fallback_and_reports(self):
+        logger = MagicMock()
+        result, err = self._build(lambda: 1 / 0, logger)
+        self.assertEqual(result, "固定")
+        self.assertIn("[demo-hook] 訊息組裝失敗，改用固定文字: ZeroDivisionError", err)
+        logger.error.assert_called_once()
+
+    def test_logger_may_be_none(self):
+        result, err = self._build(lambda: 1 / 0, None)
+        self.assertEqual(result, "固定")
+        self.assertIn("訊息組裝失敗", err)
+
+
 if __name__ == "__main__":
     unittest.main()

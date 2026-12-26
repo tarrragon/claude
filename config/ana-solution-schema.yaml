@@ -10,6 +10,8 @@ multi_view_status:
   description: |
     ANA Ticket 完成前，Solution 區段必須顯式標註多視角審查狀態，
     在 ANA 設計階段即判定是否需要多視角介入，而非事後補。
+    欄位行與子欄位行可寫成清單項（`- multi_view_status: skipped`）；
+    多行並存時以最後一行為準；code fence 與 HTML 註解內的行不計。
 
   # 欄位在 Solution 區段中的識別 key（大小寫不敏感的前綴）
   field_key: "multi_view_status"

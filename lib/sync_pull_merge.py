@@ -173,7 +173,12 @@ def _disable_auto_gc(temp_dir: Path) -> None:
     用完即棄，不需要 gc。
     """
     for key, value in (("gc.auto", "0"), ("maintenance.auto", "false")):
-        run_git(["config", key, value], cwd=str(temp_dir))
+        result = run_git(["config", key, value], cwd=str(temp_dir))
+        if result.returncode != 0:
+            sys.stderr.write(
+                f"[sync-pull] 無法關閉暫存 clone 的 {key}（{result.stderr.strip()}）；"
+                "大量讀取時 clone 可能損壞，屆時依錯誤訊息處置\n"
+            )
 
 
 def compute_upstream_delta(temp_dir: Path, base_sha: str) -> dict[str, str]:
@@ -222,22 +227,25 @@ def _is_clone_corruption(detail: str) -> bool:
     return any(marker in lowered for marker in _CLONE_CORRUPTION_MARKERS)
 
 
+def _blob_read_action(detail: str) -> str:
+    """依 stderr 特徵回傳 blob 讀取失敗的判定與處置文字（clone 損壞或網路錯誤）。"""
+    if _is_clone_corruption(detail):
+        return (
+            "判定為暫存 clone 損壞（非網路問題，單純重跑通常無效）；"
+            "處置：以 GIT_CONFIG_COUNT 等環境變數關閉 gc.auto 與 "
+            "maintenance.auto 後重跑 sync-pull（見 tarrragon/claude#143）"
+        )
+    return "判定為網路錯誤；處置：確認網路與上游 remote 可達後重跑 sync-pull"
+
+
 class BaseBlobReadError(RuntimeError):
     """base 版本的檔案存在但讀取失敗（與「base 無此路徑」不同）。"""
 
     def __init__(self, sha: str, rel_path: str, stderr: bytes) -> None:
         detail = stderr.decode("utf-8", errors="replace").strip()
-        if _is_clone_corruption(detail):
-            action = (
-                "判定為暫存 clone 損壞（非網路問題，單純重跑通常無效）；"
-                "處置：以 GIT_CONFIG_COUNT 等環境變數關閉 gc.auto 與 "
-                "maintenance.auto 後重跑 sync-pull（見 tarrragon/claude#143）"
-            )
-        else:
-            action = "判定為網路錯誤；處置：確認網路與上游 remote 可達後重跑 sync-pull"
         super().__init__(
             f"無法讀取 base {sha[:12]} 的 {rel_path}（{detail}）；"
-            f"{action}，本次未套用任何變更"
+            f"{_blob_read_action(detail)}，本次未套用任何變更"
         )
 
 
@@ -246,9 +254,15 @@ class PendingBaseBlobReadError(BaseBlobReadError):
 
     def __init__(self, sha: str, rel_path: str, stderr: bytes) -> None:
         detail = stderr.decode("utf-8", errors="replace").strip()
+        header = f"無法讀取 pending base {sha[:12]} 的 {rel_path}（{detail}）；"
+        if _is_clone_corruption(detail):
+            RuntimeError.__init__(
+                self, f"{header}{_blob_read_action(detail)}；本次未套用任何變更"
+            )
+            return
         RuntimeError.__init__(
             self,
-            f"無法讀取 pending base {sha[:12]} 的 {rel_path}（{detail}）；"
+            f"{header}"
             "處置：網路或 remote 暫時不可達 -> 確認後重跑 sync-pull；"
             "若 pending base 已不存在於上游（上游改寫歷史）-> 重跑仍會失敗，"
             "且不要執行 --resolve-done（它會把不存在的 SHA 升為 base）："

@@ -314,7 +314,7 @@ wheels = [
 
 [[package]]
 name = "ticket-system"
-version = "2.58.3"
+version = "2.59.1"
 source = { editable = "." }
 dependencies = [
     { name = "filelock" },

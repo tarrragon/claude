@@ -307,9 +307,10 @@ def test_posix_same_repo_behavior_unchanged():
 def test_same_repo_core_py_not_exempt_on_protected_branch():
     # 3.9.0-W1-006.1：.claude/ 豁免收窄，lib/hooks 的 .py 不豁免；其餘 .claude/ 仍豁免（正向對照）
     root = "/home/dev/proj"
-    for rel in (".claude/lib/x.py", ".claude/hooks/x.py", ".claude/hooks/tests/t.py"):
+    for rel in (".claude/lib/x.py", ".claude/hooks/x.py", ".claude/hooks/tests/t.py",
+                ".claude/skills/a/b.py"):
         assert is_exempt_path_on_protected_branch(
             root + "/" + rel, target_repo=None, host_root=root) is False
-    for rel in (".claude/hooks/x.md", ".claude/skills/a/b.py", ".claude/rules/r.md"):
+    for rel in (".claude/hooks/x.md", ".claude/skills/a/SKILL.md", ".claude/rules/r.md"):
         assert is_exempt_path_on_protected_branch(
             root + "/" + rel, target_repo=None, host_root=root) is True

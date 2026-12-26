@@ -717,7 +717,26 @@ acceptance:
     return ticket_file
 
 
-def test_merge_chained_with_complete_suppresses_false_positive(project_dir, logger):
+_HANDOVER_NOTE = "[INFO] 結案檢查由 CLI 於執行當下判定"
+
+
+@pytest.fixture(params=[True, False], ids=["cli_has_collector", "cli_without_collector"])
+def cli_note(request, tmp_path, monkeypatch):
+    """切到 CLI 所在 checkout（含／不含收集器），回傳同鏈時預期的交接說明行。
+
+    check_acceptance_status 在沒有 payload cwd 時以 os.getcwd() 判定。
+    """
+    checkout = tmp_path / "cli-checkout"
+    (checkout / ".git").mkdir(parents=True)
+    if request.param:
+        marker = checkout / ".claude/hooks/acceptance_checkers/completion_blockers.py"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("", encoding="utf-8")
+    monkeypatch.chdir(checkout)
+    return _HANDOVER_NOTE if request.param else None
+
+
+def test_merge_chained_with_complete_suppresses_false_positive(project_dir, logger, cli_note):
     """0.4.0-W3-006 重現：git merge 與 complete 串接同一命令，不應誤報 acceptance/log 缺失。"""
     ticket_id = "0.18.0-W20-006"
     _write_stale_imp_ticket(project_dir, ticket_id)
@@ -727,11 +746,12 @@ def test_merge_chained_with_complete_suppresses_false_positive(project_dir, logg
 
     assert result.chained_write_detected is True, "應偵測到 git merge 與 complete 同鏈"
     assert result.message is None, "同鏈偵測時應抑制 acceptance 缺失假警告"
+    assert result.cli_handover_note == cli_note
     assert result.has_empty_execution_log is False, "同鏈偵測時應抑制 execution log 缺失假警告"
 
 
 def test_set_acceptance_and_append_log_chained_with_complete_suppresses_false_positive(
-    project_dir, logger
+    project_dir, logger, cli_note
 ):
     """0.4.1-W1-001 重現：set-acceptance + append-log 補寫後同 Bash 呼叫串接 complete，不應誤報。"""
     ticket_id = "0.18.0-W20-007"
@@ -746,6 +766,7 @@ def test_set_acceptance_and_append_log_chained_with_complete_suppresses_false_po
 
     assert result.chained_write_detected is True, "應偵測到 set-acceptance/append-log 與 complete 同鏈"
     assert result.message is None, "同鏈偵測時應抑制 acceptance 缺失假警告"
+    assert result.cli_handover_note == cli_note
     assert result.has_empty_execution_log is False, "同鏈偵測時應抑制 execution log 缺失假警告"
 
 

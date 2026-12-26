@@ -2,7 +2,7 @@
 name: dart-style-guardian
 description: "Dart／Flutter 專案樣式與文字的執法工具：掃出裸色碼、裸間距、裸字級、裸圓角與寫死文字，指出各自該改用哪個 token 或 i18n key，並以 PostEdit hook 擋下新增違規。觸發詞：裸值、硬編碼顏色、寫死文字、樣式違規、style guardian、token 沒用到、i18n 漏翻。Do NOT use for 建立 token 體系（用 foundation-design）或元件契約設計（用 component-contract-design）。"
 metadata:
-  version: 1.16.0
+  version: 1.16.1
   category: ui-design
 ---
 
@@ -230,7 +230,9 @@ TextStyle(fontSize: 14.sp)   // 尾綴錯誤，非本專案的縮放機制
 | `tokens.*` | 修正建議指名的類別；同時作為「此行已合規」的判定依據 |
 | `i18n.accessor` | i18n 建議中顯示的存取語法 |
 | `i18n.compliance_pattern` | 判定該行已使用 localization 的正則 |
-| `exempt_markers` | 同一行，或緊鄰上方的整行註解，含此標記即豁免，並計入報告的 exempt 計數。省略此欄或填空清單時用上例的完整預設集合；列出標記時整個取代預設集合，未列入的標記不生效 |
+| `exempt_markers` | 同一行，或緊鄰上方的整行註解，含此標記即豁免，並計入報告的 exempt 計數。省略此欄時用上例的完整預設集合；空清單代表停用豁免；列出標記時整個取代預設集合，未列入的標記不生效 |
+
+欄位型別不符時用預設值，並在 stderr 指名該欄位。
 
 **標記集合與位置**：預設集合與 `presence-detection-hook` 建議的標記相同，任一標記都豁免該行的全部樣式與 i18n 類別，不分顏色或文字；PostEdit hook 的原生元件檢查不受標記影響。上方的整行註解須以 `//` 開頭，`/* */` 不算。標記寫在程式碼行尾時只豁免那一行，不及於下一行。後兩點比 `presence-detection-hook` 嚴格，後者對上一行不分形式一律放行；要豁免的每一行各自標記。
 

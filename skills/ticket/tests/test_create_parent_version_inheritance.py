@@ -192,7 +192,7 @@ class TestParentVersionInheritance:
         )
         monkeypatch.setattr(
             "ticket_system.commands.create.suggest_version_for_ticket",
-            lambda ticket_type, action: ("9.9.9", "測試引導"),
+            lambda ticket_type, action, source_version=None: ("9.9.9", "測試引導"),
         )
         monkeypatch.setattr(
             "ticket_system.lib.version.validate_version_registered",
@@ -215,7 +215,7 @@ class TestParentVersionInheritance:
         )
         monkeypatch.setattr(
             "ticket_system.commands.create.suggest_version_for_ticket",
-            lambda ticket_type, action: None,
+            lambda ticket_type, action, source_version=None: None,
         )
         monkeypatch.setattr(
             "ticket_system.lib.version.validate_version_registered",

@@ -2,7 +2,7 @@
 name: data-analysis-reporting
 description: "Builds tested tools so AI never computes report numbers itself: metric definitions, desensitized data contract, verified calculators, checked narrative. Triggers: 資料分析, 報表, KPI, 報酬率. Not for judging a company from its financials (business-analysis)."
 metadata:
-  version: 1.1.0
+  version: 1.1.1
   portable: true
 ---
 

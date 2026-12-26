@@ -28,6 +28,20 @@ Claude Code 的 Agent tool 設定 `isolation: "worktree"` 派發 subagent 時，
 
 **Why**：worktree 隔離只改變 agent 的 shell cwd，對「session 啟動時靜態綁定主 repo 根目錄」的寫入工具（dart MCP daemon）不生效，這類工具的寫入會繞過隔離邊界洩漏到主 repo。
 
+## gitignored 檔在合併與移除時的去留
+
+gitignored 檔（含專案根的 `scratch/`）不算 worktree 的變更，不擋任何乾淨檢查，也不受任何一步保留。
+
+| 時機 | gitignored 檔的結果 |
+|------|--------------------|
+| `/worktree merge` | 不擋合併（乾淨檢查讀 `git status --porcelain`，不列 gitignored 檔）；不在任何提交內，不會帶到 main，仍留在該 worktree |
+| `/worktree cleanup` | 不擋清理；`git worktree remove` 不需 `--force`，連同目錄一起刪除 |
+| 平台在代理人結束時自動移除 | 沒有提交且 `git status` 乾淨的隔離 worktree 會整個移除，gitignored 檔一起刪除 |
+
+**Why**：清理與自動移除刪的是整個目錄，判斷「有沒有變更」時又看不到 gitignored 檔，刪除前不會有任何提示。
+
+**Action**：自用的排查檔可以放 `scratch/<票號>/`；要交付或供票面引用的產物存到 worktree 以外，數值與結論寫進票面。派發端的約束句見 `.claude/references/agent-dispatch-template.md`〈暫存檔與產物的存放位置約束句〉。
+
 ## ticket 狀態統一寫入主倉庫（2026-09-02 起，刻意設計，非洩漏）
 
 上表「ticket CLI auto-commit 洩漏」列記錄的是該洩漏事件當時的問題與當時對策：讓 `get_project_root()` 具 worktree 感知，使 ticket CLI 的寫入跟隨 agent 所在 worktree。**該對策已被後續的架構決策取代**——`paths.py:get_ticket_state_root()`（2026-09-02 新增）現為 ticket 狀態操作（`ticket track claim` / `append-log` / `check-acceptance` 等讀寫 ticket md 與其 auto-commit）的唯一根目錄解析入口，其行為與 `get_project_root()` 相反：偵測到呼叫端位於 linked worktree 時，**反向回推主倉庫根目錄**，使 ticket 狀態一律寫入主倉庫，不進 worktree 分支。

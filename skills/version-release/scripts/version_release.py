@@ -740,7 +740,7 @@ def _overflow_version_tuple(version_str: str) -> Optional[Tuple[int, int, int]]:
         return None
 
 
-def find_open_successor(base_version: str) -> Optional[str]:
+def find_open_successor(base_version: str, minor_only: bool = False) -> Optional[str]:
     """在 todolist.yaml 找排在 base_version 之後、狀態開放、未凍結的最小版本。
 
     鏡射 ticket skill 內部 lib（`ticket_system/lib/version.py` 的
@@ -751,6 +751,7 @@ def find_open_successor(base_version: str) -> Optional[str]:
 
     Args:
         base_version: 基準版本號（無 v 前綴，如 "0.1.1"）
+        minor_only: 為真時只取 patch 為 0 的版本
 
     Returns:
         Optional[str]: 最小的開放後繼版本號；無符合條件者或 todolist.yaml
@@ -781,6 +782,8 @@ def find_open_successor(base_version: str) -> Optional[str]:
         ver_str = str(entry.get("version", ""))
         ver_tuple = _overflow_version_tuple(ver_str)
         if ver_tuple is None or ver_tuple <= base_tuple:
+            continue
+        if minor_only and ver_tuple[2] != 0:
             continue
         if entry.get("status") not in _OVERFLOW_OPEN_STATUSES:
             continue
@@ -816,7 +819,7 @@ def compute_overflow_target_version(
 
     規則（與 ticket lib `suggest_overflow_version` 一致）：
     1. 先呼叫 `find_open_successor`：命中已註冊的開放後繼版本即直接
-       採用，不需動詞分類判斷。
+       採用；新功能只取 minor（patch 為 0）。
     2. 未命中時沿用舊規則：IMP 且 action_hint 屬新功能動詞 → minor+1；
        其餘 → patch+1。
 
@@ -831,11 +834,12 @@ def compute_overflow_target_version(
     frozen = strip_build_metadata(frozen_version)
     major, minor, patch = (int(p) for p in frozen.split("."))
 
-    successor = find_open_successor(frozen)
+    is_new_feature = ticket_type == "IMP" and action_hint in _OVERFLOW_FEAT_ACTIONS
+
+    successor = find_open_successor(frozen, minor_only=is_new_feature)
     if successor:
         return (successor, "路由至最近的開放後繼版本")
 
-    is_new_feature = ticket_type == "IMP" and action_hint in _OVERFLOW_FEAT_ACTIONS
     if is_new_feature:
         return (f"{major}.{minor + 1}.0", "新功能歸下一個小版本（相對凍結版本 minor+1）")
     return (f"{major}.{minor}.{patch + 1}", "修復/改善/分析/文件類型歸下一個 patch（相對凍結版本 patch+1）")
@@ -3501,14 +3505,28 @@ def _ticket_status(root: Path, ticket_id: str) -> Optional[str]:
     return None
 
 
-def _pid_alive(pid: int) -> bool:
+def _slot_gate():
+    """載入 .claude/lib/slot_gate；載入不了回 None 並在 stderr 說明。"""
+    claude_dir = str(Path(__file__).resolve().parents[3])
+    if claude_dir not in sys.path:
+        sys.path.insert(0, claude_dir)
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True  # 程序存在但屬其他使用者
-    return True
+        from lib import slot_gate
+    except ImportError as exc:
+        print(
+            f"[version-release] 無法載入 slot_gate（{exc}），快照的建立程序一律視為存活",
+            file=sys.stderr,
+        )
+        return None
+    return slot_gate
+
+
+def _pid_alive(pid: int) -> bool:
+    """查不到時視為存活：判錯只是少清一個快照，反方向會刪掉使用中的快照。"""
+    slot_gate = _slot_gate()
+    if slot_gate is None:
+        return True
+    return not slot_gate._pid_gone(pid)
 
 
 def _delete_branch(root: Path, name: str) -> Tuple[bool, str]:

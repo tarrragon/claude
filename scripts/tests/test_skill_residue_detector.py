@@ -5,7 +5,7 @@
 # ///
 """Tests for skill_residue_detector.
 
-執行：uv run --no-project --with pytest pytest .claude/scripts/test_skill_residue_detector.py
+執行：uv run --no-project --with pytest pytest .claude/scripts/tests/test_skill_residue_detector.py
 
 這組測試同時釘住偵測與**不**偵測：偵測器的價值取決於精確度，只驗「抓得到」
 會讓它一路放寬到把每個示意路徑都當殘留，讀者學會忽略後即失效。
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from skill_residue_detector import (  # noqa: E402
     blocking_only,

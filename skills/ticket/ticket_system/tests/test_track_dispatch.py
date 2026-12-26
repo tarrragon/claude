@@ -1944,6 +1944,10 @@ def test_dispatch_prepared_check_adds_only_the_hint(prepared_repo, monkeypatch, 
     assert rc == rc_without == expected_rc
     assert out == out_without
     assert [line for line in err.splitlines() if "備妥" not in line] == err_without.splitlines()
+    if expected_rc:
+        assert prepared_repo.log_entries() == []
+        assert prepared_repo.decisions() == []
+        return
     first, second = prepared_repo.log_entries()
     assert first == "readiness=N validate=N"
     assert second.startswith(first + " prepared=")
@@ -2080,14 +2084,15 @@ def test_dispatch_decision_log_failure_only_warns(prepared_repo, monkeypatch, tm
     assert NONE_HINT in err
 
 
-def test_dispatch_blocked_ticket_logs_state_without_hint(prepared_repo):
+def test_dispatch_blocked_ticket_writes_nothing_without_hint(prepared_repo):
     _directory_declared(prepared_repo)
+    before = prepared_repo.ticket_file().read_bytes()
     rc, out, err = prepared_repo.dispatch()
     assert rc == 1
     assert "[BLOCKED]" in out
     assert _prepared_lines(err) == []
-    assert prepared_repo.log_entries() == ["readiness=N validate=N prepared=none"]
-    assert [d["code"] for d in prepared_repo.decisions()] == ["none"]
+    assert prepared_repo.ticket_file().read_bytes() == before
+    assert prepared_repo.decisions() == []
     assert _prepared_lines(prepared_repo.dispatch("--dry-run")[2]) == []
 
 
@@ -2107,3 +2112,148 @@ def test_dispatch_hints_from_linked_worktree(prepared_repo, tmp_path, monkeypatc
     assert rc == 0
     assert "錨點消失" in err
     assert prepared_repo.log_entries() == ["readiness=N validate=N prepared=outdated"]
+
+
+# ---------------------------------------------------------------------------
+# 派發指名者接手進行中的票（claim --as）
+# ---------------------------------------------------------------------------
+
+DEFAULT_WHO = "basil-hook-architect"
+NAMED = "thyme-python-developer"
+OTHER = "parsley-flutter-developer"
+TAKEOVER_HINT = "需由 PM 以 ticket track dispatch <id> --as <代理人> 指名，或執行 set-who"
+
+
+def _write_claimed_ticket(repo, **overrides) -> None:
+    fields = {"status": "in_progress", "who": {"current": DEFAULT_WHO, "history": {}}}
+    fields.update(overrides)
+    repo.write_ticket(**fields)
+    repo.replace_in_ticket(
+        "## Solution\n", "## Solution\n\n完成。\n\n### 自檢結果\n\n通過。\n\nPhase 4 審查豁免：單行修正且無邏輯分支：測試 fixture\n\n---\n\n## Test Results\n\npytest 1 passed\n"
+    )
+
+
+def _who(repo) -> dict:
+    return yaml.safe_load(repo.ticket_file().read_text(encoding="utf-8").split("---\n")[1])["who"]
+
+
+def _dispatch_to(repo, agent, *args: str) -> None:
+    rc, _, err = repo.track("dispatch", PREPARED_ID, "--as", agent, "--isolation", "none", *args)
+    assert rc == 0, err
+
+
+def test_dispatch_log_records_target_before_readiness(prepared_repo):
+    _write_claimed_ticket(prepared_repo)
+    _dispatch_to(prepared_repo, NAMED, "--note", "說明")
+    text = prepared_repo.ticket_file().read_text(encoding="utf-8")
+    assert re.search(rf"^- \[[^\]]+\] 說明｜對象={NAMED}｜readiness=", text, re.MULTILINE)
+
+
+def test_dispatch_log_without_as_has_no_target(prepared_repo):
+    _write_claimed_ticket(prepared_repo)
+    rc, _, err = prepared_repo.track("dispatch", PREPARED_ID, "--isolation", "none")
+    assert rc == 0, err
+    assert "對象=" not in prepared_repo.ticket_file().read_text(encoding="utf-8")
+    assert prepared_repo.log_entries()
+
+
+@pytest.mark.parametrize("original", [DEFAULT_WHO, "rosemary-project-manager"])
+def test_named_agent_takes_over_then_passes_identity_guard(prepared_repo, original):
+    _write_claimed_ticket(prepared_repo, who={"current": original, "history": {}})
+    _dispatch_to(prepared_repo, NAMED)
+
+    rc, out, err = prepared_repo.track("claim", PREPARED_ID, "--as", NAMED)
+
+    assert rc == 0, out + err
+    assert f"[OK] {PREPARED_ID} 已由 {NAMED} 接手（派發紀錄指名）" in out
+    who = _who(prepared_repo)
+    assert who["current"] == NAMED
+    assert original in who["history"].values()
+
+    rc, out, err = prepared_repo.track("check-acceptance", PREPARED_ID, "--all", "--as", NAMED)
+    assert rc == 0, out + err
+    rc, out, err = prepared_repo.track("complete", PREPARED_ID, "--as", NAMED)
+    assert rc == 0, out + err
+
+
+def test_takeover_keeps_status_and_started_at(prepared_repo):
+    _write_claimed_ticket(prepared_repo, started_at="2026-01-01T00:00:00", tdd_phase="phase1")
+    _dispatch_to(prepared_repo, NAMED)
+
+    assert prepared_repo.track("claim", PREPARED_ID, "--as", NAMED)[0] == 0
+
+    text = prepared_repo.ticket_file().read_text(encoding="utf-8")
+    frontmatter = yaml.safe_load(text.split("---\n")[1])
+    assert frontmatter["status"] == "in_progress"
+    assert str(frontmatter["started_at"]).startswith("2026-01-01")
+    assert frontmatter["tdd_phase"] == "phase1"
+
+
+@pytest.mark.parametrize(
+    "dispatched, claimant",
+    [
+        ((NAMED,), OTHER),
+        ((NAMED, OTHER), NAMED),
+        ((), NAMED),
+        ((NAMED,), None),
+    ],
+    ids=["unnamed", "renamed", "no-log", "bare-claim"],
+)
+def test_claim_in_progress_rejected_and_who_unchanged(prepared_repo, dispatched, claimant):
+    _write_claimed_ticket(prepared_repo)
+    for agent in dispatched:
+        _dispatch_to(prepared_repo, agent)
+
+    args = ["claim", PREPARED_ID, *(("--as", claimant) if claimant else ())]
+    rc, out, _ = prepared_repo.track(*args)
+
+    assert rc == 1
+    assert TAKEOVER_HINT in out
+    assert _who(prepared_repo)["current"] == DEFAULT_WHO
+
+
+@pytest.mark.parametrize(
+    "body_line",
+    [
+        "- [2026-01-01 00:00] readiness=0 validate=0",
+        f"- [2026-01-01 00:00] 對象={NAMED} readiness=0",
+        f"引述：- [2026-01-01 00:00] 對象={NAMED}｜readiness=0",
+    ],
+    ids=["no-target", "malformed", "quoted"],
+)
+def test_claim_ignores_lines_that_are_not_dispatch_targets(prepared_repo, body_line):
+    _write_claimed_ticket(prepared_repo)
+    prepared_repo.replace_in_ticket("### 問題根因\n", f"### 派發日誌\n\n{body_line}\n")
+
+    assert prepared_repo.track("claim", PREPARED_ID, "--as", NAMED)[0] == 1
+    assert _who(prepared_repo)["current"] == DEFAULT_WHO
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_multiline_note_keeps_target_on_one_log_line(prepared_repo, newline):
+    _write_claimed_ticket(prepared_repo)
+    _dispatch_to(prepared_repo, NAMED, "--note", f"甲{newline}乙")
+
+    rc, out, err = prepared_repo.track("claim", PREPARED_ID, "--as", NAMED)
+
+    assert rc == 0, out + err
+    assert _who(prepared_repo)["current"] == NAMED
+    text = prepared_repo.ticket_file().read_text(encoding="utf-8")
+    assert re.search(rf"^- \[[^\]]+\] 甲 乙｜對象={NAMED}｜readiness=", text, re.MULTILINE)
+
+
+def test_rename_with_multiline_note_revokes_earlier_target(prepared_repo):
+    _write_claimed_ticket(prepared_repo)
+    _dispatch_to(prepared_repo, NAMED)
+    _dispatch_to(prepared_repo, OTHER, "--note", "甲\n乙")
+
+    assert prepared_repo.track("claim", PREPARED_ID, "--as", NAMED)[0] == 1
+    assert _who(prepared_repo)["current"] == DEFAULT_WHO
+
+
+def test_claim_without_problem_analysis_is_rejected(prepared_repo):
+    _write_claimed_ticket(prepared_repo)
+    prepared_repo.replace_in_ticket("## Problem Analysis\n", "## Other\n")
+
+    assert prepared_repo.track("claim", PREPARED_ID, "--as", NAMED)[0] == 1
+    assert _who(prepared_repo)["current"] == DEFAULT_WHO

@@ -22,12 +22,15 @@
 |------|---------|---------|
 | 執行測試 | `uv run pytest ...` | `python3 -m pytest ...` |
 | 執行腳本 | `uv run python script.py` | `python3 script.py` |
+| 從文件呼叫框架腳本 | `uv run --no-project .claude/scripts/<腳本>.py` | `python3 <框架腳本>` |
 | 安裝套件 | `uv pip install ...` | `pip install ...` |
 | 執行模組 | `uv run python -m module` | `python3 -m module` |
 
 **Fallback 條件**（僅以下情況允許 `python3`）：UV 不可用、非專案目錄、系統級工具。使用時必須註明原因。
 
 **原因**：UV 根據 `pyproject.toml` 選擇正確 Python 版本，避免系統 Python 版本不匹配（如 3.9 不支援 PEP 604 `str | None`）。
+
+**文件呼叫框架腳本的理由**：Windows 沒有 `python3`；`uv run` 不加 `--no-project` 會替專案建立 `.venv`。
 
 ---
 

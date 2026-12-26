@@ -2,6 +2,12 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.14.2（2026-12-26）— 本版變更：
+
+- **error-pattern 配號在 git 失敗時輸出警告**：非 git 環境、git 逾時（10 秒）或執行失敗時，stderr 與日誌各記一則「鎖不跨 worktree」警告；取 common dir 不再依賴 git 2.31 的 `--path-format`，舊版 git 也能共用鎖。git 正常時配號結果不變。
+- **同一 ID 的多個檔逐檔比對**：上游狀態比對原本同一 pattern ID 只看第一個檔，其餘本地檔不會出現在摘要；現在逐檔分類，摘要會列出原本漏掉的檔。子目錄讀不到時 stderr 印一行，不再無聲略過。
+- **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
+
 **Version**: 1.14.1（2026-12-23）— `/error-pattern add` 步驟 6b 的角色判定改為執行 `python3 .claude/lib/framework_role.py`，不再人工判讀 `CLAUDE.md` 的散文宣告；`unknown` 仍寫 NeedsContext 上報。需要同版框架 lib（`framework_role`）。
 
 **Version**: 1.14.0（2026-12-23）— `/error-pattern add` 新增步驟 6c〈讀者問句〉：記錄經驗時另問「讀者照文章重做，學得到嗎」，答是則以 teaching-sync 的 `submit --dry-run` 起草、取得用戶同意後送件；問句獨立於可攜性判定，不改變 pattern 去向；teaching-sync 未安裝時略過。細節在 `references/add-details.md`〈讀者問句〉。為留在 5000 tokens 內，步驟 7 的〈佔位檔的 severity 兩面〉〈非 POSIX 降級〉兩段逐字外移到同檔，正文留指向句。

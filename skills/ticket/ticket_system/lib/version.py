@@ -479,23 +479,26 @@ def is_version_registered(version: str) -> bool:
 
 
 _FEAT_ACTIONS = frozenset({"實作", "新增", "建立", "開發"})
-_PATCH_TYPES = frozenset({"ANA", "ADJ", "DOC", "RES"})
 
 
 def suggest_version_for_ticket(
     ticket_type: str,
     action: str,
+    source_version: Optional[str] = None,
 ) -> Optional[tuple[str, str]]:
-    """根據 ticket 類型和 action 建議目標版本。
+    """根據來源票版本、ticket 類型和 action 建議目標版本。
 
-    規則：
-    - 新功能（IMP + 實作/新增/建立/開發）→ 下一個大版本（0.x+1.0）
-    - 修復/改善/分析/文件 → 最新已完成版本 +1 patch（0.x.y+1）
-    - ANA/ADJ/DOC/RES 類型 → 一律 patch
+    判定順序：
+    1. 來源票版本已登記：開放（active/planned）且未凍結時沿用；凍結或已完成
+       時取該版本的溢出目標
+    2. 沒有可用的來源票版本（未提供、未登記、backlog）時依票型：
+       - 新功能（IMP + 實作/新增/建立/開發）與 INV → 最近的未凍結 minor
+       - 其餘 → 目前 active 版本（凍結時 patch+1）
 
     Args:
         ticket_type: Ticket 類型（IMP, ANA, DOC 等）
         action: --action 參數值（如「實作」「修復」「分析」）
+        source_version: --source-ticket 所指票的現行版本（無 v 前綴）
 
     Returns:
         (suggested_version, reason) 或 None（無法判斷）
@@ -516,15 +519,48 @@ def suggest_version_for_ticket(
     if not versions:
         return None
 
-    is_new_feature = (
-        ticket_type == "IMP" and action in _FEAT_ACTIONS
+    from_source = _suggest_from_source(
+        versions, source_version, ticket_type, action
     )
+    if from_source:
+        return from_source
 
-    if is_new_feature or ticket_type == "INV":
+    if _is_new_feature(ticket_type, action) or ticket_type == "INV":
         return _suggest_next_major(versions)
 
-    if ticket_type in _PATCH_TYPES or not is_new_feature:
-        return _suggest_next_patch(versions)
+    return _suggest_next_patch(versions)
+
+
+def _is_new_feature(ticket_type: str, action: str) -> bool:
+    return ticket_type == "IMP" and action in _FEAT_ACTIONS
+
+
+def _suggest_from_source(
+    versions: list[dict],
+    source_version: Optional[str],
+    ticket_type: str,
+    action: str,
+) -> Optional[tuple[str, str]]:
+    """依來源票版本建議版本；該版本不可作依據時回傳 None（改依票型）。"""
+    if not source_version or source_version == BACKLOG_VERSION:
+        return None
+
+    entry = next(
+        (v for v in versions if str(v.get("version", "")) == source_version),
+        None,
+    )
+    if entry is None:
+        return None
+
+    if entry.get("scope") == "frozen" or entry.get("status") == "completed":
+        overflow = suggest_overflow_version(source_version, ticket_type, action)
+        if overflow is None:
+            return None
+        target, reason = overflow
+        return (target, f"來源票版本 {source_version} 已凍結或已完成，{reason}")
+
+    if entry.get("status") in _OPEN_STATUSES:
+        return (source_version, "沿用來源票版本")
 
     return None
 
@@ -581,15 +617,20 @@ def _suggest_next_patch(
 def _suggest_next_major(
     versions: list[dict],
 ) -> Optional[tuple[str, str]]:
-    """找最高的大版本 active，或算出下一個大版本。"""
+    """找有 proposals 的 active 版本或最近的未凍結 minor，否則算下一個大版本。"""
     active = [
         v for v in versions
         if v.get("status") == "active"
     ]
     # 找有 proposals 的 active 版本（大版本特徵）
     for v in active:
-        if v.get("proposals"):
+        if v.get("proposals") and v.get("scope") != "frozen":
             return (str(v["version"]), "新功能歸大版本")
+
+    floor = _version_tuple(str(active[0].get("version", ""))) if active else None
+    minor_version = _nearest_open_version(versions, floor, minor_only=True)
+    if minor_version:
+        return (minor_version, "新功能歸最近的未凍結 minor")
 
     # fallback: 取最高版本 minor+1
     all_vers = []
@@ -675,7 +716,34 @@ def _version_tuple(version_str: str) -> Optional[tuple[int, int, int]]:
 _OPEN_STATUSES = frozenset({"planned", "active"})
 
 
-def find_open_successor(base_version: str) -> Optional[str]:
+def _nearest_open_version(
+    versions: list[dict],
+    floor: Optional[tuple[int, int, int]],
+    minor_only: bool = False,
+) -> Optional[str]:
+    """回傳 versions 中不小於 floor、開放且未凍結的最小版本號。"""
+    candidates: list[tuple[tuple[int, int, int], str]] = []
+    for entry in versions:
+        ver_str = str(entry.get("version", ""))
+        ver_tuple = _version_tuple(ver_str)
+        if ver_tuple is None or (floor is not None and ver_tuple < floor):
+            continue
+        if minor_only and ver_tuple[2] != 0:
+            continue
+        if entry.get("status") not in _OPEN_STATUSES:
+            continue
+        if entry.get("scope") == "frozen":
+            continue
+        candidates.append((ver_tuple, ver_str))
+
+    if not candidates:
+        return None
+    return min(candidates)[1]
+
+
+def find_open_successor(
+    base_version: str, minor_only: bool = False
+) -> Optional[str]:
     """在 todolist.yaml 找排在 base_version 之後、狀態開放、未凍結的最小版本。
 
     WRAP 結論（canonical #55 觀測流）：溢出目標應優先路由至「最近的開放
@@ -685,6 +753,7 @@ def find_open_successor(base_version: str) -> Optional[str]:
 
     Args:
         base_version: 基準版本號（無 v 前綴，如 "0.1.1"）
+        minor_only: 為真時只取 patch 為 0 的版本
 
     Returns:
         Optional[str]: 最小的開放後繼版本號；無符合條件者或 todolist.yaml
@@ -710,24 +779,10 @@ def find_open_successor(base_version: str) -> Optional[str]:
         )
         return None
 
-    versions_list = data.get("versions", [])
-    candidates: list[tuple[tuple[int, int, int], str]] = []
-    for entry in versions_list:
-        ver_str = str(entry.get("version", ""))
-        ver_tuple = _version_tuple(ver_str)
-        if ver_tuple is None or ver_tuple <= base_tuple:
-            continue
-        if entry.get("status") not in _OPEN_STATUSES:
-            continue
-        if entry.get("scope") == "frozen":
-            continue
-        candidates.append((ver_tuple, ver_str))
-
-    if not candidates:
-        return None
-
-    candidates.sort(key=lambda item: item[0])
-    return candidates[0][1]
+    major, minor, patch = base_tuple
+    return _nearest_open_version(
+        data.get("versions", []), (major, minor, patch + 1), minor_only
+    )
 
 
 def suggest_overflow_version(
@@ -745,7 +800,7 @@ def suggest_overflow_version(
 
     規則（WRAP canonical #55）：
     1. 先呼叫 `find_open_successor`：命中已註冊的開放後繼版本即直接
-       採用，不需動詞分類判斷（避免建議未註冊版本的噪音）。
+       採用（避免建議未註冊版本的噪音）；新功能只取 minor（patch 為 0）。
     2. 未命中時沿用舊規則（與 `_FEAT_ACTIONS` 分類一致）：
        - IMP 且 action 屬新功能動詞（實作/新增/建立/開發）→ minor+1.0
        - 其餘（含修復/改善/分析/文件） → patch+1
@@ -768,11 +823,11 @@ def suggest_overflow_version(
     except ValueError:
         return None
 
-    successor = find_open_successor(frozen_version)
+    is_new_feature = _is_new_feature(ticket_type, action)
+
+    successor = find_open_successor(frozen_version, minor_only=is_new_feature)
     if successor:
         return (successor, "路由至最近的開放後繼版本")
-
-    is_new_feature = ticket_type == "IMP" and action in _FEAT_ACTIONS
 
     if is_new_feature:
         return (f"{major}.{minor + 1}.0", "新功能歸下一個小版本（相對凍結版本 minor+1）")

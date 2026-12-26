@@ -16,6 +16,8 @@ argparse 旗標註冊。
 from __future__ import annotations
 
 import argparse
+import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -83,12 +85,17 @@ def _write_ticket_with_body(path: Path, tid: str, body_sections: str) -> None:
 
 
 def _call_append_log(
-    ticket_id: str, section: str, content: str, replace: bool = False
+    ticket_id: str,
+    section: str,
+    content: str,
+    replace: bool = False,
+    confirm_drop: str | None = None,
 ) -> int:
     from ticket_system.commands.track_acceptance import execute_append_log
 
     ns = argparse.Namespace(
-        ticket_id=ticket_id, section=section, content=content, replace=replace
+        ticket_id=ticket_id, section=section, content=content, replace=replace,
+        confirm_drop=confirm_drop,
     )
     return execute_append_log(ns, "0.0.0")
 
@@ -226,7 +233,9 @@ class TestReplacePreservesManagedH3:
         path = tmp_ticket_dir / f"{tid}.md"
         _write_ticket_with_body(path, tid, self._body())
 
-        assert _call_append_log(tid, "Problem Analysis", "新分析", replace=True) == 0
+        assert _call_append_log(
+            tid, "Problem Analysis", "新分析", replace=True, confirm_drop="過時"
+        ) == 0
 
         new_body = path.read_text(encoding="utf-8")
         assert "舊人寫內容" not in new_body
@@ -245,7 +254,9 @@ class TestReplacePreservesManagedH3:
         path = tmp_ticket_dir / f"{tid}.md"
         _write_ticket_with_body(path, tid, self._body())
 
-        _call_append_log(tid, "Problem Analysis", "新分析", replace=True)
+        _call_append_log(
+            tid, "Problem Analysis", "新分析", replace=True, confirm_drop="過時"
+        )
 
         out = capsys.readouterr().out
         assert "### 人寫子節甲" in out
@@ -265,3 +276,155 @@ class TestReplacePreservesManagedH3:
         assert "## Problem Analysis\n新分析\n\n---\n\n## Solution\n既有方案\n" in path.read_text(
             encoding="utf-8"
         )
+
+
+class TestReplaceRequiresConfirmDrop:
+    """--replace 會移除有內容的人寫 H3 時須帶 --confirm-drop <理由>。"""
+
+    BODY = (
+        "## Problem Analysis\n\n"
+        "### 人寫子節甲\n\n舊人寫內容\n\n"
+        "### 人寫子節乙\n\n另一段內容\n\n---\n\n"
+        "## Solution\n既有方案\n"
+    )
+
+    def _setup(self, tmp_ticket_dir, body=None, tid="0.0.0-W0-DROP1"):
+        path = tmp_ticket_dir / f"{tid}.md"
+        _write_ticket_with_body(path, tid, body or self.BODY)
+        return tid, path
+
+    def _replace(self, tid, content, confirm_drop=None, section="Problem Analysis"):
+        return _call_append_log(
+            tid, section, content, replace=True, confirm_drop=confirm_drop
+        )
+
+    def test_refuses_and_leaves_file_untouched(self, tmp_ticket_dir, patch_paths, capsys):
+        tid, path = self._setup(tmp_ticket_dir)
+        before = path.read_bytes()
+
+        assert self._replace(tid, "### 人寫子節甲\n\n新內容") == 1
+
+        assert path.read_bytes() == before
+        err = capsys.readouterr().err
+        assert "子節「人寫子節乙」" in err and "子節「人寫子節甲」" not in err
+        assert "（1 項），未寫入" in err and "--confirm-drop" in err
+
+    def test_confirm_drop_writes_and_records(self, tmp_ticket_dir, patch_paths):
+        tid, path = self._setup(tmp_ticket_dir)
+
+        assert self._replace(tid, "新分析", confirm_drop="   ") == 1
+        assert self._replace(tid, "新分析", confirm_drop="內容已過時") == 0
+
+        body = path.read_text(encoding="utf-8")
+        assert "舊人寫內容" not in body
+        record = body[body.index("### 契約變更紀錄"):body.index("## Solution")]
+        assert "append-log --replace（Problem Analysis）；理由：內容已過時" in record
+        assert "  - 移除：子節「人寫子節甲」" in record
+        assert "  - 移除：子節「人寫子節乙」" in record
+
+    def test_record_for_other_section_lands_in_problem_analysis(
+        self, tmp_ticket_dir, patch_paths
+    ):
+        body = (
+            "## Problem Analysis\n\n分析\n\n---\n\n"
+            "## Solution\n\n### 舊方案\n\n內容\n\n---\n\n## Test Results\n"
+        )
+        tid, path = self._setup(tmp_ticket_dir, body)
+
+        assert self._replace(tid, "新方案", confirm_drop="改版", section="Solution") == 0
+
+        text = path.read_text(encoding="utf-8")
+        assert text.index("### 契約變更紀錄") < text.index("## Solution")
+        assert "append-log --replace（Solution）" in text
+
+    def test_record_survives_later_replace_and_accumulates(
+        self, tmp_ticket_dir, patch_paths
+    ):
+        tid, path = self._setup(tmp_ticket_dir)
+        assert self._replace(tid, "### 丙\n\n丙內容", confirm_drop="第一次") == 0
+
+        assert self._replace(tid, "新分析二", confirm_drop="第二次") == 0
+
+        text = path.read_text(encoding="utf-8")
+        assert text.count("### 契約變更紀錄") == 1
+        assert "理由：第一次" in text and "理由：第二次" in text
+
+    def test_record_alone_is_not_analysis(self, tmp_path):
+        from ticket_system.lib import analysis_section
+
+        path = tmp_path / "t.md"
+        path.write_text(
+            "## Problem Analysis\n\n### 契約變更紀錄\n\n- set-how；理由：y\n\n## Solution\nx\n",
+            encoding="utf-8",
+        )
+
+        pending = analysis_section.pending_section(
+            path, {"type": "IMP", "acceptance": []}, logging.getLogger("t")
+        )
+
+        assert pending is not None and pending[0] == "Problem Analysis"
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "### 人寫子節甲\n\n改寫\n\n### 人寫子節乙\n\n改寫",
+            "## 人寫子節甲\n\na\n\n## 人寫子節乙\n\nb",
+        ],
+    )
+    def test_keeping_all_titles_is_allowed(self, tmp_ticket_dir, patch_paths, content):
+        tid, _ = self._setup(tmp_ticket_dir)
+        assert self._replace(tid, content) == 0
+
+    def test_title_only_in_code_fence_does_not_count(self, tmp_ticket_dir, patch_paths):
+        body = "## Problem Analysis\n\n```\n### 範例標題\n```\n\n---\n\n## Solution\nx\n"
+        tid, _ = self._setup(tmp_ticket_dir, body)
+        assert self._replace(tid, "新分析") == 0
+
+    def test_title_kept_only_inside_fence_is_refused(self, tmp_ticket_dir, patch_paths):
+        tid, _ = self._setup(tmp_ticket_dir)
+        content = "### 人寫子節甲\n\na\n\n```\n### 人寫子節乙\n```"
+        assert self._replace(tid, content) == 1
+
+    @pytest.mark.parametrize("ticket_type", ["IMP", "ANA", "DOC"])
+    def test_template_placeholder_subsections_allowed(
+        self, tmp_ticket_dir, patch_paths, ticket_type
+    ):
+        from ticket_system.lib.ticket_builder import create_ticket_body
+
+        body = create_ticket_body("做某事", "agent", ticket_type)
+        tid, _ = self._setup(tmp_ticket_dir, body)
+        assert self._replace(tid, "新分析") == 0
+
+    def test_plain_paragraph_allowed(self, tmp_ticket_dir, patch_paths):
+        tid, _ = self._setup(
+            tmp_ticket_dir, "## Problem Analysis\n舊平文\n\n## Solution\nx\n"
+        )
+        assert self._replace(tid, "新分析") == 0
+
+    @pytest.mark.parametrize("reason, confirmed, rc", [(None, False, 1), ("理由", True, 0)])
+    def test_overwrite_log(
+        self, tmp_ticket_dir, patch_paths, tmp_path, monkeypatch, reason, confirmed, rc
+    ):
+        logs = tmp_path / "logs"
+        monkeypatch.setenv("HOOK_LOGS_DIR", str(logs))
+        tid, _ = self._setup(tmp_ticket_dir)
+
+        assert self._replace(tid, "新分析", confirm_drop=reason) == rc
+
+        log = logs / "ticket-overwrite" / "ticket-overwrite.jsonl"
+        lines = log.read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 1
+        entry = json.loads(lines[0])
+        assert (entry["ticket_id"], entry["dropped"], entry["confirmed"]) == (tid, 2, confirmed)
+        assert entry["timestamp"] and entry["command"]
+
+    def test_log_write_failure_does_not_change_result(
+        self, tmp_ticket_dir, patch_paths, tmp_path, monkeypatch, capsys
+    ):
+        blocker = tmp_path / "not-a-dir"
+        blocker.write_text("x", encoding="utf-8")
+        monkeypatch.setenv("HOOK_LOGS_DIR", str(blocker))
+        tid, _ = self._setup(tmp_ticket_dir)
+
+        assert self._replace(tid, "新分析", confirm_drop="理由") == 0
+        assert "ticket-overwrite" in capsys.readouterr().err

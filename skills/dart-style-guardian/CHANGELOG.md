@@ -2,6 +2,11 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.16.1（2026-12-26）— 本版變更：
+
+- **校準檔欄位型別錯誤不再放行違規或拋例外**：`style_checker` 逐欄驗證型別，不合的欄位用預設值並在 stderr 指名；`exempt_markers` 寫成空清單 `[]` 代表停用豁免。校準檔已寫 `"exempt_markers": []` 的專案，升級後帶標記的行會開始被報；要維持原行為就刪掉該欄位。
+- **五個漏收的測試檔搬到所屬套件的 tests/ 目錄**：原位置不屬任何套件的收集範圍，測試不會被執行。branch-worktree-guardian 同時補上 dev 依賴群組，讓套件環境有 pytest。
+
 **Version**: 1.16.0（2026-12-22）— 豁免標記與 `presence-detection-hook` 對齊（#177）。`scripts/style_checker.py` 的預設標記集合補上 `color-exempt`、`presence-exempt`、`style-exempt`；標記除同一行外，也可寫在緊鄰上方的整行註解。寫在上一行程式碼行尾的標記不及於下一行。判定抽為 `is_line_exempt`，PostEdit hook 匯入同一函式。`SKILL.md`〈Project Calibration〉列出完整標記集合、位置規則與校準檔的取代語意。
 
 **Version**: 1.15.0（2026-12-04）— `SKILL.md` 外移內容以低於 5k token 預算（外移前 5424 tokens、387 行）。依 `skill-design-guide` 〈拆分既有 skill〉程序：〈Common Violations and Fixes〉（六則違規，原 `###` 各升為 `##`）整體移至 `references/common-violations.md`，〈Quick Reference Card〉（兩張表）移至 `references/quick-reference-card.md`，內容逐字保留，僅 Violation 5 的「上方 Internationalization 節」改為指名 `SKILL.md`〈Internationalization (i18n)〉。`SKILL.md` 兩節各留一段指標；〈全程〉步 3、示意類別名段、〈Related Documentation〉的 Reference Files 列同步指名新檔。skill 本身保留、名稱不變（主體是掃描工具與 hook）。對應表：`SKILL.md`〈Common Violations and Fixes〉-> `references/common-violations.md`；`SKILL.md`〈Quick Reference Card〉-> `references/quick-reference-card.md`。

@@ -9,7 +9,7 @@ Edit、Write 且只讀 file_path，.ipynb 經 NotebookEdit 寫入時不受檢查
 2. branch-verify：保護分支上 notebook_path 指向非豁免路徑 → deny（E2 正向對照）；
    豁免路徑與開發分支不輸出決策（與 Edit 相同）
 3. main-thread-edit-restriction：notebook_path 指向受限路徑 → deny（E2 正向對照）；
-   可寫路徑 → allow
+   可寫路徑 → 放行且不輸出決策
 4. Edit 既有判定不變（同一路徑以 file_path 送入，結果與 NotebookEdit 相同）
 
 monkeypatch 皆為 function scope；不呼叫 git 子行程（分支以 monkeypatch 固定）。
@@ -116,7 +116,7 @@ def test_branch_verify_reads_notebook_path_for_branch_lookup(branch_verify, monk
 def main_thread(monkeypatch):
     module = _load("main_thread_notebook", "main-thread-edit-restriction-hook.py")
     monkeypatch.setattr(module, "is_subagent_environment", lambda data: False)
-    monkeypatch.setattr(module, "_check_dispatch_warning", lambda path, logger: "")
+    monkeypatch.setattr(module, "_check_dispatch_warning", lambda *a, **k: "")
     monkeypatch.setattr(module, "save_check_log", lambda *a, **k: None)
     return module
 
@@ -131,6 +131,9 @@ def test_main_thread_restricted_path_denied(main_thread, monkeypatch, capsys, pa
 
 @pytest.mark.parametrize("payload", [_notebook("docs/a.ipynb"), _edit("docs/a.ipynb")])
 def test_main_thread_writable_path_allowed(main_thread, monkeypatch, capsys, payload):
-    rc, obj = _run(main_thread, monkeypatch, capsys, payload)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    rc = main_thread.main()
+    cap = capsys.readouterr()
     assert rc == 0
-    assert _decision(obj) == "allow"
+    assert cap.out == ""  # 放行不輸出決定
+    assert "Hook 執行錯誤" not in cap.err  # 走放行路徑，不是例外分支

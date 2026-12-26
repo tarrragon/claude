@@ -104,9 +104,14 @@ from gh_common import (
     preflight,
     run_gh,
 )
-from owned_issues_registry import owned_issue_numbers, record_owned_issue
+from owned_issues_registry import load_registry, owned_issue_numbers, record_owned_issue
 from section_table import upsert_section
-from todo_pending_registry import sync_section_rows
+from todo_pending_registry import (
+    load_status,
+    registry_path as todo_registry_path,
+    reset_pending,
+    sync_section_rows,
+)
 
 # init／add 自行推導 owner 用：與既有 hook 共用同一 session id 取得入口
 # （`.claude/lib/hook_logging.py::resolve_session_id`），避免另立一份
@@ -1065,10 +1070,11 @@ def cmd_dedup(keywords: list) -> int:
     return 0
 
 
-def _require_non_blank(content: str, content_file: str) -> None:
-    """內容為空或只有空白時拋 ValueError；add、observe 於送出前呼叫（tarrragon/claude#95）。"""
+def _require_non_blank(content: str, subject: str) -> None:
+    """內容為空或只有空白時拋 ValueError，訊息以 `subject` 指出來源；
+    init、add、update、observe 於送出前呼叫（tarrragon/claude#95）。"""
     if not content.strip():
-        raise ValueError(f"內容檔 {content_file} 為空或只有空白，未送出")
+        raise ValueError(f"{subject}為空或只有空白，未送出")
 
 
 def cmd_init(
@@ -1092,7 +1098,11 @@ def cmd_init(
         owner = resolve_write_owner(owner)
         sections = load_sections_spec(sections_file)
         for section in sections:
-            validate_todo_table(section["name"], section["content"])
+            content = section["content"]
+            _require_non_blank(
+                "" if content is None else str(content), f"區段「{section['name']}」內容"
+            )
+            validate_todo_table(section["name"], content)
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         return emit_degraded(
             f"init 前置檢查失敗：{exc}",
@@ -1150,13 +1160,14 @@ def cmd_init(
     # 對「待辦與來源*」區段做一次全量同步並即時回印新增數（見
     # todo_pending_registry 模組 docstring「同步模型」）。純本地寫入，
     # 不發任何額外 gh 呼叫。
-    for section in sections:
+    for section, created in zip(sections, posted):
         rows = _todo_rows_from_content(section["name"], section["content"])
         if not rows:
             continue
         added, removed = sync_section_rows(
             int(issue_ref), owner, rows, written_at,
             get_shared_state_root(_CLAUDE_ROOT.parent),
+            comment_id=created["id"],
         )
         sys.stderr.write(
             f"[framework-issue] todo pending 已同步：+{added} -{removed}"
@@ -1195,7 +1206,7 @@ def cmd_add(issue_ref: str, owner: Optional[str], name: str, content_file: str) 
         issue_ref = normalize_issue_ref(issue_ref)
         owner = resolve_write_owner(owner)
         content = Path(content_file).read_text(encoding="utf-8")
-        _require_non_blank(content, content_file)
+        _require_non_blank(content, f"內容檔 {content_file} ")
         validate_todo_table(name, content)
     except (ValueError, OSError) as exc:
         return emit_degraded(
@@ -1222,6 +1233,7 @@ def cmd_add(issue_ref: str, owner: Optional[str], name: str, content_file: str) 
         added, removed = sync_section_rows(
             int(issue_ref), owner, rows, written_at,
             get_shared_state_root(_CLAUDE_ROOT.parent),
+            comment_id=result.get("id"),
         )
         sys.stderr.write(
             f"[framework-issue] todo pending 已同步：+{added} -{removed}"
@@ -1260,6 +1272,11 @@ def cmd_update(comment_id: str, content_file: str) -> int:
         return emit_degraded(f"讀取 content-file 失敗：{exc}", "確認檔案路徑存在後重試")
 
     try:
+        _require_non_blank(content, f"內容檔 {content_file} ")
+    except ValueError as exc:
+        return emit_degraded(f"update 前置檢查失敗：{exc}", "填入區段內容後重試")
+
+    try:
         existing = fetch_comment(comment_id)
     except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
         return emit_degraded(
@@ -1295,7 +1312,7 @@ def cmd_update(comment_id: str, content_file: str) -> int:
         record_owned_issue(issue_number, marker["owner"], written_at)
 
     # todo delta 待處理清單同步（輔通道）：`content` 為此區段更新後的完整
-    # 列集合，`sync_section_rows` 對 (issue_number, owner) 範圍做全量同步
+    # 列集合，`sync_section_rows` 對 (issue_number, owner, comment_id) 範圍做全量同步
     # ——原本 pending 但這次不再是「待裁票」的項目視為已處理並移除（見
     # todo_pending_registry 模組 docstring「同步模型」，這是 ack 訊號的
     # 實際落地位置）。issue_number 回推失敗時略過同步，不影響已完成的
@@ -1305,6 +1322,7 @@ def cmd_update(comment_id: str, content_file: str) -> int:
         added, removed = sync_section_rows(
             issue_number, marker["owner"], rows, written_at,
             get_shared_state_root(_CLAUDE_ROOT.parent),
+            comment_id=comment_id,
         )
         if added or removed:
             sys.stderr.write(
@@ -1368,7 +1386,7 @@ def cmd_observe(issue_ref: str, summary: str, session: str, content_file: str) -
     try:
         issue_ref = normalize_issue_ref(issue_ref)
         content = Path(content_file).read_text(encoding="utf-8")
-        _require_non_blank(content, content_file)
+        _require_non_blank(content, f"內容檔 {content_file} ")
     except (ValueError, OSError) as exc:
         return emit_degraded(
             f"observe 前置檢查失敗：{exc}",
@@ -1854,21 +1872,105 @@ def cmd_todo(
     return 0
 
 
-# --keywords／--dedup-keywords 收值階段中，遇到這些已知旗標字串即停止收集
-# （見 _escape_dash_prefixed_keyword_values）；集合僅列本檔實際註冊的旗標。
-_KEYWORD_VALUE_STOP_FLAGS = frozenset(
-    {
-        "-h", "--help", "--owner", "--sections-file", "--content-file",
-        "--summary", "--session", "--comment-threshold", "--stale-days",
-        "--name", "--to", "--force",
+# --- todo --rebuild-pending：由 GitHub 重建本機 todo pending 登記檔 ---
+
+
+def _owned_issue_owners() -> Optional[Dict[int, str]]:
+    """擁有登記檔的 `{issue number: owner}`；缺檔或損毀回 None。"""
+    try:
+        data = load_registry()
+    except (OSError, ValueError):
+        return None
+    if data is None:
+        return None
+    return {
+        entry["number"]: entry.get("owner", "")
+        for entry in data["issues"]
+        if isinstance(entry, dict) and isinstance(entry.get("number"), int)
     }
-)
+
+
+def _own_todo_sections(issue_number: int, registered_owner: str, prefix: str) -> List[tuple]:
+    """回傳本 consumer 在該 issue 的待辦區段 `(issue, owner, comment_id, rows)`。
+    讀取失敗直接拋出（不降級為空清單，避免以不完整資料覆寫登記檔）。"""
+    sections = []
+    for comment in fetch_comments(str(issue_number)):
+        body = comment.get("body", "") or ""
+        marker = extract_section_marker(body)
+        if marker is None or not marker["name"].startswith(TODO_SECTION_NAME_PREFIX):
+            continue
+        owner = marker["owner"]
+        if owner != registered_owner and not owner.startswith(f"{prefix}-"):
+            continue
+        rows = _todo_rows_from_content(marker["name"], body.partition("\n")[2])
+        sections.append((issue_number, owner, comment["id"], rows))
+    return sections
+
+
+def _write_rebuilt_pending(sections: List[tuple], root: Path) -> None:
+    """保留損毀檔為 `.corrupt`，清空登記檔後逐區段同步。"""
+    if load_status(root) == "corrupt":
+        path = todo_registry_path(root)
+        os.replace(path, path.with_name(path.name + ".corrupt"))
+    reset_pending(root)
+    written_at = _now_iso()
+    for issue_number, owner, comment_id, rows in sections:
+        sync_section_rows(
+            issue_number, owner, rows, written_at, root, comment_id=comment_id
+        )
+
+
+def cmd_rebuild_pending() -> int:
+    """讀完全部擁有 issue 的 comments 後才動本機檔案。"""
+    owners = _owned_issue_owners()
+    if owners is None:
+        return emit_degraded(
+            "擁有登記檔不存在或損毀，無法決定要重建哪些 issue", "先執行 rebuild-owned"
+        )
+
+    prefix = _project_owner_prefix()
+    sections: List[tuple] = []
+    try:
+        for issue_number, owner in owners.items():
+            sections.extend(_own_todo_sections(issue_number, owner, prefix))
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+        return emit_degraded(
+            f"讀取 comments 失敗，登記檔未變更：{exc}", "確認 gh 可存取後重試"
+        )
+
+    root = get_shared_state_root(_CLAUDE_ROOT.parent)
+    try:
+        _write_rebuilt_pending(sections, root)
+    except OSError as exc:
+        return emit_degraded(f"寫入登記檔失敗：{exc}", "確認 .claude/state/ 可寫後重試")
+    if load_status(root) != "ok":
+        return emit_degraded("重建後登記檔仍無法讀取", "確認 .claude/state/ 可寫後重試")
+
+    sys.stderr.write(
+        f"[framework-issue] todo pending 已重建（{len(owners)} 張 issue，"
+        f"{len(sections)} 個區段）\n"
+    )
+    return 0
+
+
 _MULTI_VALUE_KEYWORD_FLAGS = frozenset({"--keywords", "--dedup-keywords"})
 # 不可見前綴，逃脫 argparse 的「看似選項」啟發式後於 main() 內還原。
 _DASH_VALUE_ESCAPE = "\x00literal-dash\x00"
 
 
-def _escape_dash_prefixed_keyword_values(argv: list) -> list:
+def _registered_flags(parser: argparse.ArgumentParser) -> frozenset:
+    """parser 與全部子 parser 註冊的旗標（扣掉多值關鍵字旗標本身）；
+    --keywords 收值遇到這些字串即停止收集。由註冊處推導，不另列清單。"""
+    flags = set()
+    for action in parser._actions:
+        flags.update(action.option_strings)
+        if isinstance(action, argparse._SubParsersAction):
+            for sub_parser in action.choices.values():
+                flags.update(_registered_flags(sub_parser))
+    return frozenset(flags - _MULTI_VALUE_KEYWORD_FLAGS)
+
+
+def _escape_dash_prefixed_keyword_values(argv: list, stop_flags: frozenset) -> list:
     """讓 `--keywords`／`--dedup-keywords` 的值可含無空白、以 `-` 開頭的
     token（如 "-a"、"--force"）。
 
@@ -1887,7 +1989,7 @@ def _escape_dash_prefixed_keyword_values(argv: list) -> list:
             consuming = True
             escaped.append(token)
             continue
-        if token in _KEYWORD_VALUE_STOP_FLAGS:
+        if token in stop_flags:
             consuming = False
         elif consuming and token.startswith("-"):
             escaped.append(_DASH_VALUE_ESCAPE + token)
@@ -1956,7 +2058,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_update = sub.add_parser("update", help="以 comment id PATCH 更新既有區段內容")
     p_update.add_argument("comment_id", help="區段 comment 的 GitHub comment id")
-    p_update.add_argument("--content-file", required=True, help="新內容檔（不含首行標記）")
+    p_update.add_argument(
+        "--content-file", required=True,
+        help="新內容檔（不含首行標記）；內容為空或只有空白時拒絕、不送出（exit 3）",
+    )
 
     p_transfer = sub.add_parser(
         "transfer-owner", help="PATCH 既有區段 comment 首行標記的 owner 欄，內容不變"
@@ -1991,7 +2096,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_todo = sub.add_parser(
         "todo",
-        help="唯讀：跨 open issue 聚合「待辦與來源*」區段表格列（預設掃本 consumer 擁有的 open issue）",
+        help="唯讀（--rebuild-pending 除外）：跨 open issue 聚合「待辦與來源*」區段表格列"
+        "（預設掃本 consumer 擁有的 open issue）",
     )
     todo_scope = p_todo.add_mutually_exclusive_group()
     todo_scope.add_argument(
@@ -1999,6 +2105,10 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"掃 {FRAMEWORK_REPO} 全部 open issue（非僅本 consumer 擁有）",
     )
     todo_scope.add_argument("--issue", type=int, dest="issue_number", help="只掃描單一 issue number")
+    todo_scope.add_argument(
+        "--rebuild-pending", action="store_true",
+        help="由擁有 issue 的待辦區段重建本機待處理登記檔（會寫本機檔案，不寫 GitHub）",
+    )
     p_todo.add_argument("--status", help=f"只列此狀態值（合法值：{TODO_STATUS_VALUES}）")
     p_todo.add_argument("--stage", help=f"只列此階段值（合法值：{TODO_STAGE_VALUES}）")
     p_todo.add_argument("--priority", help="只列此優先級值（如 P0/P1/P2/P3）")
@@ -2010,7 +2120,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
-    parsed = build_parser().parse_args(_escape_dash_prefixed_keyword_values(raw_argv))
+    parser = build_parser()
+    escaped_argv = _escape_dash_prefixed_keyword_values(raw_argv, _registered_flags(parser))
+    parsed = parser.parse_args(escaped_argv)
 
     gate = preflight()
     if gate != 0:
@@ -2035,6 +2147,8 @@ def main(argv=None) -> int:
     if parsed.command == "show":
         return cmd_show(parsed.issue_ref)
     if parsed.command == "todo":
+        if parsed.rebuild_pending:
+            return cmd_rebuild_pending()
         return cmd_todo(
             all_issues=parsed.all,
             issue_number=parsed.issue_number,

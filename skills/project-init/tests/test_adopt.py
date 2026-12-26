@@ -7,8 +7,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from project_init.commands import adopt
 from project_init.commands.adopt import (
     EXIT_CONFLICT,
+    EXIT_ERROR,
     EXIT_OK,
     classify,
     run_adopt,
@@ -162,3 +166,114 @@ def test_no_custom_files_writes_no_preserve(tmp_path):
     run_adopt(project, str(fw))
 
     assert not (project / ".claude" / "sync-preserve.yaml").exists()
+
+
+def _run_with_preserve(tmp_path: Path, content: bytes, *, custom: bool = True):
+    """以指定的既有 sync-preserve.yaml 內容執行導入，回傳 (結束碼, 專案路徑)."""
+    fw = _make_framework(tmp_path)
+    project = _make_project(tmp_path)
+    (project / ".claude").mkdir()
+    (project / ".claude" / "sync-preserve.yaml").write_bytes(content)
+    if custom:
+        _write(project / ".claude" / "rules" / "mine.md", "custom\n")
+    return run_adopt(project, str(fw)), project
+
+
+def _assert_aborted(project: Path, err: str) -> None:
+    assert "[adopt] 無法解析 .claude/sync-preserve.yaml" in err
+    assert "未做任何變更" in err
+    assert not (project / ".claude" / "rules" / "a.md").exists()
+    assert not (project / ".claude" / "settings.json").exists()
+    assert not (project / "CLAUDE.md").exists()
+
+
+def test_inline_flow_preserve_entries_are_kept(tmp_path):
+    code, project = _run_with_preserve(tmp_path, b"preserve: [a.md, skills/x/b.md]\n")
+
+    assert code == EXIT_OK
+    assert _load_preserve(project / ".claude") == {"a.md", "skills/x/b.md", "rules/mine.md"}
+
+
+def test_entries_needing_quotes_survive_rewrite(tmp_path):
+    content = b'preserve:\n  - "*x.md"\n  - "a # b.md"\n  - "123"\n  - "c.md"  # note\n'
+
+    code, project = _run_with_preserve(tmp_path, content)
+
+    assert code == EXIT_OK
+    assert _load_preserve(project / ".claude") == {
+        "*x.md",
+        "a # b.md",
+        "123",
+        "c.md",
+        "rules/mine.md",
+    }
+
+
+def test_invalid_date_like_entry_survives_rewrite(tmp_path):
+    # 形似日期但數值不合法：不加引號時 yaml.safe_load 拋 ValueError，非 YAMLError
+    code, project = _run_with_preserve(tmp_path, b'preserve:\n  - "2001-99-99"\n')
+
+    assert code == EXIT_OK
+    assert _load_preserve(project / ".claude") == {"2001-99-99", "rules/mine.md"}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"", b"# only comment\n", b"preserve: []\n"],
+    ids=["empty-file", "comment-only", "empty-list"],
+)
+def test_empty_preserve_is_accepted(tmp_path, content):
+    code, project = _run_with_preserve(tmp_path, content)
+
+    assert code == EXIT_OK
+    assert _load_preserve(project / ".claude") == {"rules/mine.md"}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"preserve: a.md\n",
+        b"preserve:\n",
+        b"preserve:\n  - {a: b}\n",
+        b"preserve:\n  - 123\n",
+        b"preserve: [a.md\n",
+        b"other: 1\n",
+        b"preserve:\n  - \xff.md\n",
+    ],
+    ids=["string", "null", "mapping-item", "number-item", "syntax", "no-key", "non-utf8"],
+)
+def test_unparsable_preserve_aborts_before_install(tmp_path, capsys, content):
+    code, project = _run_with_preserve(tmp_path, content)
+
+    assert code == EXIT_ERROR
+    assert (project / ".claude" / "sync-preserve.yaml").read_bytes() == content
+    _assert_aborted(project, capsys.readouterr().err)
+
+
+def test_unparsable_preserve_aborts_without_custom_files(tmp_path, capsys):
+    code, project = _run_with_preserve(tmp_path, b"preserve: a.md\n", custom=False)
+
+    assert code == EXIT_ERROR
+    _assert_aborted(project, capsys.readouterr().err)
+
+
+def test_unreadable_preserve_aborts_before_install(tmp_path, capsys):
+    fw = _make_framework(tmp_path)
+    project = _make_project(tmp_path)
+    (project / ".claude" / "sync-preserve.yaml").mkdir(parents=True)
+
+    code = run_adopt(project, str(fw))
+
+    assert code == EXIT_ERROR
+    _assert_aborted(project, capsys.readouterr().err)
+
+
+def test_unloadable_shared_parser_aborts_before_install(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(adopt, "PRESERVE_MODULE_PATH", tmp_path / "missing.py")
+    content = b"preserve:\n  - old.md\n"
+
+    code, project = _run_with_preserve(tmp_path, content)
+
+    assert code == EXIT_ERROR
+    assert (project / ".claude" / "sync-preserve.yaml").read_bytes() == content
+    _assert_aborted(project, capsys.readouterr().err)

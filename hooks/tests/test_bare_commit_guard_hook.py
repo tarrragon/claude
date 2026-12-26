@@ -1663,3 +1663,35 @@ class TestLiveScopeReadsSharedStateRoot:
         _, wt = real_wt
         monkeypatch.setattr(hook_module, "get_shared_state_root", lambda root=None: root, raising=False)
         assert self._run(monkeypatch, wt, ["x.py", "y.py"]) == 2
+
+
+# ============================================================================
+# commit 以分號或換行接 push（與並行期無關）
+# ============================================================================
+
+
+class TestCommitPushBreakBlocked:
+    @pytest.mark.parametrize("command", [
+        "git commit -m x; git push",
+        "git commit -m x\ngit push",
+        "git commit -m x; echo rc=$?; git push",
+        "(git -C /repo commit -m x; git push)",
+    ])
+    @pytest.mark.parametrize("dispatches", [[], [_dispatch("T-1", ["a.py"])]])
+    def test_blocked_with_both_exits(self, monkeypatch, capsys, command, dispatches):
+        assert _run_hook(monkeypatch, command, dispatches=dispatches) == 2
+        err = capsys.readouterr().err
+        assert "提交失敗後仍會推送" in err
+        assert "&&" in err
+        assert "兩個 Bash 呼叫" in err
+
+    @pytest.mark.parametrize("command", [
+        "git commit -m x && git push",
+        "git commit -m x && echo ok && git push",
+        "git commit -m x && git push; echo done",
+        "git add a && git commit -m x",
+        "git push",
+        "git commit -m \"$(cat <<'EOF'\nnote; git push\nEOF\n)\"",
+    ])
+    def test_allowed(self, monkeypatch, command):
+        assert _run_hook(monkeypatch, command) == 0

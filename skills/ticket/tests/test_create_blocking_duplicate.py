@@ -8,6 +8,7 @@ ticket create Tier 2 阻擋層（同窗口高相似度冪等防護）測試。
 - bulk_create 警告層補齊
 """
 
+import argparse
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
@@ -18,6 +19,7 @@ from ticket_system.lib.duplicate_detector import (
     enforce_blocking_duplicate,
 )
 from ticket_system.commands.create import (
+    _run_dedup_outside_lock,
     _validate_before_persist,
 )
 from ticket_system.lib.constants import (
@@ -300,7 +302,7 @@ class TestValidateBeforePersistIntegration:
         assert result is False
 
     def test_allow_duplicate_passes_through(self, mocker):
-        """整合：allow_duplicate 旁路 → 放行（Tier 1 仍執行）"""
+        """整合：allow_duplicate 旁路 → 放行"""
         mocker.patch(
             "ticket_system.commands.create.validate_blocked_by_references",
             return_value=True,
@@ -309,10 +311,6 @@ class TestValidateBeforePersistIntegration:
             "ticket_system.commands.create.enforce_blocking_duplicate",
             return_value=True,
         )
-        detect = mocker.patch(
-            "ticket_system.commands.create.detect_duplicate_tickets",
-            return_value=None,
-        )
         config = {"title": "t", "what": "w", "blocked_by": None}
         result = _validate_before_persist(
             "0.1.2", "0.1.2-W1-002", config, allow_duplicate=True
@@ -320,8 +318,6 @@ class TestValidateBeforePersistIntegration:
         assert result is True
         # allow_duplicate 應傳遞至阻擋層
         assert enforce.call_args.kwargs["allow_duplicate"] is True
-        # Tier 1 警告層仍應執行
-        detect.assert_called_once()
 
 
 class TestBulkCreateWarningLayer:
@@ -352,3 +348,78 @@ class TestBulkCreateWarningLayer:
         # 兩筆 target 各觸發一次警告層偵測
         assert detect.call_count == 2
         assert result.total == 2
+
+
+_SOURCE_TITLE = "修正 合併閘門逾時後殘留鎖檔"
+_SOURCE_ID = "0.1.2-W1-001"
+_OTHER_ID = "0.1.2-W1-002"
+_NEW_ID = "0.1.2-W1-009"
+
+
+def _ticket(ticket_id, title):
+    return {"id": ticket_id, "title": title, "what": title, "status": "pending"}
+
+
+class TestRelatedTicketExclusion:
+    """--source-ticket／--parent 指定的票不列入重複比對（3.11.0-W1-789）"""
+
+    @pytest.fixture(autouse=True)
+    def _recent(self, mocker):
+        _patch_creation_time(mocker, minutes_ago=1)
+
+    def _validate(self, mocker, tickets, ticket_id=_NEW_ID, **relations):
+        _patch_tickets(mocker, tickets)
+        title = f"{_SOURCE_TITLE}之一"
+        config = {"title": title, "what": title, "blocked_by": None, **relations}
+        return _validate_before_persist("0.1.2", ticket_id, config)
+
+    def test_source_ticket_only_hit_passes(self, mocker, capsys):
+        tickets = [_ticket(_SOURCE_ID, _SOURCE_TITLE)]
+        assert self._validate(mocker, tickets, source_ticket=_SOURCE_ID) is True
+        assert _SOURCE_ID not in capsys.readouterr().out
+
+    def test_same_title_without_source_ticket_blocked(self, mocker):
+        tickets = [_ticket(_SOURCE_ID, _SOURCE_TITLE)]
+        assert self._validate(mocker, tickets) is False
+
+    def test_parent_ticket_passes(self, mocker):
+        tickets = [_ticket(_SOURCE_ID, _SOURCE_TITLE)]
+        assert self._validate(
+            mocker, tickets, ticket_id=f"{_SOURCE_ID}.1", parent_id=_SOURCE_ID
+        ) is True
+
+    @pytest.mark.parametrize("other_title", [
+        f"{_SOURCE_TITLE}之二",  # 同一來源票的另一張衍生票
+        f"{_SOURCE_TITLE}清理",  # 無關聯的相似票
+    ])
+    def test_other_similar_ticket_still_blocked(self, mocker, capsys, other_title):
+        tickets = [
+            _ticket(_SOURCE_ID, _SOURCE_TITLE),
+            _ticket(_OTHER_ID, other_title),
+        ]
+        assert self._validate(mocker, tickets, source_ticket=_SOURCE_ID) is False
+        out = capsys.readouterr().out
+        assert _OTHER_ID in out
+        assert _SOURCE_ID not in out
+
+    def test_discovered_during_ticket_still_blocked(self, mocker):
+        tickets = [_ticket(_SOURCE_ID, _SOURCE_TITLE)]
+        assert self._validate(
+            mocker, tickets, discovered_during=_SOURCE_ID
+        ) is False
+
+    def test_outside_lock_precheck_excludes_source_ticket(self, mocker):
+        """鎖外預查與鎖內阻擋層一致：唯一命中為來源票時仍執行 issue 查重"""
+        _patch_tickets(mocker, [_ticket(_SOURCE_ID, _SOURCE_TITLE)])
+        run_dedup = mocker.patch(
+            "ticket_system.commands.create.dedup_runner.run_dedup"
+        )
+        title = f"{_SOURCE_TITLE}之一"
+        config = {
+            "title": title,
+            "what": title,
+            "dedup_keywords": ["鎖檔"],
+            "source_ticket": _SOURCE_ID,
+        }
+        _run_dedup_outside_lock(argparse.Namespace(), "0.1.2", config, "")
+        run_dedup.assert_called_once_with(["鎖檔"])

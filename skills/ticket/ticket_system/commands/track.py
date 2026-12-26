@@ -752,6 +752,13 @@ def _register_lifecycle_commands(
             help="ANA 有 spawned 非 terminal 時旁路 blocking confirmation（非互動環境必需）",
         )
         target.add_argument(
+            "--unmerged-ok",
+            dest="unmerged_ok",
+            default=None,
+            metavar="理由",
+            help="同名 worktree 分支尚未合入 main 時仍要完成，須寫理由（記入 hook-logs）",
+        )
+        target.add_argument(
             "--skip-body-check",
             dest="skip_body_check",
             action="store_true",
@@ -865,7 +872,8 @@ def _register_lifecycle_commands(
     p_mark_prepared.add_argument(
         "--record",
         help="核對紀錄，一行一筆：甲N｜通過｜依據、甲N｜不適用｜理由、"
-             "錨點｜路徑｜檔內字串、新建｜路徑、聚合｜理由、豁免｜檢查項 id｜理由",
+             "錨點｜路徑｜檔內字串、新建｜路徑、聚合｜理由、豁免｜檢查項 id｜理由、"
+             "移除｜符號（要刪除或改名者各一行）或移除｜無",
     )
     p_mark_prepared.add_argument("--dry-run", dest="dry_run", action="store_true",
                                  help="只執行驗證，不寫票、不提交")
@@ -884,10 +892,10 @@ def _register_lifecycle_commands(
     )
     p_set_coord.add_argument("--version", help=TrackMessages.ARG_VERSION)
 
-    # restore 操作（closed 票唯一合法出邊：closed -> pending 還原路徑）
+    # restore 操作（closed -> pending、completed -> in_progress 的唯一入口）
     p_restore = subparsers.add_parser(
         "restore",
-        help="還原 closed 票為 pending（closed 態唯一合法出邊，需 --reason）",
+        help="還原 closed 票為 pending、completed 票為 in_progress（需 --reason）",
     )
     p_restore.add_argument("ticket_id", help=TrackMessages.ARG_TICKET_ID)
     p_restore.add_argument(
@@ -1146,6 +1154,10 @@ def _register_field_write_commands(
     )
     p_set_how.add_argument("--task-type", dest="task_type", help="僅寫入 how.task_type 子欄位（保留 strategy）")
     p_set_how.add_argument("--strategy", help="僅寫入 how.strategy 子欄位（保留 task_type）")
+    p_set_how.add_argument(
+        "--confirm-drop", dest="confirm_drop", default=None, metavar="理由",
+        help="進行中票的 strategy 改寫會刪除既有句子時必填；理由與被刪句子記入票面",
+    )
     p_set_how.add_argument("--version", help=TrackMessages.ARG_VERSION)
 
     # set-priority 操作（choices 於參數層 fail-fast，寫入邊界收斂第一層）
@@ -1316,6 +1328,11 @@ def _register_relation_commands(
     )
     p_set_blocked_by.add_argument("--add", action="store_true", help="追加模式（去重）")
     p_set_blocked_by.add_argument("--remove", action="store_true", help="移除模式")
+    p_set_blocked_by.add_argument(
+        "--confirm-empty",
+        action="store_true",
+        help="確認清空：寫入後 blockedBy 為空而原本非空時必填",
+    )
     p_set_blocked_by.add_argument("--version", help=TrackMessages.ARG_VERSION)
 
     # set-related-to 操作
@@ -1484,6 +1501,10 @@ def _register_acceptance_commands(
             "取代累積式 append。不可逆操作：執行前會於 stdout 印出將被取代的"
             "內容摘要供核對。"
         ),
+    )
+    p_append_log.add_argument(
+        "--confirm-drop", dest="confirm_drop", default=None, metavar="理由",
+        help="--replace 會移除有內容的人寫 H3 子節時必填；理由與被刪子節記入票面",
     )
 
     # add-spawn-request 操作

@@ -160,6 +160,15 @@ class TestMergeBlocked:
         assert "阻擋" in captured.out
         assert "in_progress" in captured.out
         assert "git merge" not in captured.out
+        # 先列合併前驗收寫法（含實際票號），complete 在其後且標明適用條件
+        merge_cmd = 'worktree merge 0.1.1-W9-002 --pre-acceptance "<已核對的三項驗收結果>"'
+        complete_cmd = "ticket track complete 0.1.1-W9-002"
+        condition = "不是 worktree 派發、且票確實已做完時"
+        assert merge_cmd in captured.out
+        assert complete_cmd in captured.out
+        assert (captured.out.index(merge_cmd)
+                < captured.out.index(condition)
+                < captured.out.index(complete_cmd))
 
     def test_merge_blocked_dirty_working_tree(self, monkeypatch, capsys):
         """場景 3: merge — working tree 有未 commit 變更（阻擋）

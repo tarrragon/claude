@@ -16,7 +16,7 @@ import re
 import sys
 import tomllib
 from pathlib import Path
-from typing import NamedTuple
+from typing import Iterator, NamedTuple
 
 from lib.skill_case_guard import warn_skill_md_case_mismatch
 from lib.sync_exclude_manifest import load_sync_skills_config
@@ -306,17 +306,21 @@ def _probe_plugin_json(skill_dir: Path) -> _Probe:
     return (version, None) if isinstance(version, str) else (None, "version 欄位缺漏或不是字串")
 
 
+def iter_package_inits(skill_dir: Path) -> Iterator[Path]:
+    """skill 目錄內（略過測試與安裝產物）每個 `__init__.py`，依路徑順序。"""
+    for root, dirs, files in os.walk(skill_dir):
+        dirs[:] = sorted(d for d in dirs if d not in _DUNDER_SKIP_DIRS)
+        if "__init__.py" in files:
+            yield Path(root) / "__init__.py"
+
+
 def _probe_dunders(skill_dir: Path) -> list[tuple[str, _Probe]]:
     """skill 目錄內（略過測試與安裝產物）每個 `__init__.py` 的 (住址名, 擷取結果)。
 
     沒有 `__version__` 的 `__init__.py` 不是版號住址，不列入。
     """
     probes: list[tuple[str, _Probe]] = []
-    for root, dirs, files in os.walk(skill_dir):
-        dirs[:] = sorted(d for d in dirs if d not in _DUNDER_SKIP_DIRS)
-        if "__init__.py" not in files:
-            continue
-        init = Path(root) / "__init__.py"
+    for init in iter_package_inits(skill_dir):
         location = f"{LOC_DUNDER}（{init.relative_to(skill_dir).as_posix()}）"
         text, err = _read_text(init)
         if err:
@@ -395,7 +399,7 @@ def format_version_check_failure(check: VersionCheck) -> str:
         "處置：以 metadata.version 為準，補齊衍生住址——CHANGELOG 首條 **Version**、"  # i18n-exempt
         "pyproject.toml [project].version、__version__、.claude-plugin/plugin.json version。",  # i18n-exempt
         "sync-pull 自動解版號衝突後只改 metadata.version，也會出現這種分歧，處置相同。",  # i18n-exempt
-        "規則見 .claude/skills/skill-design-guide/references/writing-the-body.md〈版號規則：合併時才取號〉。",  # i18n-exempt
+        "規則見 .claude/skills/skill-design-guide/references/writing-the-body.md〈版號規則：發版時一次取號〉。",  # i18n-exempt
     ]
     return "\n".join(lines)
 

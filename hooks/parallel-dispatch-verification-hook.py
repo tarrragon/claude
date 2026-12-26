@@ -34,6 +34,7 @@ from lib.hook_logging import setup_hook_logging, run_hook_safely  # noqa: E402
 from lib.hook_io import read_json_from_stdin, is_subagent_environment
 from lib.ticket_command_parse import has_complete_command, complete_statement_args  # noqa: E402
 from lib.git_command_parse import parse_command_statements  # noqa: E402
+from lib.git_utils import list_commit_files  # noqa: E402
 from lib.ticket_id_pattern import SEARCH_WITH_SUFFIX_RE  # noqa: E402
 from lib.bash_tool_response import (  # noqa: E402
     FAILURE_EVENT_NAME, is_bash_success, is_failure_event, auto_commit_failure_as_success,
@@ -375,13 +376,11 @@ def get_ticket_change_sets(project_root: Path, logger: logging.Logger,
                 sha, _, subject = line.partition("\0")
                 if not sha or not id_re.search(subject):
                     continue
-                out = _run_git(project_root, [
-                    "diff-tree", "-r", "--name-only", "-z", "--no-commit-id",
-                    "--diff-merges=first-parent", sha])
-                if out is None:
-                    logger.warning(f"git diff-tree 失敗: {sha}")
+                files = list_commit_files(project_root, sha)
+                if files is None:
+                    logger.warning(f"取得 commit 變更檔失敗: {sha}")
                     continue
-                changed.update(_split_paths(out))
+                changed.update(n for n in (normalize_path(p) for p in files) if n)
 
         head_out = _run_git(project_root, ["diff", "HEAD", "--name-only", "-z"])
         if head_out is None:

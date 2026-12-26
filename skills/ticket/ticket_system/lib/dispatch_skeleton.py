@@ -145,7 +145,12 @@ The ONLY permitted actions are: stop, record the commit SHA and file
 list in the ticket, report to PM.
 Reason: swept-in content is diff-indistinguishable from a peer's
 legitimate concurrent write in the same window, so any of the forbidden
-actions above would also undo the peer's legitimate work."""
+actions above would also undo the peer's legitimate work.
+Locks and refs:
+- Never delete any *.lock file.
+- Never run git update-ref for a commit you did not start yourself.
+- If the commit is rejected by CAS (HEAD moved), re-run `ticket track commit`;
+  if it still fails, stop and record it in the ticket's NeedsContext section."""
 
 # 骨架用短版指標句（6 行，取代直接嵌入 STAGING_PHRASE_AGENT 全文 26 行）。
 # 仍逐句保留 dispatch-staging-phrase-guard-hook 判定所需的 Category A/B/C

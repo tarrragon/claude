@@ -11,7 +11,7 @@ Main Thread Edit Restriction Hook - PreToolUse Hook
 路徑模式定義和權限判斷邏輯見 lib/path_permission.py。
 
 觸發時機: 執行 Edit/Write 工具時
-行為: 允許 → exit 0, 拒絕 → exit 2
+行為: 允許 → exit 0 且不輸出決定（交回平台權限流程）, 拒絕 → exit 2 + deny
 
 修改紀錄:
 - 新增 feat/* 分支偵測，開發分支跳過限制
@@ -66,7 +66,7 @@ def _linked_worktree_root(file_path: str) -> Optional[str]:
 
 
 def _core_py_denial_on_main_checkout(file_path: str) -> Optional[str]:
-    """目標為「本 repo 主 checkout」的 .claude/lib、.claude/hooks .py 時回 deny 訊息，否則 None。
+    """目標為「本 repo 主 checkout」的 .claude/lib、.claude/hooks、.claude/skills .py 時回 deny 訊息，否則 None。
 
     判定依據是目標檔所屬 checkout（.git 為目錄＝主 checkout），不單看路徑：
     linked worktree 內同一相對路徑放行。他 repo 的主 checkout 不適用（common dir 不同）。
@@ -87,8 +87,11 @@ def _core_py_denial_on_main_checkout(file_path: str) -> Optional[str]:
 
 
 def _allow_and_exit(logger, reason: str) -> int:
-    """輸出允許結果並返回 EXIT_ALLOW"""
-    emit_hook_output("PreToolUse", permission_decision="allow", permission_decision_reason=reason)
+    """記錄放行原因並返回 EXIT_ALLOW。
+
+    不輸出決定：permissionDecision allow 會略過平台權限提示，等於代用戶核可。
+    """
+    logger.debug(f"放行（交回平台權限流程）: {reason}")
     return EXIT_ALLOW
 
 
@@ -227,18 +230,17 @@ def main() -> int:
             file_path, logger, str(target_root) if target_root else None
         )
 
-        # Dispatch 衝突警告（僅在允許編輯時檢查）
-        decision = "allow" if is_allowed else "deny"
-        dispatch_warning = None
-        if is_allowed:
-            dispatch_warning = _check_dispatch_warning(file_path, logger, input_data) or None
-
-        emit_hook_output(
-            "PreToolUse",
-            additional_context=dispatch_warning,
-            permission_decision=decision,
-            permission_decision_reason=reason,
-        )
+        # 放行不帶 permissionDecision；只在有 Dispatch 衝突警告時輸出 additionalContext
+        if not is_allowed:
+            emit_hook_output(
+                "PreToolUse",
+                permission_decision="deny",
+                permission_decision_reason=reason,
+            )
+        else:
+            dispatch_warning = _check_dispatch_warning(file_path, logger, input_data)
+            if dispatch_warning:
+                emit_hook_output("PreToolUse", additional_context=dispatch_warning)
 
         # 儲存日誌
         log_entry = f"""[{datetime.now().isoformat()}]
@@ -254,12 +256,9 @@ def main() -> int:
         return exit_code
 
     except Exception as e:
+        # 執行錯誤不輸出決定，交回平台權限流程；錯誤寫 stderr 與日誌
+        sys.stderr.write(f"[main-thread-edit-restriction] Hook 執行錯誤，不輸出決定: {e}\n")
         logger.error(f"Hook 執行錯誤: {e}")
-        emit_hook_output(
-            "PreToolUse",
-            permission_decision="allow",
-            permission_decision_reason=f"Hook 執行錯誤：{str(e)}",
-        )
         return EXIT_ALLOW
 
 

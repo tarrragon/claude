@@ -232,3 +232,12 @@ def test_demotion_has_no_parallel_regex_in_append_log():
     source = inspect.getsource(track_acceptance._execute_append_log_locked)
     assert "demote_h2_outside_fences" in source
     assert "(?m)^## " not in source
+
+
+def test_fence_helpers_come_from_shared_module():
+    """三個 fence 判定函式由 .claude/lib/markdown_sections.py 提供，本模組照舊匯出。"""
+    from ticket_system.lib import section_locator
+
+    for name in ("_find_fence_close", "fenced_line_flags", "mask_fenced_lines"):
+        source = inspect.getsourcefile(getattr(section_locator, name))
+        assert Path(source).name == "markdown_sections.py", name

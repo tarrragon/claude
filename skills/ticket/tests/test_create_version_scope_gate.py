@@ -834,3 +834,82 @@ class TestSuggestOverflowVersionOpenSuccessorPriority:
             "0.2.0",
             "新功能歸下一個小版本（相對凍結版本 minor+1）",
         )
+
+
+# ============================================================
+# J 層：協調票免凍結檢查、未凍結版本帶 --scope-blocker 的警告
+# ============================================================
+
+
+def _run_create(monkeypatch, *, frozen: bool, **overrides):
+    """執行 create，回傳 (rc, frontmatter 或 None)。"""
+    from ticket_system.lib.ticket_builder import create_ticket_frontmatter
+
+    build_mock = _install_common_mocks(monkeypatch, frozen=frozen)
+    rc = execute(_make_args(**overrides))
+    if not build_mock.called:
+        return rc, None
+    return rc, create_ticket_frontmatter(build_mock.call_args[0][2])
+
+
+class TestCoordinationTicketSkipsScopeGate:
+    def test_frozen_coordination_passes_without_scope_blocker(
+        self, monkeypatch, capsys
+    ):
+        rc, frontmatter = _run_create(monkeypatch, frozen=True, coordination=True)
+
+        assert rc == 0
+        assert frontmatter["scope_blocker"] is None
+        out = capsys.readouterr().out
+        assert "協調票不計入範圍，免凍結檢查" in out
+        assert "VERSION_SCOPE_FROZEN" not in out
+
+    def test_same_input_without_coordination_is_blocked(self, monkeypatch, capsys):
+        rc, frontmatter = _run_create(monkeypatch, frozen=True, coordination=False)
+
+        assert rc == 1
+        assert frontmatter is None
+
+    def test_unfrozen_coordination_is_silent(self, monkeypatch, capsys):
+        rc, _ = _run_create(monkeypatch, frozen=False, coordination=True)
+
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "免凍結檢查" not in out
+        assert "未凍結" not in out
+
+    @pytest.mark.parametrize("frozen", [True, False])
+    def test_coordination_with_scope_blocker_warns_and_persists(
+        self, monkeypatch, capsys, frozen
+    ):
+        rc, frontmatter = _run_create(
+            monkeypatch, frozen=frozen, coordination=True, scope_blocker="借用理由"
+        )
+
+        assert rc == 0
+        assert frontmatter["scope_blocker"] == "借用理由"
+        out = capsys.readouterr().out
+        assert "[WARNING] 協調票免凍結檢查，不需要 --scope-blocker" in out
+        assert "寫入後會擋下 0.1.0 的發版" in out
+
+
+class TestUnfrozenScopeBlockerWarning:
+    def test_unfrozen_scope_blocker_warns_and_persists(self, monkeypatch, capsys):
+        rc, frontmatter = _run_create(
+            monkeypatch, frozen=False, scope_blocker="要擋發版"
+        )
+
+        assert rc == 0
+        assert frontmatter["scope_blocker"] == "要擋發版"
+        out = capsys.readouterr().out
+        assert "[WARNING] 版本 0.1.0 未凍結" in out
+        assert "請以 --version 指定" in out
+
+    @pytest.mark.parametrize("scope_blocker", [None, ""])
+    def test_unfrozen_without_reason_has_no_warning(
+        self, monkeypatch, capsys, scope_blocker
+    ):
+        rc, _ = _run_create(monkeypatch, frozen=False, scope_blocker=scope_blocker)
+
+        assert rc == 0
+        assert "未凍結" not in capsys.readouterr().out

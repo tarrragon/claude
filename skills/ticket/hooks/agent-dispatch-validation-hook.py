@@ -53,6 +53,7 @@ from lib import (
 from lib.framework_paths import get_categories as _get_framework_categories
 from lib.ticket_id_pattern import SEARCH_LOOKAROUND_RE, SEARCH_WITH_SUFFIX_RE
 from lib.hook_ticket import find_ticket_file, parse_ticket_frontmatter
+from lib.nested_repo_dispatch import resolve_nested_target
 from lib.checkout_identity import (
     is_absolute_path,
     owning_checkout_root,
@@ -708,8 +709,34 @@ BLOCK_MESSAGE_TEMPLATE = """錯誤：代理人 {agent} 的目標含非 .claude/ 
 修復方式：
   1. 在 Agent 呼叫中加入 isolation: "worktree" 參數
   2. 唯讀派發（審查或分析、不寫檔）：在 prompt 首行寫 `Dispatch-Mode: readonly` 可豁免
+  3. 目標在根 repo 目錄下的子 repo：先在子 repo 以 git worktree add 建非保護分支的 worktree，
+     再不帶 isolation 派發。子 repo 派發的目標請全部寫成該 worktree 內的絕對路徑
+     （相對路徑、~、環境變數與 file:// 寫法會被擋）
 
 詳見: .claude/pm-rules/parallel-dispatch.md（Worktree 隔離章節）"""
+
+_NESTED_ISOLATION_HINT = (
+    "[提示] 目標在子 repo 的 worktree，但這次派發帶 isolation: \"worktree\"：隔離 worktree 建在根 repo，"
+    "代理人寫不到子 repo。請改為不帶 isolation 重新派發。"
+)
+
+
+def _nested_dispatch_target(prompt: str, ticket_ids: List[str], logger):
+    """目標全在子 repo worktree 時回傳該 checkout；票屬於根 repo 產品碼或判定失敗時回 None（阻擋側）。"""
+    try:
+        found = resolve_nested_target(prompt, str(get_project_root().resolve()), logger)
+        if found is None:
+            return None
+        root_only = [t for t in ticket_ids if find_ticket_file(t, project_root=found.main_root, logger=logger) is None]
+        if root_only and _merge_ticket_scope(root_only)[2]:
+            logger.info("子 repo 派發判定：不符（票屬於根 repo 且含非豁免路徑：%s）", root_only)
+            return None
+        return found
+    except Exception as exc:  # 判定失敗落阻擋側；寫 stderr 使失敗可見
+        sys.stderr.write(f"[agent-dispatch-validation] 子 repo 派發判定失敗，視為不符: {exc}\n")
+        logger.error("子 repo 派發判定失敗，視為不符: %s", exc)
+        return None
+
 
 EXTERNAL_CLAUDE_BLOCK_MESSAGE = """錯誤：實作代理人 {agent} 的 prompt 指向外部 .claude/ 路徑
 
@@ -1580,7 +1607,10 @@ def main() -> int:
     # (2) 已使用 worktree → 放行（先於 ARCH-015，log 才記為 worktree 放行）
     #     涵蓋：主 repo .claude/ + 非 .claude/ + worktree
     #           僅非 .claude/ + worktree、僅主 repo .claude/ + worktree
+    nested = _nested_dispatch_target(prompt, ticket_ids, logger)
     if isolation == "worktree":
+        if nested is not None:
+            analysis_hint = "\n\n".join(h for h in (_NESTED_ISOLATION_HINT, analysis_hint) if h)
         printed = _emit_worktree_complete_warning(prompt, logger, extra_context=analysis_hint)
         if analysis_hint and not printed:
             _emit_analysis_hint(analysis_hint)
@@ -1606,6 +1636,13 @@ def main() -> int:
             "放行：%s 目標僅在主 repo .claude/（ARCH-015 豁免 worktree）",
             subagent_type,
         )
+        if analysis_hint:
+            _emit_analysis_hint(analysis_hint)
+        return 0
+
+    # (3.5) 目標全在巢狀子 repo 的非保護分支 linked worktree → 放行
+    if nested is not None:
+        logger.info("放行：%s 目標在子 repo worktree %s", subagent_type, nested.worktree)
         if analysis_hint:
             _emit_analysis_hint(analysis_hint)
         return 0

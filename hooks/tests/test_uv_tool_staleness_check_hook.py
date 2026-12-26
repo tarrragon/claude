@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -711,3 +713,22 @@ def test_non_shim_cli_behavior_unchanged(hook_module, monkeypatch, tmp_path):
 
     result = hook_module.check_single_skill(vr, fake_root, _DummyLogger())
     assert result.status == "MISSING"
+
+
+# ----------------------------------------------------------------------------
+# 日誌目錄名與執行紀錄名一致
+# ----------------------------------------------------------------------------
+def test_single_run_creates_one_log_dir(tmp_path):
+    (tmp_path / "CLAUDE.md").write_text("x\n")
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(tmp_path), HOOK_TEST_ISOLATION="1")
+
+    result = subprocess.run(
+        [sys.executable, str(HOOK_FILE)],
+        env=env, input="{}", capture_output=True, text=True, timeout=60,
+    )
+
+    logs = tmp_path / ".claude" / "hook-logs"
+    assert result.returncode == 0
+    assert sorted(d.name for d in logs.iterdir() if d.name != "_liveness") == [
+        "uv-tool-staleness-check"
+    ]

@@ -85,6 +85,27 @@ class TestStyleCheckerWiring:
         assert hook_module.STYLE_CHECKER_AVAILABLE is True
 
 
+class TestStyleCheckerImportFailure:
+    def test_degrades_to_native_component_check(self, dart_file, monkeypatch):
+        """style_checker 匯入失敗時不拋例外，原生元件違規仍列出。"""
+        # None 使 import 拋 ImportError；monkeypatch 於測試後還原
+        monkeypatch.setitem(sys.modules, "style_checker", None)
+        degraded_spec = importlib.util.spec_from_file_location(
+            "dart_style_guardian_hook_degraded", hook_dir / "dart-style-guardian-hook.py"
+        )
+        degraded = importlib.util.module_from_spec(degraded_spec)
+        degraded_spec.loader.exec_module(degraded)
+
+        path = dart_file(
+            "const SizedBox(height: 7);\n"
+            "TextButton(onPressed: () {}, child: child);\n"
+        )
+        violations = degraded.check_file_for_violations(path)
+
+        assert degraded.STYLE_CHECKER_AVAILABLE is False
+        assert [(v["line"], v["category"]) for v in violations] == [(2, "NativeComponent")]
+
+
 class TestExemptMarkers:
     @pytest.mark.parametrize("marker", ["magic-exempt", "i18n-exempt"])
     def test_marked_line_produces_no_violation(self, dart_file, marker):

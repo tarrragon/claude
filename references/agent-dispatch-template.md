@@ -174,6 +174,20 @@ formatter 只處理本票修改的檔，且不重排既有行。
 提交後在該 worktree 執行 `git status --porcelain`，輸出須為空。
 ```
 
+### 暫存檔與產物的存放位置約束句
+
+**觸發條件**：派發任務會產生排查檔、探針、截圖或量測輸出。
+
+**Why/Consequence**：寫進受管路徑的未追蹤檔沒有合法的刪除路徑，會擋住合併與 cleanup；並行代理人共用暫存區時，同名檔互相覆蓋；只留在隔離 worktree 內的產物會隨 worktree 移除而遺失，票面留下失效路徑。
+
+**Action**：prompt 必須含以下三句（可併入任務段或獨立成行）：
+
+```
+自用的排查檔寫到 session 暫存區的 <票號>/ 子目錄；要放在專案內才能執行時，寫到 worktree 的 scratch/<票號>/。
+要交付或供票面引用的產物存到 worktree 以外；沒有提交的隔離 worktree 會連同 gitignored 檔一起移除。
+數值與結論一律寫進票面，票面只引用產物路徑。
+```
+
 ### 填空檢查清單
 
 派發前確認：
@@ -192,6 +206,7 @@ formatter 只處理本票修改的檔，且不重排既有行。
 - [ ] 派發任務的測試段已改為「全套件由合併閘門執行，代理人只跑相關測試檔」並含局部執行回報句（命令引用〈測試入口〉；TEST-BAL-006，見 `agent-dispatch-testing.md`）；僅任務明確要求代理人跑全套件時，才改用無路徑指令（含 `-rfE`）與對帳格式（命令原文 + `--collect-only -q` 全量數 + 執行數 = 全量 - deselected + FAILED / ERROR 行不被 tail、grep 過濾）
 - [ ] 裁示句是否有「補 X」「並補 Y」型句型只指名決策點、未給具體內容？若有，已補齊內容或已明寫「此處未定，停手回報」（PC-GPD-026，見上節）
 - [ ] 派發的代理人會跑長時間或背景測試時，已含終止後 pgrep 驗證約束句（見 `agent-dispatch-testing.md`〈終止長時間測試後驗證子程序已退出約束句〉，含 ps 確認命中身分與等待改等已知 PID 兩句）
+- [ ] 派發任務會產生排查檔、探針、截圖或量測輸出時，已含存放位置約束句的三句（見上節〈暫存檔與產物的存放位置約束句〉）
 
 ### 結案前提清單（派發前列入 prompt 或確認票面已載）
 
@@ -350,6 +365,11 @@ list in the ticket, report to PM.
 Reason: swept-in content is diff-indistinguishable from a peer's
 legitimate concurrent write in the same window, so any of the forbidden
 actions above would also undo the peer's legitimate work.
+Locks and refs:
+- Never delete any *.lock file.
+- Never run git update-ref for a commit you did not start yourself.
+- If the commit is rejected by CAS (HEAD moved), re-run `ticket track commit`;
+  if it still fails, stop and record it in the ticket's NeedsContext section.
 ```
 
 ### 單任務
@@ -552,7 +572,9 @@ ticket track complete 0.19.0-W3-032.1 --as <agent-name>
 
 ---
 
-**Last Updated**: 2026-12-23
+**Last Updated**: 2026-12-26
+**Version**: 1.60.0 — 「### Commit 規範」全文示意補三條鎖與 ref 禁令（不刪 `*.lock`、不對非自己發起的提交執行 update-ref、CAS 失敗重跑 `ticket track commit` 仍失敗即停手寫 NeedsContext），與 `STAGING_PHRASE_AGENT` 同步。
+**Version**: 1.59.0 — 新增小節〈暫存檔與產物的存放位置約束句〉：自用排查檔、交付產物、票面紀錄各一句；「填空檢查清單」同步補一項。
 **Version**: 1.58.0 — 新增小節〈formatter 範圍與工作區乾淨收尾約束句〉：排版工具的處理範圍、提交後的工作區檢查，各一句可複製的約束。
 **Version**: 1.57.0 — 〈結案前提清單〉hook 類 IMP 表後補一段：`ticket track dispatch` 會寫入「結案前提」子節，PM 不需在 prompt 重述；子節不算已附證據。
 **Version**: 1.56.0 — 「IMP 派發前先確認分析章節」補一句：禁用 ticket CLI 的派發由 PM 先填分析章節，派發驗證在章節為 placeholder 時以 additionalContext 提示。

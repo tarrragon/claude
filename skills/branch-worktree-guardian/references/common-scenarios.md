@@ -133,7 +133,7 @@ git branch -vv
 git worktree list
 
 # 驗證當前目錄的 git 資訊
-python .claude/skills/branch-worktree-guardian/scripts/verify_branch.py
+uv run --no-project .claude/skills/branch-worktree-guardian/scripts/verify_branch.py
 ```
 
 ### 恢復步驟

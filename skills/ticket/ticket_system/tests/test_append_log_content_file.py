@@ -155,6 +155,17 @@ class TestContentFile:
         assert text == before
         assert "既有內容 X" in text
 
+    @pytest.mark.parametrize("payload", ["", "   ", "\n"])
+    @pytest.mark.parametrize("replace", [False, True])
+    def test_empty_or_blank_positional_rejected_ticket_unchanged(
+        self, tmp_ticket_dir, patch_paths, capsys, payload, replace
+    ):
+        path = _make_ticket(tmp_ticket_dir)
+        before = path.read_text(encoding="utf-8")
+        assert _call(content=payload, replace=replace) == 1
+        assert "content 為空或僅空白，拒絕寫入" in capsys.readouterr().err
+        assert path.read_text(encoding="utf-8") == before
+
     def test_positional_unchanged(self, tmp_ticket_dir, patch_paths):
         path = _make_ticket(tmp_ticket_dir)
         assert _call(content="位置內容 Y") == 0

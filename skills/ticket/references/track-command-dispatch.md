@@ -76,7 +76,7 @@ normal 骨架會讀 checkout 根的 `.claude/project-integration/merge-gate.yaml
 
 - **只提示**：結束碼與 stdout 骨架不因備妥狀態改變；判定過程出錯時視為 `unknown`，派發照常。
 - **為何不提示有變動**：寫入檔有變動很常見，而且不代表核對失效；每次都提示會讓過期的提示被忽略。要看有變動的票用 `prepared-status`。
-- **目錄級寫入宣告被拒絕時**不輸出提示，派發日誌仍記下狀態代號。
+- **目錄級寫入宣告被拒絕時**不判定備妥狀態：不輸出提示，不寫派發日誌與判定紀錄。
 - **判定紀錄**：正常呼叫每次判定寫一筆到 hook 日誌目錄的 `cli-prepared-decisions.jsonl`，欄位為 `timestamp`、`ticket_id`、`command`（固定為 `dispatch`）、`code`、`reason`。寫入失敗只在 stderr 警告。
 
 狀態代號的條件見〈track prepared-status 子命令〉。
@@ -95,11 +95,11 @@ normal 骨架會讀 checkout 根的 `.claude/project-integration/merge-gate.yaml
 | 票存在性檢查 | 執行（唯讀） | 執行（唯讀） |
 | 適用情境 | 正式派發 | PM 量測骨架行數、預覽 prompt，可重複執行不需事後 checkout 還原票面 |
 
-**派發日誌 entry 恆定寫入**：不論是否帶 `--note`，正常呼叫（非 dry-run）一律在「派發日誌」新增一則帶時間戳的 entry，格式為 `[時間戳] {--note 文字（若有）｜}readiness=N validate=N prepared=<代號>`（不判定備妥狀態的票沒有第三欄，見〈備妥狀態提示〉）——使「認真跑過派發前檢查」與「完全沒做」在票面產生可辨識差異，取代原本兩者骨架逐字相同、無從辨識是否曾落票的狀態。
+**派發日誌 entry 恆定寫入**：不論是否帶 `--note`，未被目錄級寫入宣告擋下的正常呼叫（非 dry-run）一律在「派發日誌」新增一則帶時間戳的 entry，格式為 `[時間戳] {--note 文字（若有）｜}{對象=<代理人>｜}readiness=N validate=N prepared=<代號>`（整筆為單行，`--note` 的換行寫入時壓成空白；`對象` 欄只在帶 `--as` 時寫入，`claim --as` 依最近一筆指名判定接手者；不判定備妥狀態的票沒有 `prepared` 欄，見〈備妥狀態提示〉）——使「認真跑過派發前檢查」與「完全沒做」在票面產生可辨識差異，取代原本兩者骨架逐字相同、無從辨識是否曾落票的狀態。
 
 ### 設計約束
 
-`where.files` 含未帶 `::read` 的目錄級寫入宣告時，`dispatch` 拒絕輸出骨架（`[BLOCKED]` 訊息列出受影響的同目錄活躍票）；`--note` 的暫態內容不可進 Context Bundle——Context Bundle 承載跨派發可重用的穩定任務脈絡，`--note` 只承載派發瞬間才出現、不需沉澱的約束/步驟，兩者定位不同不可互相取代。目錄型宣告判定與各階段（建立僅 WARNING、dispatch 硬擋、commit 展開）完整對照見 `field-semantics.md`〈where.files 宣告語意〉。
+`where.files` 含未帶 `::read` 的目錄級寫入宣告時，`dispatch` 拒絕輸出骨架（`[BLOCKED]` 訊息列出受影響的同目錄活躍票），判定在寫票面之前，被擋時票面不變、不執行前置檢查；`claim`／`batch-claim` 以同一函式拒絕認領。沒有旁路旗標：改列精確路徑，或加 `::read`。`--note` 的暫態內容不可進 Context Bundle——Context Bundle 承載跨派發可重用的穩定任務脈絡，`--note` 只承載派發瞬間才出現、不需沉澱的約束/步驟，兩者定位不同不可互相取代。目錄型宣告判定與各階段（建立僅 WARNING、claim 與 dispatch 硬擋、commit 展開）完整對照見 `field-semantics.md`〈where.files 宣告語意〉。
 
 ### 派發前檢查順序
 
@@ -373,6 +373,7 @@ ticket track mark-prepared <ticket_id> --as <核對者> --clear
 | 新建 | `新建｜<路徑>` | 每個尚不存在的寫入檔各一行 |
 | 聚合 | `聚合｜<理由>` | 只在既有寫入檔全為聚合檔時必填 |
 | 豁免 | `豁免｜<檢查項 id>｜<理由>` | 確認為誤報的 fail 項各一行，理由不可空白；屬實的先修票面。用法見〈前置檢查與豁免〉 |
+| 移除 | `移除｜<符號>` 或 `移除｜無` | 要刪除或改名的符號各一行；沒有則寫 `移除｜無`。引用檔須全部列入 `where.files`。不是必填，見〈移除或改名的符號〉 |
 
 - **存在與否**以主 checkout 的 HEAD 判定；工作區已建立但未提交的檔視為不存在。
 - **聚合檔**的權威是 `ticket_system/lib/file_contention.py` 的 `is_aggregate_file`，例如 `CHANGELOG.md`、`settings.json`、`todolist.yaml`、檔名含小寫 `index` 的 JSON、Markdown、YAML 檔。skill 的版號住址（`SKILL.md`、`pyproject.toml`、`__init__.py`、`uv.lock`）與 changelog 片段不是聚合檔，已存在時仍須寫錨點。
@@ -384,7 +385,22 @@ ticket track mark-prepared <ticket_id> --as <核對者> --clear
 甲5｜不適用｜驗收命令只需要 pytest
 錨點｜lib/report.py｜def render_table
 新建｜tests/test_report.py
+移除｜render_rows
 ```
+
+### 移除或改名的符號
+
+每個 `移除｜<符號>` 行，命令在基準 commit 以 `git grep -lwF` 查引用該符號的檔。命中檔不在 `where.files` 時拒絕標記並列出檔名；只需讀不需改的檔加 `::read` 列入即可。
+
+- **查詢範圍**：受版控的程式與設定檔。文件類（`.md`、`.markdown`、`.rst`、`.adoc`）與二進位檔不查；`.txt`、`.mdx` 照查。
+- **查不到的檔**：`.gitattributes` 標為 `-diff` 或 `binary` 的檔按二進位處理，不查。這類檔的引用要自行確認。
+- **只寫名稱**：符號含空白或括號時報格式錯誤，例如寫 `alpha`，不寫 `def alpha` 或 `alpha()`。
+- **衍生寫法各寫一行**：同一名稱的不同寫法分別比對，例如 `dry_run` 與 `--dry-run` 寫兩行。
+- **比對方式**：整詞的固定字串。建構處、讀取處，以及以字串寫出名稱的地方都算命中。符號可以是函式、常數、類別、欄位或以字串引用的名稱。
+- **查無即拒絕**：基準中沒有任何程式或設定檔含該符號時視為拼寫錯誤。只出現在文件的名稱不寫移除行。
+- **查詢失敗即拒絕**：`git grep` 結束碼非 0 且非 1、stderr 有輸出（例如讀不到物件），或無法執行時，列為未過，不當成沒有引用。
+- **缺行只提示**：`how.strategy` 含刪除、移除、改名字樣而紀錄沒有任何移除行時，在 stderr 印一行 `[mark-prepared] 提示：…`，不影響結束碼。
+- **寫法**：`移除｜無` 不可與符號行同時出現；符號不可空白或保留 `<…>` 佔位字。
 
 ### 驗證清單
 
@@ -395,7 +411,8 @@ ticket track mark-prepared <ticket_id> --as <核對者> --clear
 | 票 | 不是 pending 的 IMP 票；票面沒有 Problem Analysis 章節 |
 | 執行位置 | 在 linked worktree 內執行。基準以主線為準，須在主 checkout 執行 |
 | 基準 | commit 不存在，或不是主 checkout HEAD 的祖先。此時核對項、路徑、錨點、新建、聚合都不查，修正基準後要再跑一次 |
-| 紀錄格式 | 不認得的行、核對項或豁免項重複、錨點缺路徑或字串、新建缺路徑、豁免缺 id 或理由、豁免理由整段仍是 `<…>` 佔位字 |
+| 紀錄格式 | 不認得的行、核對項或豁免項重複、錨點缺路徑或字串、新建缺路徑、豁免缺 id 或理由、豁免理由整段仍是 `<…>` 佔位字、移除行缺符號或仍是佔位字、`移除｜無` 與符號行並存、符號含空白或括號 |
+| 移除符號 | 引用檔未列入 `where.files`；符號在基準的程式與設定檔中查無；引用查詢失敗 |
 | 核對項 | 缺代號、結果不是通過或不適用、依據空白 |
 | 路徑寫法 | 目錄宣告、萬用字元、指向 repo 之外、不是正規寫法 |
 | 錨點 | 指向的檔不是本票寫入檔；既有寫入檔缺錨點；字串不在基準內容中；寫入檔在基準之後才出現 |
@@ -507,7 +524,7 @@ ticket track prepared-status --format ids
 ticket track dispatch-check
 ```
 
-不帶參數時只做檢查（`--prune`、`--release` 見下方各節）；讀取當下（依「Ticket 狀態與程式碼提交的 root 分離」節同一套 root 解析規則，統一指向主倉庫）的 `.claude/dispatch-active.json`。
+不帶參數時只做檢查（`--prune`、`--release`、`--release-idle` 見下方各節）；讀取當下（依「Ticket 狀態與程式碼提交的 root 分離」節同一套 root 解析規則，統一指向主倉庫）的 `.claude/dispatch-active.json`。
 
 ### 判定規則
 
@@ -542,24 +559,31 @@ ticket track dispatch-check --prune
 
 ```bash
 ticket track dispatch-check --release <agent_handle|agent_id>
+ticket track dispatch-check --release-ticket <ticket_id>
+ticket track dispatch-check --release-idle
 ```
 
-代理人回合結束後仍可能被 SendMessage 恢復並寫檔，所以回合結束不會移除條目；本 session 的無票條目原本只能等 24 小時 TTL，期間守衛持續把它算成並行中。PM 確定不再恢復某個代理人時，用本旗標移除其條目。被移除的條目留下釋放紀錄（保留 24 小時）；之後若仍以 SendMessage 恢復該代理人，`active-dispatch-tracker-hook.py`（PostToolUse，matcher `SendMessage`）會把條目放回，恢復期間的寫檔仍在守衛視野內。
+代理人回合結束後仍可能被 SendMessage 恢復並寫檔，所以回合結束不會移除條目；本 session 的條目只能等 24 小時 TTL（綁票條目另可隨 `ticket track complete`、`batch-complete`、`close` 清除），期間守衛持續把它算成並行中。PM 確定不再恢復某個代理人時，用本旗標移除其條目，有無 `ticket_id` 條件相同。被移除的條目留下釋放紀錄（保留 24 小時）；之後若仍以 SendMessage 恢復該代理人，`active-dispatch-tracker-hook.py`（PostToolUse，matcher `SendMessage`）會把條目放回，恢復期間的寫檔仍在守衛視野內。
 
 | 條目狀態 | 處置 | Exit code |
 |------|------|-----------|
-| 本 session、無 `ticket_id`、非 isolation=worktree | 移除並留下釋放紀錄，輸出 `[OK] 已釋放 ...` | 0 |
+| 本 session、回合已結束、非 isolation=worktree | 移除並留下釋放紀錄，輸出 `[OK] 已釋放 ...` | 0 |
 | 找不到符合的 `agent_handle`／`agent_id` | 保留，`[REFUSED] 找不到 ...` | 1 |
 | 屬其他 session | 保留，`[REFUSED] ... 屬其他 session` | 1 |
 | 本 session 有多筆符合 | 保留，`[REFUSED] ... 請改用 agent_id 指定` | 1 |
-| 有 `ticket_id` | 保留，`[REFUSED]` 並提示改在該票以 `ticket track complete` 清除 | 1 |
 | isolation=worktree（`branch_name` 為 `worktree`） | 保留——`isolated-subagent-main-write-guard-hook.py` 依此條目判定隔離代理人身分 | 1 |
 | 回合仍在進行（`turn_ended_at` 為空） | 保留——釋放會讓守衛立刻看不到執行中的代理人；卡住不結束的回合由 1 小時回合中 TTL 回收 | 1 |
 | 取不到目前 session_id、狀態檔讀取失敗或結構不符 | 不改動狀態檔，`[FAIL] ...`（stderr） | 2 |
 
+**`--release-ticket <ticket_id>`**：一次處理本 session 該票的所有條目（協調票常掛多筆），判準、釋放紀錄與恢復方式同上表。已釋放者逐筆輸出 `[OK]`；回合未結束、屬其他 session、isolation=worktree 者保留，逐筆輸出 `[KEPT]` 與原因。至少釋放一筆時 exit 0；沒有釋放任何一筆（找不到該票條目或全部保留）時 exit 1；exit 2 條件同上表。與 `--release` 互斥。
+
+**`--release-idle`**：一次處理本 session 所有沒有 `ticket_id` 的條目（綁票條目隨票結案清除，不在範圍內）。回合已結束且非 isolation=worktree 者釋放，逐筆輸出 `[OK]`；回合未結束、isolation=worktree、沒有 `agent_id`、本 session 同一 `agent_id` 有多筆者保留，逐筆輸出 `[KEPT]` 與原因。他 session 的條目不列出、不改動。exit 0（含沒有可釋放者）；exit 2 條件同上表。釋放紀錄與恢復方式同上。與 `--release`、`--release-ticket` 互斥。
+
+**未提交變更提醒**：`--release` 與 `--release-ticket`釋放綁票條目時，若條目宣告的檔案在主倉庫有未提交變更，另輸出一行 `[WARN]` 列出檔案；不影響釋放與 exit code。linked worktree 內的未提交變更不在查詢範圍。
+
 **背景工作完成而恢復的代理人**：這條恢復路徑不經 SendMessage。條目改由 `released-dispatch-restore-hook` 放回：它排在 PreToolUse:Bash 分派群組第一位，在該代理人第一次呼叫 Bash 時，以 payload 的 agent_id（完全相等）比對釋放紀錄，早於 `bare-commit-guard` 與 `workspace-wipe-guard` 的判定。剩下的缺口：代理人在第一次呼叫 Bash 之前，只用 Edit／Write 寫檔的期間，不在派發清單上。`[OK]` 訊息後固定附一行 `[WARN]` 說明這段缺口。
 
-參數與 SendMessage 的 `to` 都接受 `name [ref]` 形式，比對前剝除 `[ref]` 後綴。session_id 依 `CLAUDE_CODE_SESSION_ID` 環境變數、其次 registry 內唯一的 FRESH session 解析。釋放結果寫 stderr，並寫入 `.claude/hook-logs/dispatch-check-prune/`。帶 `--release` 時不做活躍派發評估。
+參數與 SendMessage 的 `to` 都接受 `name [ref]` 形式，比對前剝除 `[ref]` 後綴。session_id 依 `CLAUDE_CODE_SESSION_ID` 環境變數、其次 registry 內唯一的 FRESH session 解析。釋放結果寫 stderr，並寫入 `.claude/hook-logs/dispatch-check-prune/`。帶 `--release`、`--release-ticket` 或 `--release-idle` 時不做活躍派發評估。
 
 ### 與 track dispatch-validate 的差異
 

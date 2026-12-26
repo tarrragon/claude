@@ -18,7 +18,13 @@ class MergeMessages:
     """merge 子命令訊息常數"""
 
     # ===== 阻擋訊息（exit 1）=====
-    TICKET_NOT_COMPLETED = "[阻擋] Ticket {ticket_id} 狀態為 {status}，尚未完成。\n請先執行：\n  /ticket track complete {ticket_id}"
+    TICKET_NOT_COMPLETED = (
+        "[阻擋] Ticket {ticket_id} 狀態為 {status}，尚未完成。\n"
+        "先合併、驗收後再 complete（worktree 派發都走這條）：\n"
+        "  worktree merge {ticket_id} --pre-acceptance \"<已核對的三項驗收結果>\"\n"
+        "不是 worktree 派發、且票確實已做完時，才先執行：\n"
+        "  ticket track complete {ticket_id}"
+    )
 
     DIRTY_WORKING_TREE = "[阻擋] Working tree 有 {count} 個未 commit 的變更。\n請先 commit 或 stash 後再執行 merge。"
 
@@ -100,6 +106,13 @@ class CreateMessages:
     DEPENDENCY_BRANCH_NOT_FOUND = "依賴分支不存在，跳過：{branch}"
     DEPENDENCY_TICKET_NOT_COMPLETED = "依賴 Ticket {ticket_id} 狀態非 completed（{status}），跳過合併"
     DEPENDENCY_SECTION_HEADER = "正在檢查 blockedBy 依賴分支..."
+    DEPENDENCY_MERGE_ABORT_HINT = "放棄本次合併：\n  cd {worktree_path}\n  git merge --abort"
+
+    # 合併失敗的共用訊息（併 main 與併依賴分支）
+    GIT_NO_OUTPUT = "git 沒有輸出訊息"
+    MERGE_INCOMPLETE = "合併未完成（沒有衝突檔）：git merge --abort 後重新合併"
+    LEFTOVER_LOCK = "殘留鎖檔：{path}（{size} 位元組）"
+    LEFTOVER_LOCK_HINT = "確認沒有 git 程序在執行後再刪除；refs/heads 的鎖會擋住其他票的自動提交"
     TICKET_FILE_NOT_FOUND = "[警告] 找不到 Ticket 檔案：{path}"
     TICKET_FILE_PARSE_ERROR = "[警告] 解析 Ticket 檔案失敗：{error}"
 
@@ -116,7 +129,7 @@ class CreateMessages:
         "  git status              # 檢視衝突檔案\n"
         "  # 編輯解決衝突後：\n"
         "  git add <file>\n"
-        "  git commit\n\n"
+        "  GIT_EDITOR=true git merge --continue\n\n"
         "或放棄本次合併：\n"
         "  cd {worktree_path} && git merge --abort"
     )
@@ -158,6 +171,34 @@ class CleanupMessages:
     CLEANUP_SUCCESS = "清理完成：\n  已移除 worktree：{path}\n  已刪除分支：{branch}"
 
     BRANCH_DELETE_FAILED = "[提示] Worktree 已移除，但分支 {branch} 刪除失敗（可能未完全合併）。\n若確認不需要，可手動執行：\n  git branch {force_flag} {branch}"
+
+    BRANCH_LOCKED = "[提示] Worktree 已移除，但分支 {branch} 未刪除：分支鎖被占用，稍後重試 git branch -d {branch}\n  git：{error}"
+
+    BRANCH_DELETE_FAILED_MERGED = "[提示] Worktree 已移除，但分支 {branch} 刪除失敗（分支已併入 main）。\n  git：{error}\n排除原因後重試 git branch -d {branch}"
+
+    # ===== 不可清理由（not_removable_reasons）=====
+    NOT_REMOVABLE_NO_TICKET = "分支沒有對應票號"
+    NOT_REMOVABLE_TICKET_STATUS = "票狀態為 {status}"
+    NOT_REMOVABLE_TICKET_QUERY = "查票失敗：{reason}"
+    NOT_REMOVABLE_DIRTY = "{count} 個未 commit 變更"
+    NOT_REMOVABLE_STATUS_UNAVAILABLE = "讀不到工作區狀態：{reason}"
+    NOT_REMOVABLE_NOT_DELIVERED = "分支沒有自己的提交、reflog 缺失或尚未併入 main"
+    NOT_REMOVABLE_LOCKED = "有鎖：{reason}"
+    NOT_REMOVABLE_LOCK_UNAVAILABLE = "讀不到鎖狀態（{error}）"
+    NOT_REMOVABLE_DISPATCHED = "有派發指向此 worktree"
+    NOT_REMOVABLE_DISPATCH_UNAVAILABLE = "派發狀態讀不到：{reason}"
+    NOT_REMOVABLE_CALLER_INSIDE = "呼叫者在此 worktree 內"
+    NOT_REMOVABLE_MAIN_CHECKOUT = "主 checkout 不可清除"
+    NOT_REMOVABLE_MAIN_UNKNOWN = "無法確認是否為主 checkout：{error}"
+    REASON_SEPARATOR = "；"
+
+    # ===== --merged / --if-removable =====
+    MERGED_REMOVE_HEADER = "將清除："
+    MERGED_SKIP_HEADER = "略過："
+    MERGED_NONE = "  （無）"
+    SKIPPED = "略過：{reasons}"
+    MERGED_EXCLUSIVE = "[錯誤] --merged 不可與 <ticket-id>、--branch、--force、--unlock、--if-removable 併用"
+    IF_REMOVABLE_NEEDS_TICKET = "[錯誤] --if-removable 需指定 <ticket-id>，且不可與 --branch 併用"
 
     # ===== 掃描模式訊息 =====
     SCAN_HEADER = "Worktree 清理建議報告"

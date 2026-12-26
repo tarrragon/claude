@@ -12,8 +12,8 @@ MCP Write Tool On Text File Guard - PreToolUse Hook
 
 觸發時機: 執行 mcp__serena__replace_content / replace_symbol_body /
          insert_after_symbol / insert_before_symbol / safe_delete_symbol 時
-行為: 主 checkout 的 .claude/lib、.claude/hooks .py → exit 2 + deny；
-      非程式碼副檔名 → exit 2 + deny；程式碼副檔名或無副檔名 → exit 0 allow
+行為: 主 checkout 的 .claude/lib、.claude/hooks、.claude/skills .py → exit 2 + deny；
+      非程式碼副檔名 → exit 2 + deny；程式碼副檔名或無副檔名 → exit 0、不輸出決定
 
 對應規則：.claude/rules/core/tool-selection.md 規則 1
 動機案例：.claude/error-patterns/process-compliance/PC-112-*.md
@@ -116,7 +116,7 @@ def extract_file_path(tool_input: dict) -> str:
 
 def core_py_denial(file_path: str, logger) -> Optional[str]:
     """沿用 main-thread-edit-restriction 的 _core_py_denial_on_main_checkout，
-    不另寫判定。主 checkout 的 .claude/lib、.claude/hooks .py 回 deny 訊息，否則 None。
+    不另寫判定。主 checkout 的 .claude/lib、.claude/hooks、.claude/skills .py 回 deny 訊息，否則 None。
 
     載入或判定例外時 fail-open（回 None，維持修改前對 .py 放行的行為），
     同時寫 stderr 與日誌，避免守衛無聲失效。
@@ -150,12 +150,8 @@ def main() -> int:
 
     input_data = read_json_from_stdin(logger)
     if not input_data:
+        # 放行路徑一律不輸出決定：allow 會略過平台權限提示
         logger.debug("輸入為空或解析失敗，預設允許")
-        emit_hook_output(
-            "PreToolUse",
-            permission_decision="allow",
-            permission_decision_reason="輸入為空，預設允許",
-        )
         return EXIT_ALLOW
 
     tool_name = input_data.get("tool_name", "")
@@ -164,21 +160,11 @@ def main() -> int:
     core_py_only = is_serena_core_py_only_tool(tool_name)
     if not is_serena_write_tool(tool_name) and not core_py_only:
         logger.debug(f"工具 {tool_name} 不在 serena 寫入工具範圍，跳過")
-        emit_hook_output(
-            "PreToolUse",
-            permission_decision="allow",
-            permission_decision_reason=f"工具 {tool_name} 不在本 hook 檢查範圍",
-        )
         return EXIT_ALLOW
 
     file_path = extract_file_path(tool_input)
     if not file_path:
         logger.debug("無 file_path / relative_path，預設允許")
-        emit_hook_output(
-            "PreToolUse",
-            permission_decision="allow",
-            permission_decision_reason="無檔案路徑可分類，預設允許",
-        )
         return EXIT_ALLOW
 
     denial = core_py_denial(file_path, logger)
@@ -192,21 +178,12 @@ def main() -> int:
         return EXIT_BLOCK
 
     if core_py_only:
-        emit_hook_output(
-            "PreToolUse",
-            permission_decision="allow",
-            permission_decision_reason="非主 checkout 的 lib/hooks .py，允許",
-        )
+        logger.debug(f"非主 checkout 的 lib/hooks .py，放行 {tool_name}: {file_path}")
         return EXIT_ALLOW
 
     if not is_non_code_file(file_path):
         ext = classify_extension(file_path) or "(無副檔名)"
         logger.info(f"檔案 {file_path} 副檔名 {ext} 屬程式碼類，允許 {tool_name}")
-        emit_hook_output(
-            "PreToolUse",
-            permission_decision="allow",
-            permission_decision_reason=f"副檔名 {ext} 不在非程式碼清單",
-        )
         return EXIT_ALLOW
 
     ext = classify_extension(file_path)

@@ -2,6 +2,17 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 3.2.2（2026-12-26）— 本版變更：
+
+- **殘留檢查不再於 Windows 送出 Ctrl+C**：`start` 的殘留檢查查詢合併閘門快照的建立程序是否存活時，改用 `lib/slot_gate.py` 的查詢，不再呼叫 `os.kill(pid, 0)`（Windows 上等於 `CTRL_C_EVENT`）。POSIX 結果不變。`slot_gate` 載入不了時建立程序一律視為存活，快照不列為可清理，stderr 印一行原因。Windows 效果只以模擬驗證，實機未驗證。
+- **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
+- **根票自動選版沿用來源票版本**：帶 `--source-ticket` 時取來源票的現行版本；該版本已凍結或完成時取其溢出目標。
+- **新功能歸最近的未凍結 minor**：不再跳過規劃中的 minor；新功能的凍結溢出與發版前移只取 patch 為 0 的後繼。只登記了 patch 後繼時目標改為 minor+1，須先登記該版本。
+- **根票輸出選定版本與依據**：`[版本] 選定 <版本>（<依據>）`，取代原「建議版本」一行。
+- 六支 PreToolUse 守衛放行時不再輸出決定（permissionDecision allow、decision approve／allow），改由平台權限流程判定：main-thread-edit-restriction、mcp-write-tool-on-text-file-guard、version-release-guard、worktree-base-distance-check、5w1h-compliance-check、git-index-lock-cleanup。守衛的執行錯誤同樣不輸出決定。deny 行為不變。
+- 升級後可能新出現權限提示：settings 的 allow 規則未涵蓋的 Edit／Write／NotebookEdit、serena 寫入工具，以及命中版本字樣的 git commit。需要免提示的操作，請在自己的 settings 加 allow 規則。
+- **version-release-guard 只對實際執行的 git commit 判定版本推進**：版本字樣只在該次提交的引數（含提交訊息的 heredoc 正文）中比對，heredoc 腳本與 ticket CLI 引數內的文字不再觸發提醒；`git -C <路徑> commit` 改為會提醒。專案根沒有 `pubspec.yaml` 時不再警告該檔。
+
 **Version**: 3.2.1（2026-12-04）— 文件：SKILL.md 收斂到 5000 tokens 預算內（約 5947 → 4992，skill-body-size-check-hook 估算式）。四段情境性內容逐字外移到 references 並留路由：`references/config-examples.md`（各專案類型 `.version-release.yaml` 範例）、`references/permission-change-check.md`（權限需求變更檢查）、`references/on-device-smoke-check.md`（實機冒煙驗證與 on-device 驗收套件）、`references/shim-install.md`（shim 化安裝說明）。〈參考資料〉表補對應列。行為不變。
 
 **Version**: 3.2.0（2026-12-04）— `start` 開頭新增殘留檢查（Step 0）：盤點 `feat/<票號>` worktree、沒有 worktree 的本地分支、合併閘門快照三類殘留，每項印出判讀依據（領先 main 數、未提交變更數、所屬票狀態、建立程序 pid 是否存活）。worktree 須領先 0、無未提交變更、所屬票為終態三者同時成立才移除；分支領先 0 才以 `git branch -d` 刪除，git 拒刪時回報不中止；快照只列出（回收路徑未定案），pid 存活者不列為可清。`--dry-run` 只列不清。原本只有 SessionStart 提醒，殘留在開版時仍累積。測試：`tests/test_start_residue_check.py`（pending 票的新 worktree 與存活快照兩個正向對照、`--dry-run` 對照、git 拒刪不中止）。

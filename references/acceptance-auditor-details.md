@@ -201,7 +201,7 @@ Ticket 類型判斷
     v
 3. 依審查時點驗證測試
     |
-    +-- 合併前審查：只執行本票相關測試檔（`python3 .claude/scripts/run-with-timeout.py 600 -- <測試命令> <測試檔>`，測試命令依〈測試與分析命令的來源〉取得）
+    +-- 合併前審查：只執行本票相關測試檔（`uv run --no-project .claude/scripts/run-with-timeout.py 600 -- <測試命令> <測試檔>`，測試命令依〈測試與分析命令的來源〉取得）
     |     有失敗 --> FAIL（列出失敗的測試）；通過 --> PASS
     |     全套件項 --> SKIP，註明「由合併閘門負責，合併時驗證」
     |
@@ -225,7 +225,7 @@ Ticket 類型判斷
 | 允許的命令 | 用途 | 範例 |
 |-----------|------|------|
 | 靜態分析命令 | 靜態分析，偵測語法錯誤和類型問題 | 依〈測試與分析命令的來源〉取得 |
-| `python3 .claude/scripts/run-with-timeout.py 600 -- <測試命令> <測試檔>` | 只執行本票相關測試檔，經 run-with-timeout 包裝 | 測試命令依〈測試與分析命令的來源〉取得，`<測試檔>` 取自本票 `where.files` |
+| `uv run --no-project .claude/scripts/run-with-timeout.py 600 -- <測試命令> <測試檔>` | 只執行本票相關測試檔，經 run-with-timeout 包裝 | 測試命令依〈測試與分析命令的來源〉取得，`<測試檔>` 取自本票 `where.files` |
 | 讀取 `.claude/logs/worktree-merge.log` | 取得合併閘門的全套件結果行 | complete 時審查使用 |
 
 | 禁止的命令 | 原因 |

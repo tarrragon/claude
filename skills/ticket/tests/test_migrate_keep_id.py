@@ -291,3 +291,91 @@ def test_parent_moves_alone_when_all_descendants_terminal(root):
     assert kept1.exists() and kept2.exists()
     assert _read(kept1)["version"] == _read(kept2)["version"] == "0.20.0"
     assert not (_dir(root, TARGET) / f"{CHILD}.md").exists()
+
+
+# ---- 搬移 blocked 票時重算解鎖 ----
+
+BLOCKER = "0.20.0-W3-007"
+BLOCKER_2 = "0.20.0-W3-008"
+
+
+def _migrated_status(root) -> str:
+    assert _migrate_single_ticket("0.20.0", SRC, TARGET, backup=False) == 0
+    return _read(_dir(root, TARGET) / f"{SRC}.md")["status"]
+
+
+@pytest.mark.parametrize("blocker_status", ["completed", "closed"])
+def test_blocked_with_terminal_blocker_becomes_pending(root, capsys, blocker_status):
+    _write(root, SRC, status="blocked", blockedBy=[BLOCKER])
+    _write(root, BLOCKER, status=blocker_status)
+    assert _migrated_status(root) == "pending"
+    assert f"[解鎖] {SRC}：前驅皆已結案，blocked → pending" in capsys.readouterr().out
+
+
+def test_blocker_native_to_other_version_becomes_pending(root):
+    other = "0.22.0-W1-001"
+    _write(root, SRC, status="blocked", blockedBy=[other])
+    _write(root, other, status="completed", version="0.22.0")
+    assert _migrated_status(root) == "pending"
+
+
+def test_blocker_moved_to_other_version_becomes_pending(root):
+    """前驅票號前綴是 0.20.0，票檔已搬到 0.22.0 目錄。"""
+    _write(root, SRC, status="blocked", blockedBy=[BLOCKER])
+    _write(root, BLOCKER, status="completed", version="0.22.0")
+    assert _migrated_status(root) == "pending"
+
+
+@pytest.mark.parametrize("blocker_status", ["pending", "in_progress", "blocked"])
+def test_blocked_with_unfinished_blocker_stays_blocked(root, blocker_status):
+    _write(root, SRC, status="blocked", blockedBy=[BLOCKER, BLOCKER_2])
+    _write(root, BLOCKER, status="completed")
+    _write(root, BLOCKER_2, status=blocker_status)
+    assert _migrated_status(root) == "blocked"
+
+
+@pytest.mark.parametrize("blocked_by", [[BLOCKER], ["abc"], BLOCKER_2])
+def test_blocked_with_unfound_blocker_stays_blocked_and_reports(root, capsys, blocked_by):
+    """查不到、格式錯誤、非清單字串三種皆保守維持 blocked。"""
+    _write(root, SRC, status="blocked", blockedBy=blocked_by)
+    assert _migrated_status(root) == "blocked"
+    name = blocked_by if isinstance(blocked_by, str) else blocked_by[0]
+    assert f"查不到前驅票 {name}，維持 blocked" in capsys.readouterr().out
+
+
+def test_blocker_file_without_frontmatter_stays_blocked(root, capsys):
+    _write(root, SRC, status="blocked", blockedBy=[BLOCKER])
+    _write(root, BLOCKER).write_text("garbage\n", encoding="utf-8")
+    assert _migrated_status(root) == "blocked"
+    assert f"查不到前驅票 {BLOCKER}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("status,fields", [
+    ("blocked", {"blockedBy": []}),
+    ("blocked", {}),
+    ("in_progress", {"blockedBy": [BLOCKER]}),
+])
+def test_other_tickets_keep_status(root, status, fields):
+    _write(root, SRC, status=status, **fields)
+    _write(root, BLOCKER, status="completed")
+    assert _migrated_status(root) == status
+
+
+def test_subtree_member_is_unblocked(root):
+    _write(root, SRC)
+    _write(root, CHILD, parent_id=SRC, status="blocked", blockedBy=[BLOCKER])
+    _write(root, BLOCKER, status="completed")
+    assert _migrate_single_ticket("0.20.0", SRC, TARGET, backup=False) == 0
+    assert _read(_dir(root, TARGET) / f"{CHILD}.md")["status"] == "pending"
+
+
+def test_dry_run_lists_unblock_without_writing(root, capsys):
+    src = _write(root, SRC, status="blocked", blockedBy=[BLOCKER])
+    _write(root, CHILD, parent_id=SRC, status="blocked", blockedBy=[BLOCKER_2])
+    _write(root, BLOCKER, status="completed")
+    before = src.read_text(encoding="utf-8")
+    assert _migrate_single_ticket("0.20.0", SRC, TARGET, dry_run=True, backup=False) == 0
+    out = capsys.readouterr().out
+    assert f"{SRC}: blocked → pending" in out
+    assert f"{CHILD}: blocked → pending" not in out
+    assert src.read_text(encoding="utf-8") == before

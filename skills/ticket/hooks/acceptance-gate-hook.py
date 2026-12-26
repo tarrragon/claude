@@ -101,14 +101,10 @@ from acceptance_checkers import (
     filter_error_patterns_by_ticket_scope,
     check_custom_h2_sections,
     check_self_check_visibility,
-    check_ana_spawn_consistency,
-    collect_reverse_lineage_ids,
     check_spawn_requests,
     check_phase4_review_evidence,
     check_god_ticket_scale,
     check_file_scope_diversity,
-    check_hook_protection_acceptance,
-    check_experiment_artifact_residual,
 )
 # / PC-091: ana_spawned_checker 退場
 # ANA complete 阻擋判斷統一收斂到 children_checker（PC-091 路線：
@@ -118,6 +114,13 @@ from acceptance_checkers import (
 # 作為「無後續 ticket」的 missing 警告（不阻擋）。
 from acceptance_checkers.ticket_parser import get_ticket_start_time
 from acceptance_checkers.coordination_todo_checker import check_unpaired_user_todos
+from acceptance_checkers.phase4_review_checker import check_reviewer_identity
+# 不以 try 包住：匯入失敗屬進程級失敗，讓 hook 以非 0 結束由 runtime 記錄
+from acceptance_checkers.completion_blockers import (
+    CLI_HANDOVER_NOTE,
+    cli_enforces_blockers,
+    collect_completion_blockers,
+)
 
 
 # ============================================================================
@@ -180,6 +183,12 @@ class AcceptanceCheckResult(NamedTuple):
     # 預設值而非判定結果；清單據此把未執行的項目標為未評估，不以預設值
     # 渲染成 [x] 或「不適用」。
     evaluated: bool = True
+    # True 代表缺 Phase 4 證據但本次交給 CLI 判定，清單不得標為已記錄
+    phase4_deferred_to_cli: bool = False
+    # 同鏈結案交給 CLI 時的說明行；獨立於 `message`，避免抑制 scene #9/#1/#2 提醒
+    cli_handover_note: Optional[str] = None
+    # 審查者身份警告，只併列在清單第 9 項，不影響放行或阻擋
+    phase4_reviewer_warning: Optional[str] = None
 
 
 # 阻擋來源 -> WARNING 行原因文字（鍵即 AcceptanceCheckResult.block_source）
@@ -641,6 +650,35 @@ def _early_block_result(
     )
 
 
+# 步驟 1.5 向收集器要求的來源（依此順序併列訊息）
+_GATE_BLOCKER_SOURCES = (
+    "hook_protection",
+    "unpaired_user_todos",
+    "ana_spawn",
+    "phase4_review",
+    "experiment_artifact",
+)
+
+
+def _is_handed_to_cli(command: str, session_dir: Optional[str], logger) -> bool:
+    """同鏈先寫票面再 complete，且 CLI 所在 checkout 會自行檢查。
+
+    任一為假或判定失敗回 False（維持本閘門的判定）。
+    """
+    try:
+        return _has_write_before_complete(command or "") and cli_enforces_blockers(
+            command, session_dir
+        )
+    except Exception as exc:  # noqa: BLE001 — 判不出來照舊阻擋
+        logger.warning(f"同鏈交接判定失敗，照舊判定: {exc}", exc_info=True)
+        sys.stderr.write(f"[acceptance-gate] 同鏈交接判定失敗，照舊判定: {exc}\n")
+        return False
+
+
+# payload 的 cwd（main 設定）；None 時 cli_enforces_blockers 用 os.getcwd()
+_session_dir: Optional[str] = None
+
+
 def check_acceptance_status(
     ticket_id: str, project_dir: Path, logger, command: str = ""
 ) -> AcceptanceCheckResult:
@@ -690,22 +728,6 @@ def check_acceptance_status(
                 return _early_block_result(error_msg, "children", frontmatter)
             force_bypassed_children = bypassed
 
-        # 步驟 1.5：防護類 hook ticket 的必含項目（前三項命中 acceptance，
-        # 第四項「產生路徑盤點結果」命中 how.strategy 缺則 Solution 的盤點表
-        # 正本，需傳入 content 供 Solution fallback 讀取）
-        hook_protection_should_block, hook_protection_msg = check_hook_protection_acceptance(
-            frontmatter, logger, content
-        )
-        if hook_protection_should_block:
-            return _early_block_result(hook_protection_msg, "hook_protection", frontmatter)
-
-        # 步驟 1.6：協調票帶未配對用戶待辦（U1）不得 complete
-        todo_should_block, todo_msg = check_unpaired_user_todos(
-            content, frontmatter, ticket_id, logger
-        )
-        if todo_should_block:
-            return _early_block_result(todo_msg, "unpaired_user_todos", frontmatter)
-
         # 偵測 complete 是否與同鏈寫入操作串接
         # 偵測本身拋例外時視為未命中（fail-toward-warn：照常輸出警告，不讓整個
         # 檢查因偵測失敗而中止、連同其他警告一起消失）
@@ -720,6 +742,35 @@ def check_acceptance_status(
             logger.info(
                 f"Ticket {ticket_id}：偵測到 complete 與同鏈寫入操作串接，"
                 "略過 acceptance / execution log / Layer 1 自檢 滯後誤報判定"
+            )
+
+        # 步驟 1.5：結案阻擋檢查（防護類 hook 票必含項、協調票用戶待辦、spawn 一致性、
+        # Phase 4 證據、實驗器材），與 ticket CLI 同一收集器，一次列出全部未滿足項。
+        # phase4_decision 由它自己的 hook 阻擋，不重複列出。
+        spawn_warnings: List[str] = []
+        blockers = collect_completion_blockers(
+            ticket_id,
+            content,
+            frontmatter,
+            project_dir,
+            logger,
+            sources=_GATE_BLOCKER_SOURCES,
+            warnings=spawn_warnings,
+        )
+        cli_handover = _is_handed_to_cli(command, _session_dir, logger)
+        if cli_handover:
+            logger.info(
+                f"Ticket {ticket_id}：{CLI_HANDOVER_NOTE}，本次不阻擋的來源: "
+                f"{[source for source, _ in blockers]}"
+            )
+        elif any(source != "phase4_review" for source, _ in blockers):
+            # 同鏈寫入時 Phase 4 證據讀到的是寫入前內容，不併列
+            listed = [
+                (source, message) for source, message in blockers
+                if not (chained_write_detected and source == "phase4_review")
+            ]
+            return _early_block_result(
+                "\n\n".join(message for _, message in listed), listed[0][0], frontmatter
             )
 
         # 步驟 2：驗證驗收記錄
@@ -752,28 +803,13 @@ def check_acceptance_status(
         # spawned_tickets 本步驟不阻擋父 complete（一致性由步驟 2.5.2 判定）。
         spawned_non_terminal_warning: Optional[str] = None  # 保留欄位向後相容
 
-        # 步驟 2.5.2：ANA／DOC Solution spawn 規劃 vs 落地證據一致性檢查
-        # 解析 Solution spawn 規劃表格（落地確認區段不計入規劃數），與 spawned_tickets
-        # + children + 已判定 SR + 回指本票的票比對。N>0 且落地 < N → 阻擋；
-        # 豁免宣告逐項扣抵。反向血緣查詢失敗時不加嚴（見 checker 檔頭）。
-        if is_ana_type(frontmatter.get("type")) or (
-            str(frontmatter.get("type") or "").strip().upper() == "DOC"
-        ):
-            spawn_should_block, spawn_msg = check_ana_spawn_consistency(
-                content,
-                frontmatter,
-                logger,
-                reverse_lineage_lookup=lambda tid: collect_reverse_lineage_ids(
-                    project_dir, tid
-                ),
-            )
-            if spawn_should_block:
-                return _early_block_result(spawn_msg, "ana_spawn", frontmatter)
-            if spawn_msg:
-                if warning_msg:
-                    warning_msg = warning_msg + "\n\n" + spawn_msg
-                else:
-                    warning_msg = spawn_msg
+        # 步驟 2.5.2：ANA／DOC spawn 一致性。阻擋判定在步驟 1.5，此處只附反向血緣
+        # 查詢失敗時的降級警告。
+        for spawn_msg in spawn_warnings:
+            if warning_msg:
+                warning_msg = warning_msg + "\n\n" + spawn_msg
+            else:
+                warning_msg = spawn_msg
 
         # 步驟 2.6：ANA Ticket Solution 必須含 multi_view_status 標註
         # 非法值（值不在 reviewed/skipped/n_a 之列）與「未標註」（缺欄位／缺子欄位）
@@ -896,22 +932,24 @@ def check_acceptance_status(
         # 比照步驟 6／8 抑制，checklist 改標 [--]（2026-11 同鏈誤報修正）
         if chained_write_detected:
             phase4_warning = None
+        phase4_deferred_to_cli = cli_handover and phase4_warning is not None
+        if cli_handover:
+            phase4_warning = None
+
+        # 步驟 9.5：審查者身份（只警告）。同鏈寫入時讀到的是寫入前內容，略過
+        reviewer_warning = None
+        if not (chained_write_detected or cli_handover):
+            try:
+                reviewer_warning = check_reviewer_identity(content, frontmatter, logger)
+            except Exception as exc:  # noqa: BLE001 — 警告類判定失敗不改放行或阻擋
+                logger.warning(f"審查者身份判定失敗，略過: {exc}", exc_info=True)
+                sys.stderr.write(f"[acceptance-gate] 審查者身份判定失敗，略過: {exc}\n")
 
         # 步驟 10：檢查規模判準
         god_ticket_scale_violations = check_god_ticket_scale(frontmatter, logger)
 
         # 步驟 11：檢查職責邊界判準
         responsibility_scope_violations = check_file_scope_diversity(frontmatter, logger)
-
-        # 步驟 12：檢查實驗器材殘留（阻擋）
-        # 掃描工作區找出屬於本 ticket、依規範命名但尚未妥善處置的實驗器材，
-        # 不依賴票面登記本身是否完整（見 experiment_artifact_checker 模組
-        # docstring 的三情境判定與阻擋層級理由）。
-        exp_should_block, exp_msg = check_experiment_artifact_residual(
-            ticket_id, project_dir, logger
-        )
-        if exp_should_block:
-            return _early_block_result(exp_msg, "experiment_artifact", frontmatter)
 
         task_type = frontmatter.get("type", "")
         priority = frontmatter.get("priority", "")
@@ -944,6 +982,9 @@ def check_acceptance_status(
             responsibility_scope_violations=responsibility_scope_violations,
             force_bypassed_children=force_bypassed_children,
             force_bypass_command=command if force_bypassed_children else "",
+            phase4_deferred_to_cli=phase4_deferred_to_cli,
+            phase4_reviewer_warning=reviewer_warning,
+            cli_handover_note=CLI_HANDOVER_NOTE if cli_handover else None,
         )
 
     except Exception as e:
@@ -1125,6 +1166,8 @@ def generate_hook_output(
     if ticket_type_upper_for_checklist == "IMP":
         if check_result.chained_write_detected:
             checklist_items.append("[--] 9. Phase 4 審查證據（同命令鏈偵測，略過本次判定）")
+        elif check_result.phase4_deferred_to_cli:
+            checklist_items.append("[--] 9. Phase 4 審查證據（由 CLI 判定）")
         elif check_result.phase4_review_warning:
             checklist_items.append(
                 "[WARNING] 9. Solution 缺 Phase 4 審查證據（阻擋 complete；補審查或加豁免行）"
@@ -1133,6 +1176,8 @@ def generate_hook_output(
             checklist_items.append("[x] 9. Phase 4 審查證據已記錄")
     else:
         checklist_items.append("[--] 9. Phase 4 審查(非 IMP，不適用)")
+    if check_result.phase4_reviewer_warning:
+        checklist_items[-1] += f"；[WARNING] {check_result.phase4_reviewer_warning}"
 
     # 項目 10: 規模判準（C1 移植，僅對 IMP/ADJ 顯示，ANA/DOC 豁免）
     if ticket_type_upper_for_checklist in ("ANA", "DOC"):
@@ -1163,6 +1208,8 @@ def generate_hook_output(
     if check_result.chained_write_detected:
         context_parts.append(CHAINED_WRITE_INFO_NOTE)
         logger.info("新增同命令鏈滯後讀檔提示")
+    if check_result.cli_handover_note:
+        context_parts.append(check_result.cli_handover_note)
 
     # complete --force 旁路 children：列出被旁路的未完成 children（已寫稽核日誌）
     if check_result.force_bypassed_children:
@@ -1784,6 +1831,8 @@ def main() -> int:
         if parsed is None:
             return EXIT_SUCCESS
         tool_name, command = parsed
+        global _session_dir
+        _session_dir = input_data.get("cwd") or None
 
         # 步驟 2: 識別命令並提取 Ticket ID
         ticket_ids = _extract_ticket_ids_or_skip(tool_name, command, logger)

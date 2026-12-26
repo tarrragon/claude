@@ -180,8 +180,10 @@ class TestSettingsTimeoutCoversWorstCase:
     def test_settings_timeout_covers_serial_budget_plus_tail_and_stays_below_unit_guard(self):
         reg = json.loads((HOOKS_DIR / "hook-dispatch-registry.json").read_text(encoding="utf-8"))["groups"]
         hooks = json.loads((PROJECT_ROOT / ".claude/settings.json").read_text(encoding="utf-8"))["hooks"]
-        for event, group in (("PreToolUse", "PreToolUse:Bash"), ("PostToolUse", "PostToolUse:Bash")):
+        for event, matcher, group in (("PreToolUse", "Bash", "PreToolUse:Bash"),
+                                      ("PostToolUse", "Bash", "PostToolUse:Bash"),
+                                      ("UserPromptSubmit", None, "UserPromptSubmit")):
             tmax = max([float(e.get("timeout", disp.DEFAULT_HOOK_TIMEOUT)) for e in reg[group]["hooks"]]
                        + [float(disp.DEFAULT_HOOK_TIMEOUT)])
-            bash = [g for g in hooks[event] if g.get("matcher") == "Bash"][0]
-            assert reg[group]["budget"] + tmax + 20 <= bash["hooks"][0]["timeout"] < 1000
+            entry = [g for g in hooks[event] if g.get("matcher") == matcher][0]
+            assert reg[group]["budget"] + tmax + 20 <= entry["hooks"][0]["timeout"] < 1000

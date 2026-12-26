@@ -182,7 +182,7 @@ uv run ./.claude/scripts/sync-claude-pull.py --resolve-done
 - 衝突解決若涉及本地檔修改，與 delta 同 commit（同一次 pull 的完整結果）
 - `.claude/sync-base.json`（同步基準點與固定版本）與 delta 同 commit：基準點要跟著它描述的內容走，新 clone 與其他 worktree 才讀得到並走三方合併。從舊版升上來的第一次 pull 會新增這個檔（stderr 印「已將 … 遷移到 sync-base.json」），一樣納入
 - 禁止與其他任務的變更混入同一 commit（變更邊界清晰，便於回溯）
-- **delta 含 `.claude/hooks`、`.claude/lib` 的 .py 時，在 main 提交用 `sync-claude-pull.py --commit-delta`**（主 checkout 守衛拒絕 main 上的 core .py 一般提交）。子命令自動完成：精準 stage 本次 delta、暫時 worktree 以 `git apply --index` 落地並提交、主 checkout stash 後 `merge --no-ff` 帶入（MERGE_HEAD 存在時守衛豁免）、核對 HEAD／worktree／stash 三方 tree 一致才清理；任一步失敗即保留現場並以結束碼 1 回報。成功即完成提交，不需再手動 add／commit，略過以下手動清單步驟。delta 已先 `git add` 時可直接執行。index 有 `.claude/` 以外的暫存變更時子命令以結束碼 1 停手並列出路徑，先提交或取消暫存再重跑
+- **delta 含 `.claude/hooks`、`.claude/lib`、`.claude/skills` 的 .py 時，在 main 提交用 `sync-claude-pull.py --commit-delta`**（主 checkout 守衛拒絕 main 上的 core .py 一般提交）。子命令自動完成：精準 stage 本次 delta、暫時 worktree 以 `git apply --index` 落地並提交、主 checkout stash 後 `merge --no-ff` 帶入（MERGE_HEAD 存在時守衛豁免）、核對 HEAD／worktree／stash 三方 tree 一致才清理；任一步失敗即保留現場並以結束碼 1 回報。成功即完成提交，不需再手動 add／commit，略過以下手動清單步驟。delta 已先 `git add` 時可直接執行。index 有 `.claude/` 以外的暫存變更時子命令以結束碼 1 停手並列出路徑，先提交或取消暫存再重跑
 - 以下為不含 core .py 時的手動路徑：delta 數百到數千檔，不用 `git add .`／`-A`／目錄層級 add（`bash-git-add-broad-guard` 會擋），也不逐一列在命令列。以兩個獨立的 Bash 呼叫操作清單檔（守衛在命令執行前讀清單檔內容，同一命令內才產生的清單讀不到，會被擋）：
 
   ```bash

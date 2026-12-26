@@ -13,11 +13,24 @@ const WORK_LOGS_DIR = 'docs/work-logs'
  * 票號對應的票檔路徑候選（相對 repo root），依優先序排列，對齊 paths.py get_tickets_dir_under_root：
  * 版本可解析 major.minor 時為 hierarchical `v{major}/v{major}.{minor}/v{version}/tickets/` 再 flat `v{version}/tickets/`，
  * 否則只有 flat；不是票號時為空陣列。版本前的 `v` 去掉後再加回。
+ * homeTicketId（協調票）的版本與票號版本不同時，其後再接該版本目錄下的同名檔：票搬到後續版本時票號不變。
  */
-export function ticketFileCandidates(ticketId: string): string[] {
+export function ticketFileCandidates(ticketId: string, homeTicketId?: string): string[] {
+  const version = ticketVersionOf(ticketId)
+  if (version === null) return []
+  const homeVersion = homeTicketId === undefined ? null : ticketVersionOf(homeTicketId)
+  const versions = homeVersion === null || homeVersion === version ? [version] : [version, homeVersion]
+  return versions.flatMap(item => ticketPathsIn(item, ticketId))
+}
+
+/** 票號的版本（去掉前導 `v`）；不是票號時為 null。 */
+function ticketVersionOf(ticketId: string): string | null {
   const match = TICKET_ID.exec(ticketId)
-  if (match === null) return []
-  const version = (match[1] ?? '').replace(/^v+/, '')
+  return match === null ? null : (match[1] ?? '').replace(/^v+/, '')
+}
+
+/** 某版本目錄下該票檔名的路徑：hierarchical 在前、flat 在後。 */
+function ticketPathsIn(version: string, ticketId: string): string[] {
   const file = `v${version}/tickets/${ticketId}.md`
   const flat = `${WORK_LOGS_DIR}/${file}`
   const [major, minor] = version.split('.')
@@ -29,8 +42,8 @@ export function ticketFileCandidates(ticketId: string): string[] {
  * 票號對應的票檔路徑：取第一個 exists 判定存在的候選，皆不存在時取第一個候選（paths.py 新版本一律 hierarchical）；
  * 不是票號時為 null。檔案存在性由呼叫端以 exists 注入，本函式不碰檔案系統。
  */
-export function resolveTicketFile(ticketId: string, exists: (path: string) => boolean): string | null {
-  const candidates = ticketFileCandidates(ticketId)
+export function resolveTicketFile(ticketId: string, exists: (path: string) => boolean, homeTicketId?: string): string | null {
+  const candidates = ticketFileCandidates(ticketId, homeTicketId)
   return candidates.find(exists) ?? candidates[0] ?? null
 }
 

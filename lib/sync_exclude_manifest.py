@@ -311,10 +311,10 @@ SYNC_EXCLUDE_ALL = (
 # 正常 track，列入會要求 consumer 忽略自己的計畫、分析與發版設定。
 GITIGNORE_EXPECTED = LOCAL_ONLY_PATTERNS | LOCAL_ONLY_ROOT_DIRS
 
-# 不屬 sync manifest、但同樣必須寫進 .gitignore 的本機產物：專案根層的測試覆蓋率報告，
-# 以及 Claude Code 寫在 .claude/ 下的工具輸出暫存。兩者不在 should_exclude 範圍內，
-# 只要求 .gitignore 宣告，故與 GITIGNORE_EXPECTED 分開列。
-GITIGNORE_EXTRA_ENTRIES = frozenset({"coverage/", ".claude/tool-results/"})
+# 不屬 sync manifest、但同樣必須寫進 .gitignore 的本機產物：專案根層的測試覆蓋率報告、
+# Claude Code 寫在 .claude/ 下的工具輸出暫存，以及專案根的排查檔目錄 scratch/。
+# 三者不在 should_exclude 範圍內，只要求 .gitignore 宣告，故與 GITIGNORE_EXPECTED 分開列。
+GITIGNORE_EXTRA_ENTRIES = frozenset({"coverage/", ".claude/tool-results/", "/scratch/"})
 
 
 def required_gitignore_entries() -> frozenset[str]:
@@ -360,7 +360,8 @@ def gitignore_probe_paths(entry: str) -> tuple[str, ...]:
         bases = (f".claude/{name}", f".claude/_a/{name}", f".claude/_a/_b/{name}")
         is_dir = name in NESTED_LOCAL_ONLY_DIR_NAMES
     else:
-        stripped = entry.rstrip("/")
+        # 前後斜線都去掉：保留開頭斜線會探測到 repo 外的絕對路徑
+        stripped = entry.strip("/")
         name = stripped.split("/")[-1]
         bases = (stripped,)
         is_dir = entry.endswith("/") or name in LOCAL_ONLY_ROOT_DIRS

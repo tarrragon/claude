@@ -5,6 +5,7 @@ E1 對照：同一批 fixture，觸及 hook 本體 vs 不觸及，斷言 accepta
 """
 
 import argparse
+import logging
 
 import pytest
 import yaml
@@ -14,7 +15,7 @@ from ticket_system.commands.create import (
     _HOOK_ACCEPTANCE_TEMPLATES,
     apply_hook_acceptance_template,
 )
-from ticket_system.commands.fields import execute_set_where
+from ticket_system.commands.fields import execute_set_how, execute_set_where
 
 HOOK_FILES = [".claude/hooks/foo.py", "src/a.py"]
 PLAIN_FILES = ["src/a.py", "lib/b.dart"]
@@ -36,6 +37,10 @@ def test_trigger_template_requires_evidence_that_modified_branch_ran():
     assert "只有修改後分支才會產生的日誌行或輸出" in trigger
     assert "同一輸入跑修改前與修改後版本、兩者輸出不同" in trigger
     assert "修改點之前提前回傳的判定行，不算證據" in trigger
+    assert (
+        "；或本票宣告行為不變時，以同一組輸入（至少含一個會觸發判定的輸入）跑修改前與修改後版本、"
+        "兩者輸出相同，並附修改後版本的檔案路徑與 git hash-object 值" in trigger
+    )
 
 
 def test_trigger_template_routes_to_fixture_requirements():
@@ -318,3 +323,185 @@ def test_dispatch_readiness_counts_rewritten_389_entry_as_template_e1():
     assert _count_hook_template_items(BASE + TEMPLATES) == 4
     assert _count_hook_template_items(with_rewritten) == 4
     assert _count_hook_template_items(BASE) == 0
+
+
+# ---- 3.11.0-W1-833：同義條目、撤回、與 gate 共用判定 ----
+
+SYNONYM_BASE = ["[ ] 觸發驗證：已規劃", "[ ] 載入確認：已規劃", "[ ] 異常時放行：已規劃"]
+
+
+def _read_fm(path):
+    return next(yaml.safe_load_all(path.read_text(encoding="utf-8")))
+
+
+def _set_ticket(path, **fields):
+    fm = _read_fm(path)
+    fm.update(fields)
+    path.write_text(
+        "---\n" + yaml.dump(fm, allow_unicode=True) + "---\n\n# Execution Log\n",
+        encoding="utf-8",
+    )
+
+
+def _set_where(value=None, files=None, layer=None):
+    execute_set_where(
+        argparse.Namespace(
+            ticket_id="0.1.0-W1-001", value=value, files=files, layer=layer, version=None
+        ),
+        "0.1.0",
+    )
+
+
+def _unfilled(acceptance):
+    return [t for t in acceptance if "<待填" in t]
+
+
+def _gate(acceptance, files, ticket_type="IMP", how_strategy=INVENTORY_TABLE):
+    checker = create_mod._load_hook_protection_checker()
+    fm = {
+        "id": "0.1.0-W1-001", "type": ticket_type, "where": {"files": files},
+        "acceptance": acceptance, "how": {"strategy": how_strategy},
+    }
+    return checker.check_hook_protection_acceptance(fm, logging.getLogger("t833"))
+
+
+@pytest.mark.parametrize(
+    "how_strategy,expected",
+    [(INVENTORY_TABLE, []), ("一般策略，無表", [TEMPLATES[3]])],
+)
+def test_synonym_items_not_duplicated(how_strategy, expected):
+    result, touched = apply_hook_acceptance_template(
+        HOOK_FILES, list(SYNONYM_BASE), how_strategy
+    )
+    assert touched is True
+    assert result == SYNONYM_BASE + expected
+
+
+@pytest.mark.parametrize(
+    "item,index",
+    [
+        ("[ ] 觸發驗證：x", 0),
+        ("[ ] 載入與執行確認：x", 1),
+        ("[ ] 載入確認：x", 1),
+        ("[ ] 異常時放行：x", 2),
+        ("[ ] 異常時阻擋：x", 2),
+    ],
+)
+def test_each_synonym_covers_only_its_category(item, index):
+    result, _ = apply_hook_acceptance_template(HOOK_FILES, [item], INVENTORY_TABLE)
+    assert [t for t in result if t in TEMPLATES] == [
+        t for i, t in enumerate(TEMPLATES[:3]) if i != index
+    ]
+
+
+def test_missing_category_still_added_and_blocks_complete():
+    result, _ = apply_hook_acceptance_template(
+        HOOK_FILES, SYNONYM_BASE[:2], INVENTORY_TABLE
+    )
+    assert result == SYNONYM_BASE[:2] + [TEMPLATES[2]]
+    assert _gate(result, HOOK_FILES)[0] is True
+
+
+def test_inventory_wording_without_table_still_adds_fourth():
+    result, _ = apply_hook_acceptance_template(
+        HOOK_FILES, SYNONYM_BASE + ["[ ] 產生路徑盤點完成"], "無表"
+    )
+    assert result[-1] == TEMPLATES[3]
+
+
+@pytest.mark.parametrize("mode", ["positional", "files_flag"])
+def test_set_where_removing_hook_path_withdraws_unfilled(
+    tmp_path, monkeypatch, capsys, mode
+):
+    path = _make_ticket(tmp_path, monkeypatch)
+    _set_where(value=",".join(HOOK_FILES))
+    assert len(_unfilled(_read_fm(path)["acceptance"])) == 4
+    capsys.readouterr()
+    if mode == "positional":
+        _set_where(value="src/a.py")
+    else:
+        _set_where(files="src/a.py")
+    assert _read_fm(path)["acceptance"] == BASE
+    assert "已撤回未填的 hook 驗收範本 4 條" in capsys.readouterr().out
+
+
+def test_withdraw_keeps_rewritten_entry(tmp_path, monkeypatch, capsys):
+    path = _make_ticket(tmp_path, monkeypatch)
+    _set_where(value=",".join(HOOK_FILES))
+    acceptance = _read_fm(path)["acceptance"]
+    acceptance[acceptance.index(TEMPLATES[1])] = REWRITTEN_389
+    _set_ticket(path, acceptance=acceptance)
+    capsys.readouterr()
+    _set_where(value="src/a.py")
+    assert _read_fm(path)["acceptance"] == BASE + [REWRITTEN_389]
+    assert "撤回未填的 hook 驗收範本 3 條" in capsys.readouterr().out
+
+
+def test_set_where_layer_only_keeps_items(tmp_path, monkeypatch, capsys):
+    path = _make_ticket(tmp_path, monkeypatch)
+    _set_where(value=",".join(HOOK_FILES))
+    _set_ticket(path, type="DOC")
+    before = _read_fm(path)["acceptance"]
+    capsys.readouterr()
+    _set_where(layer="Infrastructure")
+    assert _read_fm(path)["acceptance"] == before
+    assert "撤回" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("ticket_type", ["ANA", "DOC"])
+def test_non_applicable_type_agrees_across_create_set_where_gate(
+    tmp_path, monkeypatch, ticket_type
+):
+    path = _make_ticket(tmp_path, monkeypatch)
+    _set_ticket(path, type=ticket_type)
+    _set_where(value=".claude/hooks/foo.py")
+    assert _read_fm(path)["acceptance"] == BASE
+    created, touched = apply_hook_acceptance_template(
+        HOOK_FILES, list(BASE), ticket_type=ticket_type
+    )
+    assert (created, touched) == (BASE, False)
+    assert _gate(BASE, HOOK_FILES, ticket_type) == (False, None)
+
+
+HOOK_DIR_PATHS = [".claude/hooks/hook-dispatch-registry.json", ".claude/hooks/foo.py"]
+
+
+@pytest.mark.parametrize("hook_path", HOOK_DIR_PATHS)
+def test_imp_hook_dir_file_create_adds_templates(tmp_path, monkeypatch, hook_path):
+    created, _ = _run_create_e2e(tmp_path, monkeypatch, hook_path)
+    assert created == BASE + TEMPLATES
+
+
+@pytest.mark.parametrize("hook_path", HOOK_DIR_PATHS)
+def test_imp_hook_dir_file_set_where_agrees_with_gate(tmp_path, monkeypatch, hook_path):
+    path = _make_ticket(tmp_path, monkeypatch)
+    _set_where(value=hook_path)
+    assert _read_fm(path)["acceptance"] == BASE + TEMPLATES
+    assert _gate(BASE, [hook_path])[0] is True
+
+
+def _run_set_how(mode, strategy):
+    args = argparse.Namespace(
+        ticket_id="0.1.0-W1-001", version=None, task_type=None,
+        value=strategy if mode == "positional" else None,
+        strategy=strategy if mode == "flag" else None,
+    )
+    execute_set_how(args, "0.1.0")
+
+
+@pytest.mark.parametrize("mode", ["positional", "flag"])
+def test_set_how_warns_on_bad_inventory_table(tmp_path, monkeypatch, capsys, mode):
+    path = _make_ticket(tmp_path, monkeypatch)
+    _set_ticket(path, where={"files": HOOK_FILES})
+    capsys.readouterr()
+    _run_set_how(mode, INVENTORY_TABLE.replace("| 是 |", "| 部分 |"))
+    assert "[WARNING] 產生路徑盤點表" in capsys.readouterr().err
+
+
+def test_rewritten_without_evidence_still_lists_three_categories():
+    rewritten = [t.split("<待填")[0] + "已填寫" for t in TEMPLATES[:3]]
+    blocked, message = _gate(rewritten, HOOK_FILES)
+    checker = create_mod._load_hook_protection_checker()
+    assert blocked is True
+    for label in checker._CATEGORY_KEYWORDS:
+        assert label in message

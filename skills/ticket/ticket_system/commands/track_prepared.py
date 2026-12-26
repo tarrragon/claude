@@ -46,6 +46,7 @@ from ticket_system.lib.prepared_record import (
     _git,
     compute_fingerprint,
     parse_record,
+    removal_hint,
     validate_record,
 )
 from ticket_system.lib.prepared_state import (
@@ -140,6 +141,10 @@ def _mark(ticket: Dict[str, Any], ticket_path: Path, args: argparse.Namespace) -
     if problems:
         sys.stderr.write(f"[{COMMAND}] 未標記，未過的驗證 {len(problems)} 項：\n")
         sys.stderr.writelines(f"  - {problem}\n" for problem in problems)
+    hint = removal_hint(record, ticket)
+    if hint:
+        sys.stderr.write(f"[{COMMAND}] 提示：{hint}\n")
+    if problems:
         return 1
     if args.dry_run:
         print(f"[OK] {args.ticket_id} 驗證全部通過（--dry-run，未寫入）")

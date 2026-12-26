@@ -596,6 +596,158 @@ class TestUcVerifyWorktreeSsot:
         assert _run_verify(root, "lib") == 0
 
 
+# ---------------------------------------------------------------------------
+# 093：以 git 結構判定 checkout；worktree SSOT 缺失警告、為空中止
+# ---------------------------------------------------------------------------
+_MAIN_SSOT = "## UC-01: 匯入書庫\n\n## UC-02: 匯出書庫\n"
+_WT_ADDED_SSOT = "## UC-01: 匯入書庫\n\n## UC-03: worktree 新增\n"
+_SSOT_REL = "docs/app-use-cases.md"
+
+
+def _write(base, rel, content):
+    path = base / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def _git(directory, *args):
+    subprocess.run(
+        ["git", "-C", str(directory), "-c", "user.name=t", "-c", "user.email=t@t",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+        check=True, capture_output=True,
+    )
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    """拋棄式 git repo（含一個 commit），供 `git worktree add` 使用。"""
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    root = tmp_path / "main"
+    _write(root, _SSOT_REL, _MAIN_SSOT)
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "init")
+    monkeypatch.chdir(tmp_path)
+    return root
+
+
+def _add_worktree(repo, path, ssot):
+    """在 path 建 detached worktree，定義檔改寫為 ssot。"""
+    _git(repo, "worktree", "add", "-q", "--detach", str(path))
+    (path / _SSOT_REL).write_text(ssot, encoding="utf-8")
+    return path
+
+
+class TestUcVerifyWorktreeSsotUnavailable:
+    """worktree 取不到定義檔時警告；定義檔存在而解析為空時中止。"""
+
+    def test_missing_ssot_warns_once_per_root(self, tmp_path, monkeypatch, capsys):
+        root = _setup_project(tmp_path, {
+            ".claude/worktrees/w1/lib/a.dart": "// UC-02\n",
+            ".claude/worktrees/w1/lib/b.dart": "// UC-02\n",
+            ".claude/worktrees/w2/lib/a.dart": "// UC-02\n",
+        })
+        monkeypatch.chdir(tmp_path)
+        for name in ("w1", "w2"):
+            assert _run_verify(root, f".claude/worktrees/{name}/lib") == 0
+            wt_root = tmp_path / ".claude/worktrees" / name
+            assert capsys.readouterr().err.splitlines() == [
+                f"[uc] {wt_root} 沒有 docs/app-use-cases.md，改用主 checkout 的 UC 清單"
+            ]
+
+    @pytest.mark.parametrize("content", ["", "# 尚無 UC\n"])
+    def test_empty_ssot_exit_2_with_path(self, tmp_path, capsys, content):
+        root = _setup_project(tmp_path, {
+            f".claude/worktrees/w1/{_SSOT_REL}": content,
+            ".claude/worktrees/w1/lib/a.dart": "// UC-02\n",
+        })
+        assert _run_verify(root, str(tmp_path / ".claude/worktrees/w1/lib")) == 2
+        ssot = tmp_path / ".claude/worktrees/w1" / _SSOT_REL
+        assert f"錯誤：{ssot} 沒有任何 UC 標題" in capsys.readouterr().err
+
+
+class TestUcVerifyGitStructureWorktree:
+    """.claude/worktrees 以外的同 repo linked worktree 使用自己的定義檔。"""
+
+    def test_sibling_worktree_added_uc_passes(self, tmp_path, repo):
+        wt = _add_worktree(repo, tmp_path / "side", _WT_ADDED_SSOT)
+        _write(wt, "lib/a.dart", "// UC-03\n")
+        assert _run_verify(str(repo), str(wt / "lib")) == 0
+
+    def test_sibling_worktree_main_only_uc_violates(self, tmp_path, repo):
+        """正向對照：主 checkout 才有的編號在該 worktree 內為違規。"""
+        wt = _add_worktree(repo, tmp_path / "side", _WT_ADDED_SSOT)
+        _write(wt, "lib/a.dart", "// UC-02\n")
+        assert _run_verify(str(repo), str(wt / "lib")) == 1
+
+    @pytest.mark.parametrize("location", ["main/.claude/worktrees/w1", "side"])
+    @pytest.mark.parametrize("token, expected", [("UC-03", 0), ("UC-02", 1)])
+    def test_symlink_into_worktree_same_as_real_path(self, tmp_path, repo, location, token, expected):
+        wt = _add_worktree(repo, tmp_path / location, _WT_ADDED_SSOT)
+        _write(wt, "lib/a.dart", f"// {token}\n")
+        (tmp_path / "link").symlink_to(wt / "lib")
+        assert _run_verify(str(repo), str(tmp_path / "link" / "a.dart")) == expected
+        assert _run_verify(str(repo), str(wt / "lib" / "a.dart")) == expected
+
+    def test_other_repo_uses_main_ssot(self, tmp_path, repo):
+        other = tmp_path / "other"
+        _write(other, _SSOT_REL, _WT_ADDED_SSOT)
+        _write(other, "lib/a.dart", "// UC-03\n")
+        _git(other, "init", "-q")
+        assert _run_verify(str(repo), str(other / "lib")) == 1
+
+    @pytest.mark.parametrize("token, expected", [("UC-03", 1), ("UC-02", 0)])
+    def test_other_repo_uses_main_ssot_with_git_dir_set(
+        self, tmp_path, repo, monkeypatch, token, expected,
+    ):
+        """呼叫端帶 GIT_DIR（指向主 repo）時，其他 repo 的檔仍用主集合。"""
+        other = tmp_path / "other"
+        _write(other, _SSOT_REL, _WT_ADDED_SSOT)
+        _write(other, "lib/a.dart", f"// {token}\n")
+        _git(other, "init", "-q")
+        monkeypatch.setenv("GIT_DIR", str(repo / ".git"))
+        assert _run_verify(str(repo), str(other / "lib")) == expected
+
+    def test_project_root_is_worktree_main_file_uses_main_checkout_ssot(self, tmp_path, repo):
+        wt = _add_worktree(repo, tmp_path / "side", _WT_ADDED_SSOT)
+        _write(repo, "lib/a.dart", "// UC-02\n")
+        assert _run_verify(str(wt), str(repo / "lib")) == 0
+
+    def test_project_in_repo_subdirectory_uses_project_ssot(self, tmp_path, repo):
+        project = repo / "sub"
+        _write(project, _SSOT_REL, _WT_ADDED_SSOT)
+        _write(project, "lib/a.dart", "// UC-03\n")
+        assert _run_verify(str(project), str(project / "lib")) == 0
+
+
+class TestUcVerifyEmptyMainSet:
+    """主集合為空：僅當目標用不到主集合且有 worktree 集合可用時照常驗證。"""
+
+    def _root(self, tmp_path, files):
+        files = {f".claude/worktrees/w1/{_SSOT_REL}": _WT_ADDED_SSOT, **files}
+        root = _setup_project(tmp_path, files)
+        (tmp_path / _SSOT_REL).write_text("", encoding="utf-8")
+        return root
+
+    @pytest.mark.parametrize("token, expected", [("UC-03", 0), ("UC-02", 1)])
+    def test_target_in_worktree_with_ssot_verified(self, tmp_path, token, expected):
+        root = self._root(tmp_path, {".claude/worktrees/w1/lib/a.dart": f"// {token}\n"})
+        assert _run_verify(root, str(tmp_path / ".claude/worktrees/w1/lib")) == expected
+
+    @pytest.mark.parametrize("files, target", [
+        ({"lib/a.dart": "// UC-01\n"}, "lib"),
+        ({"docs/spec/a.md": "UC-01\n"}, "docs/spec"),
+        ({}, "empty"),
+    ])
+    def test_main_set_needed_or_unused_exit_2(self, tmp_path, capsys, files, target):
+        root = self._root(tmp_path, files)
+        (tmp_path / "empty").mkdir()
+        assert _run_verify(root, str(tmp_path / target)) == 2
+        assert "合法 UC 白名單為空" in capsys.readouterr().err
+
+
 class TestUcVerifyExternalDualRoot:
     """C2：外接模式交叉案例不豁免，各自根內的豁免保留。"""
 

@@ -593,10 +593,10 @@ TICKET_ID_PATTERN = r"^(\d+\.\d+\.\d+)-W(\d+)-(\d+(?:\.\d+)*)(-[a-z0-9][a-z0-9-]
 
 ```bash
 # 安裝 / 更新 shim（一次安裝 ticket / doc / worktree 三個 shim）
-python3 .claude/scripts/install-skill-clis.py
+uv run --no-project .claude/scripts/install-skill-clis.py
 
 # 檢查是否已 shim 化（exit 0/1）
-python3 .claude/scripts/install-skill-clis.py --check
+uv run --no-project .claude/scripts/install-skill-clis.py --check
 
 # 之後在任何目錄執行
 ticket track summary

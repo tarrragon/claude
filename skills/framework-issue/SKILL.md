@@ -2,7 +2,7 @@
 name: framework-issue
 description: "Manages framework issues on tarrragon/claude: dedup, create, comment-as-section init/update/observe/check, fix-matrix close, folding tickets into issues. Use for: framework issue, 框架 issue, canonical issue, ticket 收束, 跨 consumer 修復追蹤, curator 派發."
 metadata:
-  version: 2.14.2
+  version: 2.14.3
 ---
 
 # Framework Issue
@@ -37,7 +37,7 @@ metadata:
 
 ## 命令總表
 
-全部命令住在 `scripts/`，以 `python3 .claude/skills/framework-issue/scripts/<檔名> ...` 執行。`<issue-ref>` 支援 `owner/repo#N`（限框架 repo）、`#N`、純數字。
+全部命令住在 `scripts/`，以 `uv run --no-project .claude/skills/framework-issue/scripts/<檔名> ...` 執行。`<issue-ref>` 支援 `owner/repo#N`（限框架 repo）、`#N`、純數字。
 
 | 命令 | 檔名 | 用途 |
 |------|------|------|
@@ -49,7 +49,7 @@ metadata:
 | `observe` | `section_comment.py` | 附加觀測 comment；內容檔為空或只有空白時拒絕（exit 3，不送出） |
 | `show` | `section_comment.py` | 以 body 索引為入口，區分區段與觀測流 |
 | `check` | `section_comment.py` | 三項警訊：當前結論落後最新觀測（主）、comment 數、索引一致性 |
-| `todo` | `section_comment.py` | 唯讀，跨 open issue 聚合「待辦與來源*」表格列；預設本 consumer 擁有的 open issue，`--all`／`--issue N` 改範圍，`--status`／`--stage`／`--priority`／`--consumer`／`--json` 可用 |
+| `todo` | `section_comment.py` | 唯讀，跨 open issue 聚合「待辦與來源*」表格列；預設本 consumer 擁有的 open issue，`--all`／`--issue N` 改範圍，`--status`／`--stage`／`--priority`／`--consumer`／`--json` 可用。`--rebuild-pending`（與 `--all`／`--issue` 互斥）不屬唯讀：讀擁有登記檔內各 issue 的待辦區段，重建本機待處理登記檔（損毀檔保留為 `.corrupt`，不寫 GitHub）；缺擁有登記檔時先執行 `rebuild-owned` |
 | `rebuild-owned` | `rebuild_owned.py` | 明示重建本專案的擁有登記檔：以 owner 前綴（預設專案目錄名）搜尋 GitHub、驗證區段 owner、整份覆寫登記檔，查無時寫入空清單。送出前列出將送出的資料，`--dry-run` 只列不送。登記檔位於主 repo 的 `.claude/state/framework-issue-owned.json`（在 worktree 內執行也寫到主 repo）。SessionStart 檢查只讀登記檔、只查其中的 issue 編號，不送專案名，缺檔時不發 gh 命令；新 clone 或既有擁有區段要靠本命令補登，這是唯一會把專案目錄名送到 GitHub 的命令 |
 | `create` | `create_issue.py` | 建 issue，body 自動附環境資訊（OS、Claude Code、Python、框架版本） |
 | `list` | `list_issues.py` | 列 issue，`--search` 作粗篩 |

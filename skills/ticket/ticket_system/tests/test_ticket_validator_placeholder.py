@@ -7,14 +7,41 @@ W17-032：修復 _is_placeholder 誤判含 HTML 註解但有實質內容的 sect
 - HTML 註解本身不算內容；剝除後若仍有實質文字，section 視為已填寫。
 - 既有佔位符偵測（空白、(pending)/TBD/TODO/N/A、（待填寫：...）、純 HTML 註解）須保留。
 """
+import sys
+
 import pytest
 
 from ticket_system.lib.ticket_validator import (
+    _detect_self_check_subsection,
     _is_placeholder,
     validate_execution_log,
     validate_execution_log_by_type,
     validate_self_check_subsection,
 )
+
+
+class TestFencedH2DoesNotTruncateSection:
+    """code fence 內的 `## ` 行不是章節邊界。"""
+
+    _BODY = "## Solution\n\n```markdown\n## 範例\n```\n\n### 自檢結果\n- [x] 已檢視\n"
+
+    def test_self_check_after_fenced_h2_passes(self):
+        assert validate_self_check_subsection("IMP", self._BODY) == (True, None)
+
+    def test_self_check_fallback_after_fenced_h2_passes(self, monkeypatch):
+        monkeypatch.setitem(
+            sys.modules, "acceptance_checkers.self_check_visibility_checker", None
+        )
+        assert _detect_self_check_subsection(self._BODY) is True
+        assert _detect_self_check_subsection("## Solution\n只有摘要\n") is False
+
+    def test_fenced_heading_is_not_taken_as_required_section(self):
+        body = "## Notes\n```\n## Test Results\nok\n```\n"
+        assert validate_execution_log_by_type("IMP", body) == (False, ["Test Results"])
+
+    def test_content_after_fenced_h2_counts_as_filled(self):
+        body = "## Test Results\n<!-- 必填 -->\n```\n## 範例\n```\n12 passed\n"
+        assert validate_execution_log_by_type("IMP", body) == (True, [])
 
 
 class TestIsPlaceholderHtmlComment:

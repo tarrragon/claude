@@ -18,12 +18,21 @@ Consequence:
 
 Action:
   在後續事件讀取 transcript 自上次位置之後新增的完整行，挑出
-  hook_non_blocking_error，以 additionalContext 告知模型 hook 檔名、事件與
-  一行摘要；同時每筆寫一行紀錄到 hook-logs/_nonblocking_errors/<session>.jsonl，
-  供 `ticket track hook-liveness` 統計。
+  hook_non_blocking_error 與逾時（hook_cancelled 且 timedOut 為 true），以
+  additionalContext 告知模型 hook 檔名、事件與一行摘要；同時每筆寫一行紀錄到
+  hook-logs/_nonblocking_errors/<session>.jsonl，供 `ticket track hook-liveness`
+  統計。
 
-  - 增量讀取：state 記 {offset, recent_uuids}，只讀 offset 之後的完整行；
-    檔案變短（offset 超過檔案大小）時從頭讀，以 recent_uuids 去重。
+  - 逾時紀錄的 command 欄有兩種形狀：註冊命令原文（含 .py），以及
+    「command hook 12」這種沒有檔名的文字；取不到檔名時以 command 原文代替。
+  - 讀取來源：payload 的 transcript_path；payload 不是代理人環境時，另讀
+    <transcript 去副檔名>/subagents/agent-*.jsonl 中修改時間不早於 last_scan 者。
+    代理人環境不讀該目錄，也不更新 last_scan。
+  - 增量讀取：state 記 {offsets: {檔案路徑: offset}, last_scan, recent_uuids}，
+    只讀 offset 之後的完整行；檔案變短（offset 超過檔案大小）時從頭讀，以
+    recent_uuids（跨檔共用）去重。舊格式的單一 offset 視為 transcript_path 的。
+  - 並行：state 不加鎖，重疊的呼叫可能重送同一筆提醒、重複寫紀錄（後果只是
+    多一則訊息；hook-liveness 以 uuid 去重）。
   - 註冊事件：UserPromptSubmit（回合起點，涵蓋 SessionStart 與上回合 Stop
     的錯誤）與 PostToolUse（回合中，涵蓋 PreToolUse／PostToolUse 的錯誤）。
     不註冊 PreToolUse：PostToolUse 已在下一個工具前送達，再加 PreToolUse
@@ -49,6 +58,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -56,10 +66,14 @@ from typing import List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lib import emit_hook_output, run_hook_safely  # noqa: E402
 from lib.hook_base import get_shared_state_root  # noqa: E402
+from lib.hook_io import is_subagent_environment  # noqa: E402
 
 HOOK_NAME = "hook-nonblocking-error-relay"
-ATTACHMENT_TYPE = "hook_non_blocking_error"
-ATTACHMENT_MARKER = ATTACHMENT_TYPE.encode("utf-8")
+ERROR_TYPE = "hook_non_blocking_error"
+CANCELLED_TYPE = "hook_cancelled"
+ATTACHMENT_MARKERS = (ERROR_TYPE.encode("utf-8"), CANCELLED_TYPE.encode("utf-8"))
+KIND_ERROR = "error"
+KIND_TIMEOUT = "timeout"
 # runtime 寫入 stderr 欄位時一律加此前綴；hook 無 stderr 時其後接 NO_STDERR_MARK
 RUNTIME_STDERR_PREFIX = "Failed with non-blocking status code:"
 NO_STDERR_MARK = "No stderr output"
@@ -135,6 +149,15 @@ def extract_hook_file(command: str) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 
+def _is_relayable(attachment: object) -> bool:
+    """非阻擋錯誤，或逾時造成的取消（其他原因的取消不收）。"""
+    if not isinstance(attachment, dict):
+        return False
+    if attachment.get("type") == ERROR_TYPE:
+        return True
+    return attachment.get("type") == CANCELLED_TYPE and attachment.get("timedOut") is True
+
+
 def read_new_errors(transcript: Path, offset: int) -> Tuple[List[dict], int]:
     """讀 offset 之後的完整行，回傳 (錯誤 entry 清單, 新 offset)。
 
@@ -153,16 +176,61 @@ def read_new_errors(transcript: Path, offset: int) -> Tuple[List[dict], int]:
     complete = chunk[: last_newline + 1]
     errors: List[dict] = []
     for raw in complete.split(b"\n"):
-        if ATTACHMENT_MARKER not in raw:
+        if not any(marker in raw for marker in ATTACHMENT_MARKERS):
             continue
         try:
             entry = json.loads(raw)
         except (json.JSONDecodeError, UnicodeDecodeError):
             continue  # 非 JSON 行不屬於本 hook 要找的 attachment，略過
         attachment = entry.get("attachment") if isinstance(entry, dict) else None
-        if isinstance(attachment, dict) and attachment.get("type") == ATTACHMENT_TYPE:
+        if _is_relayable(attachment):
             errors.append(entry)
     return errors, offset + len(complete)
+
+
+def _changed_agent_files(transcript: Path, last_scan: float) -> Tuple[List[Path], bool]:
+    """回傳 (修改時間不早於 last_scan 的代理人檔, 是否全部都判讀得到)。"""
+    changed: List[Path] = []
+    complete = True
+    for path in sorted((transcript.with_suffix("") / "subagents").glob("agent-*.jsonl")):
+        try:
+            if path.stat().st_mtime >= last_scan:
+                changed.append(path)
+        except OSError as exc:
+            _warn(f"代理人檔無法讀取，下次再試: {path.name}: {exc}")
+            complete = False
+    return changed, complete
+
+
+def _read_sources(
+    transcript: Path, offsets: dict, last_scan: float, include_agents: bool
+) -> Tuple[List[Tuple[dict, str]], float]:
+    """讀主 transcript 與代理人檔，就地更新 offsets。
+
+    回傳 ((entry, 代理人檔名；主 transcript 為空字串) 清單, 新的 last_scan)。
+    有代理人檔讀不到時保留舊 last_scan，下次仍會開啟它。
+    """
+    scan_started = time.time()
+    agent_files, complete = (
+        _changed_agent_files(transcript, last_scan) if include_agents else ([], False)
+    )
+    found: List[Tuple[dict, str]] = []
+    for path in [transcript] + agent_files:
+        key = str(path)
+        offset = offsets.get(key, 0)
+        if not isinstance(offset, int) or offset < 0:
+            offset = 0
+        try:
+            entries, offsets[key] = read_new_errors(path, offset)
+        except OSError as exc:
+            if path == transcript:
+                raise
+            _warn(f"代理人檔無法讀取，下次再試: {path.name}: {exc}")
+            complete = False
+            continue
+        agent_file = "" if path == transcript else path.name
+        found.extend((entry, agent_file) for entry in entries)
+    return found, scan_started if complete else last_scan
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +239,21 @@ def read_new_errors(transcript: Path, offset: int) -> Tuple[List[dict], int]:
 
 
 def _empty_state() -> dict:
-    return {"offset": 0, "recent_uuids": []}
+    return {"offsets": {}, "last_scan": 0, "recent_uuids": []}
+
+
+def _parse_state(state: dict, transcript_key: str) -> Tuple[dict, float, list]:
+    """取出 (offsets, last_scan, recent_uuids)；舊格式的 offset 屬於 transcript_path。"""
+    offsets = state.get("offsets")
+    if not isinstance(offsets, dict):
+        offsets = {transcript_key: state["offset"]} if "offset" in state else {}
+    last_scan = state.get("last_scan", 0)
+    if not isinstance(last_scan, (int, float)):
+        last_scan = 0
+    recent = state.get("recent_uuids", [])
+    if not isinstance(recent, list):
+        recent = []
+    return dict(offsets), last_scan, recent
 
 
 def load_state(path: Path) -> dict:
@@ -203,14 +285,25 @@ def save_state(path: Path, state: dict) -> None:
         raise
 
 
-def _to_record(entry: dict, session_id: str) -> dict:
+def _to_record(entry: dict, session_id: str, agent_file: str) -> dict:
     att = entry["attachment"]
+    command = att.get("command", "")
+    if att.get("type") == CANCELLED_TYPE:
+        kind = KIND_TIMEOUT
+        fallback = command or att.get("hookName", "")
+        summary = f"逾時（{att.get('timeoutMs')} 毫秒）"
+    else:
+        kind = KIND_ERROR
+        fallback = att.get("hookName", "")
+        summary = summarize_output(att.get("stderr", ""), att.get("stdout", ""))
     return {
-        "hook_file": extract_hook_file(att.get("command", "")) or att.get("hookName", ""),
+        "kind": kind,
+        "agent_file": agent_file,
+        "hook_file": extract_hook_file(command) or fallback,
         "hook_name": att.get("hookName", ""),
         "hook_event": att.get("hookEvent", ""),
         "exit_code": att.get("exitCode"),
-        "summary": summarize_output(att.get("stderr", ""), att.get("stdout", "")),
+        "summary": summary,
         "uuid": entry.get("uuid", ""),
         "session_id": session_id,
         "ts": datetime.now().isoformat(timespec="seconds"),
@@ -224,16 +317,32 @@ def append_records(path: Path, records: List[dict]) -> None:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
-def format_reminder(records: List[dict]) -> str:
-    lines = [
-        f"[{HOOK_NAME}] runtime 記錄到 {len(records)} 筆 hook 非阻擋錯誤"
-        "（exit 非 0 非 2：runtime 只寫進 transcript、不送模型，工具照常執行，"
-        "該 hook 這次沒有發揮作用）："
-    ]
-    for rec in records[:MAX_LISTED_ERRORS]:
-        lines.append(
-            f"- {rec['hook_file']}（{rec['hook_name']}，exit {rec['exit_code']}）：{rec['summary']}"
+def _format_header(records: List[dict]) -> str:
+    timeouts = sum(1 for rec in records if rec["kind"] == KIND_TIMEOUT)
+    errors = len(records) - timeouts
+    parts = []
+    if errors:
+        parts.append(
+            f"{errors} 筆 hook 非阻擋錯誤"
+            "（exit 非 0 非 2：runtime 只寫進 transcript、不送模型，工具照常執行，"
+            "該 hook 這次沒有發揮作用）"
         )
+    if timeouts:
+        parts.append(f"{timeouts} 筆 hook 逾時（runtime 終止該 hook，輸出沒有送達）")
+    return f"[{HOOK_NAME}] runtime 記錄到 {'、'.join(parts)}："
+
+
+def _format_row(rec: dict) -> str:
+    status = "" if rec["kind"] == KIND_TIMEOUT else f"，exit {rec['exit_code']}"
+    row = f"- {rec['hook_file']}（{rec['hook_name']}{status}）：{rec['summary']}"
+    if rec["agent_file"]:
+        row += f"［代理人檔 {rec['agent_file']}］"
+    return row
+
+
+def format_reminder(records: List[dict]) -> str:
+    lines = [_format_header(records)]
+    lines.extend(_format_row(rec) for rec in records[:MAX_LISTED_ERRORS])
     remaining = len(records) - MAX_LISTED_ERRORS
     if remaining > 0:
         lines.append(f"- 另有 {remaining} 筆未列出")
@@ -265,25 +374,23 @@ def relay(payload: dict) -> Optional[str]:
         return None
 
     state_path = _state_dir() / f"{session_id}.json"
-    state = load_state(state_path)
-    offset = state.get("offset", 0)
-    recent = state.get("recent_uuids", [])
-    if not isinstance(offset, int) or offset < 0:
-        offset = 0
-    if not isinstance(recent, list):
-        recent = []
-
-    errors, new_offset = read_new_errors(transcript, offset)
+    offsets, last_scan, recent = _parse_state(load_state(state_path), str(transcript))
+    found, last_scan = _read_sources(
+        transcript, offsets, last_scan, not is_subagent_environment(payload)
+    )
     seen = set(recent)
-    fresh = [e for e in errors if e.get("uuid") not in seen]
+    fresh = [(e, agent) for e, agent in found if e.get("uuid") not in seen]
 
     # 先寫 state：state 無法保存時不送提醒，避免每個事件重複同一批錯誤
-    recent = (recent + [e.get("uuid", "") for e in fresh])[-RECENT_UUID_LIMIT:]
-    save_state(state_path, {"offset": new_offset, "recent_uuids": recent})
+    recent = (recent + [e.get("uuid", "") for e, _ in fresh])[-RECENT_UUID_LIMIT:]
+    save_state(
+        state_path,
+        {"offsets": offsets, "last_scan": last_scan, "recent_uuids": recent},
+    )
 
     if not fresh:
         return None
-    records = [_to_record(e, session_id) for e in fresh]
+    records = [_to_record(e, session_id, agent) for e, agent in fresh]
     try:
         append_records(_records_dir() / f"{session_id}.jsonl", records)
     except OSError as exc:

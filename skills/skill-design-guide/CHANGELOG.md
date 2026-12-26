@@ -12,6 +12,10 @@
 前三次的同型缺陷。**這一項檢查是壓縮專用的**：既有的「同一件事寫了幾種形式」對展開有鑑別力，
 對壓縮沒有——壓縮的產物只有一種形式，它只是錯的。
 
+**Version**: 1.30.2（2026-12-26）— 本版變更：
+
+- **發版時一次取號**：變更片段可用 `skill:`／`skill-level:` 行標明影響的 skill，`changelog-assemble` 在發版時為每個被標明的 skill 進一號、寫 CHANGELOG 首條、同步全部版號住址；執行期不再改版號檔。組裝命令新增必填參數 `--since <上一版發版 tag>`，改過而未標明的 skill 會讓組裝以 1 結束並列名。
+
 **Version**: 1.30.1（2026-12-05）— `references/writing-the-body.md` 引用 `lib/tests/test_skill_version_diff.py` 的那一行加 `skill-residue-exempt` 標記：路徑相對於 `.claude/`、檔案存在，推送前殘留檢查以專案根解析而誤判。內容不變。
 
 **Version**: 1.30.0 — `writing-the-body.md`〈版號規則：合併時才取號〉補外部格式一段：只有頂層 `version:`、沒有 `metadata.version` 的 skill（發佈庫裡第三方維護者，例如 impeccable）以頂層欄位為權威，版號一致性檢查不比對衍生住址、不要求 CHANGELOG；兩者皆無仍算缺權威，有 `metadata.version` 而缺 CHANGELOG 仍紅燈；不要為消紅燈在這種 skill 補 `metadata.version` 或 CHANGELOG。

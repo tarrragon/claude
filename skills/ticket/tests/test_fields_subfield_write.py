@@ -144,7 +144,7 @@ def _create_ticket_file(tmp_path, ticket_id, version, **extra_fields):
         "id": ticket_id,
         "title": "Test",
         "type": "IMP",
-        "status": "in_progress",
+        "status": "pending",
         "version": version,
         "wave": 1,
         "priority": "P2",

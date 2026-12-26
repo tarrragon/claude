@@ -34,9 +34,11 @@ from ticket_system.lib.audit_version import (
     detect_mismatches,
     detect_duplicates,
     detect_orphan_references,
+    detect_stale_blocked,
     VersionMismatch,
     DuplicateTicket,
     OrphanReference,
+    StaleBlocked,
 )
 from ticket_system.lib.messages import format_error, format_info
 from ticket_system.lib.ui_constants import SEPARATOR_CHAR, SEPARATOR_WIDTH
@@ -54,11 +56,24 @@ def _format_separator() -> str:
     return SEPARATOR_CHAR * SEPARATOR_WIDTH
 
 
+def _format_stale_blocked_section(stale_blocked: List[StaleBlocked]) -> List[str]:
+    """格式化殘留 blocked 小節"""
+    lines = [AuditVersionMessages.SECTION_STALE_BLOCKED, ""]
+    for item in stale_blocked:
+        lines.append(AuditVersionMessages.STALE_BLOCKED_ITEM.format(
+            ticket_id=item.ticket_id, blocked_by=item.blocked_by,
+        ))
+        lines.append(AuditVersionMessages.STALE_BLOCKED_FILE.format(file_path=item.file_path))
+        lines.append("")
+    return lines
+
+
 def _format_version_audit_report(
     mismatches: List[VersionMismatch],
     duplicates: List[DuplicateTicket],
     total_tickets: int,
     orphans: List[OrphanReference] = None,
+    stale_blocked: List[StaleBlocked] = None,
 ) -> str:
     """
     格式化版本審計報告
@@ -69,10 +84,13 @@ def _format_version_audit_report(
         total_tickets: 掃描的總 Ticket 數
         orphans: 發現的孤兒引用清單（source_ticket 未被父票 spawned_tickets 回列）
 
+        stale_blocked: 前驅皆已結案仍為 blocked 的 Ticket 清單
+
     Returns:
         格式化後的報告字串
     """
     orphans = orphans or []
+    stale_blocked = stale_blocked or []
     lines = []
     separator = _format_separator()
 
@@ -83,7 +101,7 @@ def _format_version_audit_report(
     lines.append("")
 
     # 統計摘要
-    issue_count = len(mismatches) + len(duplicates) + len(orphans)
+    issue_count = len(mismatches) + len(duplicates) + len(orphans) + len(stale_blocked)
     if issue_count == 0:
         lines.append(AuditVersionMessages.AUDIT_PASSED.format(total=total_tickets))
         lines.append("")
@@ -161,6 +179,9 @@ def _format_version_audit_report(
                     child_id=orphan.child_ticket_id,
                 ))
             lines.append("")
+
+    if stale_blocked:
+        lines.extend(_format_stale_blocked_section(stale_blocked))
 
     # 結論
     lines.append(separator)
@@ -292,13 +313,15 @@ def execute_audit_version(args: argparse.Namespace, version: str) -> int:
         else:
             tickets = all_tickets
 
-        # 偵測不一致、重複和孤兒引用
+        # 偵測不一致、重複、孤兒引用和殘留 blocked
         mismatches = detect_mismatches(tickets)
         duplicates = detect_duplicates(tickets)
         orphans = detect_orphan_references(tickets)
+        stale_blocked = detect_stale_blocked(tickets)
 
         # 輸出報告
-        report = _format_version_audit_report(mismatches, duplicates, len(tickets), orphans)
+        report = _format_version_audit_report(
+            mismatches, duplicates, len(tickets), orphans, stale_blocked)
         print(report)
 
         # 如果有問題且指定了 --fix，進行修復
@@ -322,8 +345,8 @@ def execute_audit_version(args: argparse.Namespace, version: str) -> int:
             print("")
             print(AuditVersionMessages.FIX_COMPLETED)
 
-        # 檢查結果（孤兒引用無自動修復，僅列入結果判定）
-        if mismatches or duplicates or orphans:
+        # 檢查結果（孤兒引用與殘留 blocked 無自動修復，僅列入結果判定）
+        if mismatches or duplicates or orphans or stale_blocked:
             return 1
         else:
             return 0

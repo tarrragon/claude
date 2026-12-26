@@ -8,6 +8,7 @@
 // - statusColor.ts：五種狀態（輪到誰處理）的判定與顏色
 // - continuity.ts：各線接續狀態（line_status 工具）：來源紀錄解析、接續狀態判定、過期偵測與輸出文字
 // - waiting.ts：等用戶偵測（S1 票面標記、S2 session 等待中、S3 佇列行註記）與佇列票狀態的組成，看板與 line_status 共用
+// - verdict.ts：各線的結論狀態、顯示文字與「要你動手」摘要行，看板與 line_status 共用
 // - userTodos.ts：協調票的用戶待辦行與完成行配對、「用戶待辦」群組的各行
 // - contextUsage.ts：各 session 的 context 用量檔（session.measure 寫入）：何時寫、路徑、記錄內容
 // - resumeNotice.ts：線 session 在 /compact、/clear 後恢復開工的判定、通知對象、通知文字與用量檔 phase
@@ -23,6 +24,7 @@ export * from './layout'
 export * from './statusColor'
 export * from './continuity'
 export * from './waiting'
+export * from './verdict'
 export * from './userTodos'
 export * from './contextUsage'
 export * from './resumeNotice'

@@ -10,8 +10,12 @@ variable-count-literal-guard-hook 測試套件
 
 import importlib.util
 import json
+import logging
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 hooks_path = Path(__file__).parent.parent
 hook_file = hooks_path / "variable-count-literal-guard-hook.py"
@@ -216,6 +220,71 @@ def test_scenario_non_bash_tool_skipped(capsys):
     assert rc == 0
     output = json.loads(captured.out)
     assert "additionalContext" not in output["hookSpecificOutput"]
+
+
+# ----------------------------------------------------------------------------
+# 合併 commit 取檔與新增行（真實 git repo）
+# ----------------------------------------------------------------------------
+
+MERGE_FILES = {".claude/rules/a.md": "甲\n乙\n丙\n", "CHANGELOG.md": "log\n"}
+
+
+def _git(repo, *args):
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
+         "-c", "commit.gpgsign=false", *args],
+        check=True, capture_output=True,
+    )
+
+
+def _build_repo(repo, files, as_merge):
+    """同一批變更以一般 commit 或合併 commit（merge --no-commit 加 commit）進入 HEAD。"""
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "seed.txt").write_text("seed\n", encoding="utf-8")
+    _git(repo, "add", "seed.txt")
+    _git(repo, "commit", "-q", "-m", "seed")
+    if as_merge:
+        _git(repo, "checkout", "-q", "-b", "wt")
+    for rel, content in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        _git(repo, "add", "--", rel)
+    _git(repo, "commit", "-q", "-m", "change")
+    if as_merge:
+        _git(repo, "checkout", "-q", "main")
+        _git(repo, "merge", "-q", "--no-ff", "--no-commit", "wt")
+        _git(repo, "commit", "-q", "-m", "merge wt")
+    return repo
+
+
+@pytest.mark.parametrize("as_merge", [False, True], ids=["ordinary", "merge"])
+def test_commit_files_and_added_lines_same_for_merge_and_ordinary(tmp_path, as_merge):
+    repo = _build_repo(tmp_path / "r", MERGE_FILES, as_merge)
+    logger = logging.getLogger("t")
+    assert sorted(hook.get_commit_files(repo, logger)) == sorted(MERGE_FILES)
+    assert hook.get_added_lines(repo, ".claude/rules/a.md", logger) == [
+        (1, "甲"), (2, "乙"), (3, "丙")]
+
+
+def test_merge_commit_added_line_numbers_in_existing_file(tmp_path):
+    """合併帶入既有檔案中段的新增行，行號為合併後新檔行號。"""
+    repo = _build_repo(tmp_path / "r", {"doc.md": "a\nb\nc\n"}, False)
+    _git(repo, "checkout", "-q", "-b", "wt2")
+    (repo / "doc.md").write_text("a\nb\n新增\nc\n末尾\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "branch")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "wt2")
+    assert hook.get_added_lines(repo, "doc.md", logging.getLogger("t")) == [
+        (3, "新增"), (5, "末尾")]
+
+
+def test_git_failure_returns_none_or_empty_and_warns(tmp_path, caplog):
+    logger = logging.getLogger("t")
+    assert hook.get_commit_files(tmp_path, logger) is None
+    assert hook.get_added_lines(tmp_path, "doc.md", logger) == []
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 2
 
 
 def test_scenario_non_commit_command_skipped(capsys):

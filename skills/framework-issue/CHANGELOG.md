@@ -2,6 +2,15 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 2.14.3（2026-12-26）— 本版變更：
+
+- SessionStart 的 sync 排除檢查與 todo 待處理通報，讀取或掃描失敗時改以 stderr 與 additionalContext 說明「這次沒有完成檢查」，不再與「沒有問題」同樣沉默；結束碼維持 0。
+- `section_comment.py todo` 新增 `--rebuild-pending`：由擁有 issue 的待辦區段重建本機待處理登記檔，損毀檔保留為 `.corrupt`。
+- **framework-issue 拒絕空內容寫入、不再把已註冊旗標當關鍵字**：`update` 的內容檔、`init` 任一區段內容為空或只有空白時以 3 結束，不呼叫 GitHub（`init` 一則都不建立）。`--keywords`／`--dedup-keywords` 後接本 CLI 任一已註冊旗標時不再當成關鍵字搜尋，由 argparse 判定（`dedup` 後接 `todo` 的旗標以 2 結束）。
+- 修正：同一 owner 的第二個區段寫入後，第一個區段的待裁列不再從本機登記檔消失；登記檔項目新增 `comment_id`，`schema_version` 不變。
+- **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
+- **framework-issue 在 Git Bash 下拒絕被改寫的參數（Windows 未驗證）**：參數以含 `git` 目錄的 Windows 路徑開頭（以 `/` 開頭的文字被 Git Bash 改寫後的形狀）時，CLI 以 1 結束、不呼叫 `gh`。`--content-file`、`--sections-file`、`--todolist`、`--state` 的值不比對；沒有 `MSYSTEM` 的環境不受影響。文字本身就以這類路徑開頭時，在命令前加 `MSYS_NO_PATHCONV=1` 重跑。成因與缺口見 `.claude/scripts/WINDOWS-NOTES.md`（tarrragon/claude#184）。
+
 **Version**: 2.14.2（2026-12-23）— `references/escalation-flow.md`〈角色：主控方與 consumer〉的判定改為 `CLAUDE.md` 第一行的機器標記（常數 `MASTER_ROLE_MARKER`，定義在 `.claude/lib/framework_role.py`），散文宣告不再決定角色。
 
 **Version**: 2.14.1（2026-12-22）— `scripts/owned_issues_registry.py` 與 `scripts/todo_pending_registry.py` 寫入登記檔前，先把檔名與寫入前後雜湊記到 `.claude/logs/state-writes.jsonl`，供合併閘門判定變動來源（tarrragon/claude#54）。登記失敗只寫 stderr，不影響原寫入；命令與輸出不變。需要同版框架 lib（`state_write_ledger`），只同步本 skill 而 lib 較舊時匯入會失敗。

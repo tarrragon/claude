@@ -75,6 +75,16 @@
         ]
       },
       {
+        "matcher": "mcp__github__issue_write|mcp__github__add_issue_comment|mcp__github__update_issue_comment|mcp__github__sub_issue_write|mcp__github__update_issue_status|mcp__github__assign_copilot_to_issue",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/skills/teaching-sync/hooks/blog-issue-write-guard-hook.py",
+            "timeout": 30
+          }
+        ]
+      },
+      {
         "matcher": "Read",
         "hooks": [
           {
@@ -390,7 +400,7 @@
           },
           {
             "type": "command",
-            "command": "python3 $CLAUDE_PROJECT_DIR/.claude/hooks/agent-definition-standard-check-hook.py"
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/agent-definition-standard-check-hook.py"
           },
           {
             "type": "command",
@@ -510,7 +520,7 @@
           },
           {
             "type": "command",
-            "command": "python3 $CLAUDE_PROJECT_DIR/.claude/hooks/hook-liveness-summary-hook.py",
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/hook-liveness-summary-hook.py",
             "timeout": 30
           },
           {
@@ -545,6 +555,15 @@
           {
             "type": "command",
             "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/skill-residue-check-hook.py"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/skills/worktree/hooks/merge-gate-paused-reminder-hook.py",
+            "timeout": 30
           }
         ]
       },
@@ -809,61 +828,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/command-entrance-gate-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/prompt-submit-hook.py"
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/language-guard-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/skills/ticket/hooks/handoff-prompt-reminder-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/parallel-suggestion-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-stall-reminder-hook.py"
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/process-skip-guard-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-count-guard-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/auq-option-pattern-detector-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/skills/wrap-decision/hooks/wrap-decision-tripwire-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/session-registry-heartbeat-hook.py",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/hook-nonblocking-error-relay-hook.py",
-            "timeout": 30
+            "command": "uv run --quiet $CLAUDE_PROJECT_DIR/.claude/hooks/hook-dispatcher.py --group UserPromptSubmit",
+            "timeout": 140
           }
         ]
       }

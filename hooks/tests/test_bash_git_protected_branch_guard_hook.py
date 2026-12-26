@@ -996,20 +996,20 @@ class TestShellExpansionFailClosed:
     def test_host_repo_shell_expansion_target_documented_residual(
         self, monkeypatch, capsys, tmp_path
     ):
-        """已知殘留限制（非 bug）：即使變數實際展開後等於本專案路徑，hook
-        無法在 PreToolUse 時機得知這件事（os.environ 不含 Bash 工具持久 shell
-        的變數賦值），仍會 fail-closed。此測試記錄該限制存在，而非驗證
-        「不受影響」——見 ticket Solution「殘留清單」。
+        """同命令以字面值賦值一次的變數目標依賦值結果判定（3.11.0-W1-812）。
+
+        指向本專案時放行；跨 Bash 呼叫的變數（命令內無賦值）仍 fail-closed。
         """
-        host_root = str(hook_module.get_project_root())
-        command = f'T={host_root}; git -C $T commit -m "msg"'
+        host = tmp_path / "host"
+        host.mkdir()
+        _init_git_repo(host)
+        monkeypatch.setattr(hook_module, "get_project_root", lambda: host)
+        command = f'T={host}; git -C $T commit -m "msg"'
         exit_code, out = _run_main(
             monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": command}}
         )
         assert exit_code == 0
-        # 即使 $T 語意上等於 host_root，字面字串仍含 '$'，一律 fail-closed。
-        payload = json.loads(out)
-        assert payload["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert out.strip() == ""
 
     def test_variable_in_commit_message_not_c_target_unaffected(
         self, monkeypatch, capsys, tmp_path
@@ -1024,6 +1024,123 @@ class TestShellExpansionFailClosed:
         )
         assert exit_code == 0
         assert out.strip() == ""
+
+
+# ============================================================================
+# 3.11.0-W1-812：同命令字面賦值解析目標 repo
+# ============================================================================
+
+
+class TestLiteralAssignmentTarget:
+    @pytest.fixture
+    def repos(self, monkeypatch, tmp_path):
+        made = {}
+        for name, branch in (("host", "main"), ("feat", "feat/x"), ("other", "main")):
+            repo = tmp_path / name
+            repo.mkdir()
+            _init_git_repo(repo, branch=branch)
+            made[name] = repo
+        monkeypatch.setattr(hook_module, "get_project_root", lambda: made["host"])
+        made["tmp"] = tmp_path
+        return made
+
+    def _reason(self, monkeypatch, capsys, command: str, repos):
+        """回傳 deny 理由；放行時回傳 None。"""
+        command = command.format(**{k: str(v) for k, v in repos.items()})
+        exit_code, out = _run_main(
+            monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": command}}
+        )
+        assert exit_code == 0
+        if not out.strip():
+            return None
+        hso = json.loads(out)["hookSpecificOutput"]
+        assert hso["permissionDecision"] == "deny"
+        return hso["permissionDecisionReason"]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "W={feat}; git -C $W commit -m x",
+            "W={feat}; git -C ${{W}} commit -m x",
+            'W="{feat}"; git -C "$W" commit -m x',
+            "W={feat}; (cd $W && git commit -m x)",
+            'W={feat}; (cd "$W" && git commit -m x)',
+            "M={tmp}; W=$M/feat; git -C $W commit -m x",
+            "W={feat}; git -C $W add a.py && git -C $W commit -m x",
+        ],
+    )
+    def test_feature_branch_target_allowed(self, monkeypatch, capsys, repos, command):
+        assert self._reason(monkeypatch, capsys, command, repos) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "W={other}; git -C $W commit -m x",
+            "W={other}; (cd $W && git commit -m x)",
+        ],
+    )
+    def test_protected_branch_target_denied_as_protected(
+        self, monkeypatch, capsys, repos, command
+    ):
+        _stage_file(repos["other"], "a.py")
+        reason = self._reason(monkeypatch, capsys, command, repos)
+        assert "保護分支寫入被阻止（跨專案" in reason
+        assert "a.py" in reason
+        assert "無法靜態解析" not in reason
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "W={other}; git -C $W add a.py && git -C $W commit -m x",
+            "W={other}; git -C ${{W}} add a.py && git -C $W commit -m x",
+            "W={other}; git -C {other} add a.py && git -C $W commit -m x",
+        ],
+    )
+    def test_add_in_same_command_still_counted(self, monkeypatch, capsys, repos, command):
+        reason = self._reason(monkeypatch, capsys, command, repos)
+        assert "a.py" in reason
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git -C $W commit -m x",
+            "W={feat}; W={other}; git -C $W commit -m x",
+            "W=$(echo {feat}); git -C $W commit -m x",
+            "git -C $W commit -m x; W={feat}",
+            "false || W={feat}; git -C $W commit -m x",
+            "for W in {feat}; do git -C $W commit -m x; done",
+            "export W={feat}; git -C $W commit -m x",
+            "W={feat} git -C $W commit -m x",
+            "W={feat}; bash -c 'git -C $W commit -m x'",
+            "W={tmp}/absent; git -C $W commit -m x",
+            "W=feat; git -C $W commit -m x",
+            "W={feat}; git -C $W -C {other} commit -m x",
+            "W={feat}; git -C $W --git-dir={other}/.git commit -m x",
+            "W={feat}; (cd $W && git --work-tree {other} --git-dir {other}/.git commit -m x)",
+            "ln -s {other} {tmp}/late; W={tmp}/late; git -C $W commit -m x",
+        ],
+    )
+    def test_uncertain_value_keeps_blocking(self, monkeypatch, capsys, repos, command):
+        reason = self._reason(monkeypatch, capsys, command, repos)
+        assert "無法靜態解析" in reason
+
+    def test_existing_symlink_to_protected_repo_denied(self, monkeypatch, capsys, repos):
+        (repos["tmp"] / "link").symlink_to(repos["other"])
+        _stage_file(repos["other"], "a.py")
+        reason = self._reason(
+            monkeypatch, capsys, "W={tmp}/link; git -C $W commit -m x", repos
+        )
+        assert "a.py" in reason
+
+    def test_expansion_is_logged(self, monkeypatch, capsys, repos, caplog):
+        import logging
+
+        monkeypatch.setattr(
+            hook_module, "setup_hook_logging", lambda name: logging.getLogger("test-w812")
+        )
+        with caplog.at_level(logging.INFO, logger="test-w812"):
+            self._reason(monkeypatch, capsys, "W={feat}; git -C $W commit -m x", repos)
+        assert f"repo_hint_expanded raw=$W value={repos['feat']}" in caplog.text
 
 
 class TestRedirectionTokenFiltering:

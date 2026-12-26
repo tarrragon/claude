@@ -2,7 +2,7 @@
 name: error-pattern
 description: "錯誤模式知識庫管理工具。Use for: (1) 查詢既有錯誤經驗和防護措施 (query), (2) 記錄新發現的錯誤模式和教訓 (add), (3) Ticket 開始前查詢歷史問題避免再犯, (4) 系統化管理錯誤學習經驗。Use when: user mentions error pattern, 錯誤模式, 教訓, 經驗記錄, 學習經驗, 防護措施, 錯誤紀錄, or needs to avoid recurring issues."
 metadata:
-  version: 1.14.1
+  version: 1.14.2
 ---
 
 # error-pattern SKILL
@@ -129,7 +129,7 @@ related:
 6b. **可攜性判定**（不佔用後續步驟編號，須在步驟 7 配號之前）：判準沿用 `quality-baseline` 規則 6，替換專案名稱與檔案路徑後仍有意義才可攜。
    - **不可攜**：改寫到本專案的 `docs/`（分流依據見 `.claude/references/sync-mechanism-guide.md`〈5.3〉），不配號、不寫入 `.claude/`，步驟 7 以後全部不執行。
    - **可攜**：繼續步驟 7；步驟 10 產生收錄請求草稿。
-   - 角色判定：在專案根執行 `python3 .claude/lib/framework_role.py`，看輸出的 role。`master`（框架主控方）的 pattern 直接進 canonical，不執行步驟 10；`unknown` 時寫 NeedsContext 上報，不自訂偵測方式。
+   - 角色判定：在專案根執行 `uv run --no-project .claude/lib/framework_role.py`，看輸出的 role。`master`（框架主控方）的 pattern 直接進 canonical，不執行步驟 10；`unknown` 時寫 NeedsContext 上報，不自訂偵測方式。
 
 6c. **讀者問句**（不佔用後續步驟編號；6b 判為不可攜時仍執行）：問「讀者照文章重做，學得到嗎」，答是與答否的處理見 `references/add-details.md`〈讀者問句〉。
 
@@ -147,7 +147,7 @@ related:
      from pathlib import Path
      git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True,
                                      check=True).stdout.strip()
-     main_root = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent
+     main_root = Path(git("rev-parse", "--git-common-dir")).resolve().parent
      proj = identify_project_code(".claude/error-patterns/_project-registry.yaml", str(main_root))
      print(allocate_and_reserve_pattern_id(sys.argv[1], ".claude", proj, reserved_by=sys.argv[2],
                                            tickets_root=main_root / "docs" / "work-logs"))
@@ -175,6 +175,7 @@ related:
      **禁止**另外 Write 建立第二個新檔——編號已綁定 `stub_path`
      這個實體檔案，另建新檔會留下未清理的 reserved 空殼。
    - stderr 出現無鎖模式警告時，見 `references/add-details.md`〈非 POSIX 降級〉。
+   - stderr 出現「鎖不跨 worktree」警告時，並行期間改為序列配號。
    - allocator 自動：以 git toplevel basename 自我識別專案代號 → 掃該專案前綴空間
      取最大號 +1（含既有檔案掃描與 pending ticket 文字引用掃描，flat 凍結 base
      不參與遞增）。

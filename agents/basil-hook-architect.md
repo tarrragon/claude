@@ -231,6 +231,8 @@ def get_version() -> Optional[str]:  # 不要寫 str | None
 | 主線程結束邏輯 | `Stop` | session 收尾、強制完成檢查清單 |
 | 一般工具後處理（Read/Write/Bash） | `PostToolUse(<tool_name>)` | bash-edit-guard、test-progress 更新 |
 
+開工前與寫判定邏輯時，讀 `.claude/references/hook-architect-technical-reference.md`〈開工前探針〉與〈命令意圖以 token 判定〉。
+
 ### 反模式（禁止）
 
 - **將代理人完成 Hook 掛 PostToolUse(Agent)**：在 `run_in_background: true` 派發時於啟動時觸發，導致清理/驗證時機錯位（ARCH-019 三輪繞道案例）

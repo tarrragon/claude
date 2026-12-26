@@ -1207,6 +1207,74 @@ def find_git_invocations(
         return None
 
 
+def find_commit_push_break(command: str) -> Optional[str]:
+    """commit 與其後第一個 push 之間有分號或換行時回傳 `;`，否則回 None。
+
+    換行已由切分器正規化為 `;`，兩者不區分。提交失敗後，`;` 之後的 push 仍會
+    執行。`||`、管線與 `&` 不在判定範圍。命令無法切分時回 None 並寫日誌，由
+    呼叫端既有的無法解析處置接手。
+    """
+    if not command or not contains_git_word(command):
+        return None
+    ctx = _Ctx(frozenset({"commit", "push"}), None)
+    try:
+        return ";" if _script_breaks_commit_push(command, 0, ctx) else None
+    except _Unparseable as exc:
+        _logger.info("commit_push_break check skipped, cannot parse: %s", exc)  # i18n-exempt
+        return None
+
+
+def _script_breaks_commit_push(script: str, depth: int, ctx: "_Ctx") -> bool:
+    """判定一段腳本（含其反引號本體與巢狀 shell 腳本）是否有上述串接。"""
+    if depth >= _MAX_NESTING:
+        raise _Unparseable("nesting too deep")
+    # 不用 _tokenize_command：它把反引號本體接在命令尾端，會改變陳述的先後順序
+    stripped = strip_line_comments(strip_heredoc_bodies(script))
+    tokens = _tokenize(space_shell_parens(normalize_newlines_to_separators(stripped)))
+    if tokens is None:
+        raise _Unparseable("script cannot be tokenized")
+    if any(
+        _script_breaks_commit_push(body, depth + 1, ctx)
+        for body in extract_backtick_bodies(stripped)
+    ):
+        return True
+
+    committed = broken = False
+    statement: List[str] = []
+    for pos, token in enumerate(tokens + ["&"]):  # 尾端哨兵：送出最後一個陳述
+        if token not in _STATEMENT_SEPARATORS:
+            statement.append(token)
+            continue
+        idx = _skip_wrappers(statement)
+        if idx is not None and idx < len(statement):
+            nested = _nested_script(statement, idx)
+            if nested and _script_breaks_commit_push(nested, depth + 1, ctx):
+                return True
+        for invocation in _invocations_in_statement(statement, _DirState(), depth, ctx):
+            if invocation.subcommand == "commit":
+                committed = True
+                continue
+            if committed and broken:
+                return True
+            committed = broken = False
+        statement = []
+        if committed and token == ";" and _is_statement_break(tokens, pos):
+            broken = True
+    return False
+
+
+def _is_statement_break(tokens: List[str], pos: int) -> bool:
+    """tokens[pos] 的 `;` 是否真的隔開兩個陳述。
+
+    `&&`、`(` 之後的換行是續行；`)`、`}` 之前的 `;` 只是收束子殼或群組。
+    """
+    previous = tokens[pos - 1] if pos else "("
+    if previous != ")" and previous in _STATEMENT_SEPARATORS:
+        return False
+    following = next((t for t in tokens[pos + 1:] if t != ";"), ")")
+    return following not in (")", "}")
+
+
 def match_git_commit(
     command: str, exclude_amend: bool = True, base_dir: Optional[str] = None,
     scan: bool = False,

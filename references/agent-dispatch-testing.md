@@ -52,13 +52,13 @@
 ```
 全套件由合併閘門在合併前執行，本任務不跑全套件。
 只跑本票相關測試檔，命令取自〈測試入口〉並附相關測試檔路徑
-（命令形如 python3 .claude/scripts/run-with-timeout.py 600 -- <測試命令> <測試檔>；專案有 .fvmrc 時，flutter 與 dart 命令經 fvm 呼叫，見 `.claude/agents/parsley-flutter-developer.md`〈FVM 專案的命令呼叫〉）。
+（命令形如 uv run --no-project .claude/scripts/run-with-timeout.py 600 -- <測試命令> <測試檔>；專案有 .fvmrc 時，flutter 與 dart 命令經 fvm 呼叫，見 `.claude/agents/parsley-flutter-developer.md`〈FVM 專案的命令呼叫〉）。
 回報須明寫「局部執行」，列出所跑命令原文與測試檔清單，不得宣稱全套件通過。
 ```
 
 驗收方（acceptance-auditor）在合併前只驗相關測試檔與專案的靜態分析命令（依 acceptance-auditor 定義〈測試與分析命令的來源〉取得），complete 時（合併後）讀 `.claude/logs/worktree-merge.log` 的 `[合併閘門] 結束｜target main｜分支 <分支>｜commit <sha>｜結果 寫入` 行，不自跑全套件；合併前找不到閘門結果時等合併後再驗。
 
-**相關測試檔怎麼找**：先跑 `python3 <checkout>/.claude/skills/worktree/scripts/test_subset.py --root <checkout> <改動檔 repo 相對路徑...>`，輸出即合併閘門選測試檔的同一函式（`select_test_files`）的結果；再以被改動物的字面 grep 所有測試目錄補漏，兩者聯集全數列入，命中幾個套件就各以該套件的〈測試入口〉跑一次。
+**相關測試檔怎麼找**：先跑 `uv run --no-project <checkout>/.claude/skills/worktree/scripts/test_subset.py --root <checkout> <改動檔 repo 相對路徑...>`，輸出即合併閘門選測試檔的同一函式（`select_test_files`）的結果；再以被改動物的字面 grep 所有測試目錄補漏，兩者聯集全數列入，命中幾個套件就各以該套件的〈測試入口〉跑一次。
 
 | 改動物 | 搜尋鍵 |
 |--------|-------|
@@ -117,7 +117,7 @@ set -o pipefail; (cd <pkg> && uv run pytest -q -rfE) 2>&1 | tee <log>; rc=$?; ta
 **Action**：prompt 必須含以下句子（可併入任務段或獨立一行）：
 
 ```
-測試需要逾時上限時，一律經 python3 .claude/scripts/run-with-timeout.py <秒數> -- <命令> 啟動，
+測試需要逾時上限時，一律經 uv run --no-project .claude/scripts/run-with-timeout.py <秒數> -- <命令> 啟動，
 不用 timeout、alarm 加 exec 或背景 sleep 後 kill 單一 PID；禁用 pkill 與 killall。
 終止任何長時間或背景測試後，必須以 pgrep -f <worktree 絕對路徑> 確認無殘留程序，
 並在回報中附上該命令的輸出（無輸出即寫「pgrep 無輸出」）。
@@ -130,7 +130,7 @@ pgrep 有命中時，逐一以 ps -o command= -p <pid> 確認命中的是測試�
 
 驗證依據是程序清單（世界平面），不是代理人對自己動作的記憶；`<worktree 絕對路徑>` 由 PM 在派發時代入實際路徑。
 
-**逾時須經包裝腳本（Why/Consequence）**：逾時當下沒有任何「終止動作」可觸發上述自檢，殘留只能在啟動方式上預防。只對單一程序送訊號的逾時寫法（`alarm` 加 `exec`、背景 `sleep` 後 `kill <pid>`），訊號只送達最上層程序；flutter 工具與 `flutter_tester` 同屬一個程序群組，最上層結束後它們被 launchd 收養並繼續執行。`timeout` 在 macOS 預設環境不存在，照抄即失敗，使用者因此各自改寫成上述單一程序寫法。`pkill`／`killall` 依名稱比對全機程序，會終止其他 worktree 與其他專案的測試。**Action**：逾時一律經 `run-with-timeout.py`（以新程序群組啟動，逾時對整個群組先 TERM 後 KILL，結束碼 124）；事後清理改用 `python3 .claude/scripts/orphan-test-procs.py`（只認定本專案範圍內被收養的測試執行器，以及包裝腳本登記過而包裝腳本已不在的程序群組；預設只列出，加 `--kill` 才終止）。
+**逾時須經包裝腳本（Why/Consequence）**：逾時當下沒有任何「終止動作」可觸發上述自檢，殘留只能在啟動方式上預防。只對單一程序送訊號的逾時寫法（`alarm` 加 `exec`、背景 `sleep` 後 `kill <pid>`），訊號只送達最上層程序；flutter 工具與 `flutter_tester` 同屬一個程序群組，最上層結束後它們被 launchd 收養並繼續執行。`timeout` 在 macOS 預設環境不存在，照抄即失敗，使用者因此各自改寫成上述單一程序寫法。`pkill`／`killall` 依名稱比對全機程序，會終止其他 worktree 與其他專案的測試。**Action**：逾時一律經 `run-with-timeout.py`（以新程序群組啟動，逾時對整個群組先 TERM 後 KILL，結束碼 124）；事後清理改用 `uv run --no-project .claude/scripts/orphan-test-procs.py`（只認定本專案範圍內被收養的測試執行器，以及包裝腳本登記過而包裝腳本已不在的程序群組；預設只列出，加 `--kill` 才終止）。
 
 **pgrep -f 的比對陷阱（Why/Consequence）**：macOS 的 pgrep 預設只排除自身與祖先程序，不排除其他 shell；任何命令列含相同字串的 shell 都會被比對到。兩個各自寫成 `until ! pgrep -f "<樣式>"; do sleep 5; done` 的等待迴圈，命令列都含該樣式，會互相比對到對方而永遠不退出，即使實際的測試早已結束，實例中空等超過 15 小時，代理人已回報「等待背景工作」後長時間無下文。**Action**：命中後以 ps 確認程序身分再判定為殘留；等待程序結束一律綁定已知 PID，PID 不明時先取得 PID（啟動時以 `$!` 記錄），不以樣式比對代替。
 

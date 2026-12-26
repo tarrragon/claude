@@ -60,7 +60,7 @@ cd /your/action/root && ./scripts/sync-push.sh
 
 這是補救做法，不是預防做法。若工作目錄已被污染，每次命令都必須先 cd 回作用根。長期使用會累積技術債，應改用方法 1 或 2。
 
-**還原目標是作用根，不一定是 CLAUDE_PROJECT_DIR**：作用根是 payload `cwd` 所屬 checkout 的根。bash-edit-guard 只把「cd 到作用根」視為還原放行，其他裸 cd 一律 deny。session 從主 checkout 啟動後在 linked worktree 內工作時（env=MAIN、cwd=WT），兩者不同：
+**還原目標是作用根，不一定是 CLAUDE_PROJECT_DIR**：作用根是 payload `cwd` 所屬 checkout 的根。bash-edit-guard 只把「cd 到作用根」視為還原放行，主線程的其他裸 cd 一律 deny；子代理人見下方〈子代理人的 cd〉。session 從主 checkout 啟動後在 linked worktree 內工作時（env=MAIN、cwd=WT），兩者不同：
 
 | 情境 | `cd <worktree 根> && …` | `cd <主 checkout 根> && …` |
 |------|------------------------|---------------------------|
@@ -68,6 +68,30 @@ cd /your/action/root && ./scripts/sync-push.sh
 | cwd 在 linked worktree（env=MAIN、cwd=WT） | 放行（還原） | deny（不是作用根） |
 
 在 worktree 內照舊習慣 `cd <主 checkout 根>` 會被擋，而且會把後續命令帶離 worktree；應改為 `cd <worktree 根>`，或直接用方法 1、2 避免裸 cd。
+
+### 子代理人的 cd
+
+子代理人的工作目錄不跨 Bash 呼叫延續，cd 只在同一次呼叫內有效。bash-edit-guard 以 payload 的 agent_id 判定子代理人，結果如下；上方的作用根對照表是主線程的結果。
+
+| 命令形態 | 結果 |
+|---------|------|
+| 單一、靜態目標的 cd 放在第一個語句，之後以 `&&` 接命令（`cd <dir> && <命令>`，其後可接管線） | 放行（受管路徑寫入另由寫入守衛判定） |
+| 整個呼叫只有 cd、pushd、popd（引數含命令替換也算，例：`cd $(git rev-parse --show-toplevel)`；替換內層不算其他命令） | 擋下：下一次呼叫仍在原目錄 |
+| cd 目標含變數、命令替換、萬用字元，或是 `-`、`~-`、`~+` 這類折返目標；引數不是恰好一個；cd 語句帶有寫到檔案的重導向 | 擋下 |
+| 呼叫內出現 pushd 或 popd；任何巢狀深度（子殼、大括號群組、迴圈、命令替換）合計不只一個 cd 類語句（含 `builtin cd`、`eval`／`trap` 內的 cd） | 擋下 |
+| cd 不是第一個語句；之後的最外層連接符出現 `;`、換行、`||`、`&`（含結尾的 `&`），或 cd 直接接管線 | 擋下：cd 沒有生效時後續命令仍會在原目錄執行 |
+| 呼叫內有 `eval`、`source` 或以變數組出的命令字；引號內有 heredoc 標頭字樣 | 擋下 |
+| cd 之後接 `git commit` | 擋下：保護分支守衛只解析 `git -C` 與子 shell 兩種寫法 |
+| 命令無法切分語句 | 擋下 |
+| 同一代理人的 cwd 與第一次不同 | 擋下：平台可能延續了 cd |
+| 判定拋例外、寫入目標抽取失敗、cwd 狀態檔讀寫失敗、命令超過 100,000 字元 | 擋下：判定失敗 |
+| payload 沒有 cwd 而命令有相對路徑的寫入 | 擋下：判定失敗 |
+
+被擋下時改用絕對路徑、`git -C <abs>` 或子 shell `(cd <dir> && <命令>)`。
+
+**為何只放行 `&&`**：以分號或換行相接時，cd 失敗後面的命令照樣在原目錄執行，守衛無從得知 cd 有沒有生效。放行形態下後續命令只在 cd 成功後執行，寫入目標以 cd 生效的位置判定。
+
+已知的保守誤擋：引號內單獨的分號或 `cd` 詞當命令字、大括號群組、迴圈（其內的 `;` 算最外層）、`cd <dir>; <唯讀命令>`。改用 `&&` 相接、子 shell 或絕對路徑。
 
 ### chpwd Shell Hook 深度說明（IMP-056）
 
@@ -406,9 +430,19 @@ Bash: git add file.md && git commit -m "msg"     ← 第一個 Bash 呼叫
 Bash: git merge feat/xxx --no-edit               ← 第二個 Bash 呼叫（等 Hook 完成後）
 Bash: git push                                    ← 第三個 Bash 呼叫
 
+# 允許：commit 接 push 以 && 相連
+Bash: git commit -m "msg" && git push
+
 # 錯誤：串接
 Bash: git add file.md && git commit -m "msg" && git merge feat/xxx --no-edit && git push
+Bash: git commit -m "msg"; git push               ← 守衛擋下
 ```
+
+### commit 接 push：`&&` 可以，分號與換行不行
+
+`&&` 只在前一個命令結束碼為 0 時執行後者，提交失敗就不推送；分號與換行不看結束碼，提交失敗後仍會推送。守衛 `.claude/hooks/bare-commit-guard-hook.py` 擋下 commit 以分號或換行接 push（commit 與 push 之間夾其他陳述亦同），主線程與代理人都適用；出口是改用 `&&`，或分成兩個 Bash 呼叫、讀過提交的結束碼再推送。
+
+守衛不擋 `||`、管線與 `&`。`git commit -m "msg" 2>&1 | tail -3 && git push` 會放行，但管線的結束碼取自 `tail`，提交失敗仍會推送；commit 接 `&&` 推送時不要接管線。
 
 ### 情境二：唯讀 git 命令本身也會競爭 index.lock（issue-34 實證）
 
@@ -427,14 +461,14 @@ Bash: git add file.md && git commit -m "msg" && git merge feat/xxx --no-edit && 
 | `git add` | 「不改變 HEAD，Hook 內的 git status/log 不衝突」 | add 與其他 git 命令一樣，在 refresh index 時仍可能間歇命中 lock（情境二），並非因「不觸發 Hook」而免疫 |
 | `git commit` | 「commit 完成後 Hook 才跑」 | 維持——commit 寫入 HEAD 後才觸發 PostToolUse Hook，情境一風險仍成立 |
 
-**關鍵**：commit 之後不可再串接 merge/push/rebase（情境一風險，寫入間的 Hook 競爭仍真實存在）。add + commit 維持允許是實務簡化——兩者間本就無先後依賴的寫入衝突，即使間歇命中 lock 也屬情境二的一般性機率問題，非串接特有，短暫重試即可，不需因此禁止 add + commit 組合。
+**關鍵**：commit 之後不可再串接 merge/push/rebase（情境一風險，寫入間的 Hook 競爭仍真實存在），例外是 push 以 `&&` 相連。add + commit 維持允許是實務簡化——兩者間本就無先後依賴的寫入衝突，即使間歇命中 lock 也屬情境二的一般性機率問題，非串接特有，短暫重試即可，不需因此禁止 add + commit 組合。
 
 ### index.lock 錯誤的診斷
 
 看到 `fatal: Unable to create index.lock` 錯誤時，**預設處置是短暫等待後重試同一命令**（並行環境下屬預期現象，見情境二）。若重試後仍反覆失敗，再依序檢查：
 
-1. 是否有 git 寫入操作串接（`&&` 連接 commit/merge/rebase/push）？→ 拆成獨立 Bash 呼叫（情境一）
-2. 是否有殘留的 `.git/index.lock` 檔案（非本次操作造成）？→ `git-index-lock-cleanup-hook.py` 會自動清理超過 5 秒的殘留 lock，未清理可手動 `rm .git/index.lock`
+1. 是否有 git 寫入操作串接（`&&` 連接 commit/merge/rebase/push；`git commit && git push` 除外）？→ 拆成獨立 Bash 呼叫（情境一）
+2. 是否有殘留的 `.git/index.lock` 檔案（非本次操作造成）？→ `git-index-lock-cleanup-hook.py` 會自動清理超過 5 秒的殘留 lock，未清理時代理人不得刪除鎖檔，停手回報；主線程確認沒有 git 行程在用之後才清
 3. 是否有其他 process 正在使用 git（含背景並行的唯讀命令、外部 GUI app）？→ 檢查 `ps aux | grep git`，另見 PC-139（外部 GUI app fork 誤判來源）
 
 **與並行派發文件的口徑一致性**：`.claude/pm-rules/parallel-dispatch.md` 與 `PC-BAL-008`（同 repo 並行 agent 共用 git index）已採「lock 競爭屬預期現象、短暫等待重試為預設」的處置方向；本節修正後與其一致，皆不再要求把每次 index.lock 都當作違規追查。

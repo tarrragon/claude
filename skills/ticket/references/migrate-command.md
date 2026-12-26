@@ -97,7 +97,8 @@ migrations:
 
 | 項目 | 語意 |
 | --- | --- |
-| `version` | 改為目標版本，唯一被改寫的欄位 |
+| `version` | 改為目標版本 |
+| `status` | 僅在解鎖時由 `blocked` 改為 `pending`（見下方〈搬移時重算解鎖〉） |
 | 檔案位置 | 搬到目標版本的 `tickets/` 目錄 |
 | `id`、`wave`、`chain`、`parent_id`、`children` | 不變 |
 | `previous_ids` | 不追加；既有值保留 |
@@ -120,6 +121,18 @@ migrations:
 | 已在目標版本 | 印 `[INFO]`，exit 0，不寫入 |
 
 不取配號鎖：migrate 不發新 ID，唯一的寫入衝突是同 ID 檔已存在，由 preflight 擋下。
+
+## 搬移時重算解鎖
+
+每個搬移成員若 `status` 為 `blocked` 且 `blockedBy` 非空，搬移時重新判定前驅（前驅搬到其他版本目錄也查得到）。
+
+| 前驅狀態 | 結果 |
+| --- | --- |
+| 全部 `completed`／`closed` | 改為 `pending`，印 `[解鎖] <票號>：前驅皆已結案，blocked → pending` |
+| 任一未結案 | 維持 `blocked` |
+| 任一查不到 | 維持 `blocked`，印出查不到的票號 |
+
+`blockedBy` 為空的 `blocked` 票不處理。`--dry-run` 在成員清單之後，對將解鎖的票各印一行 `<票號>: blocked → pending`。
 
 ## 目標檔衝突
 

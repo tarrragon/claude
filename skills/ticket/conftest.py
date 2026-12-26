@@ -264,3 +264,14 @@ def _isolate_commit_retry_log(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(
         git_utils, "_RETRY_LOG_DIR", str(tmp_path_factory.mktemp("retry-log"))
     )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_pending_commit_dir(tmp_path_factory, monkeypatch):
+    """接手標記導向 tmp：否則測試裡的提交失敗會寫進真實 git common dir，
+    之後被真實 session 的 Stop hook 拿去提交。"""
+    from ticket_system.lib import pending_commit
+
+    monkeypatch.setattr(
+        pending_commit, "_PENDING_DIR", str(tmp_path_factory.mktemp("ticket-pending"))
+    )

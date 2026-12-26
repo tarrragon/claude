@@ -458,7 +458,7 @@ describe('閒置無進度（idle-no-progress）', () => {
 describe('formatLineStatus', () => {
   test('過期項「閒置無進度」的顯示文字', () => {
     const text = formatLineStatus(
-      { lanes: [], stale: [{ lane: 2, kind: 'idle-no-progress', detail: 'd' }], todos: [], waiting: [] },
+      { lanes: [], stale: [{ lane: 2, kind: 'idle-no-progress', detail: 'd' }], todos: [], waiting: [], verdicts: [], summary: null },
       { coordinationTicket: 'c', readAt: 't' },
     )
     expect(text).toContain('- L2 閒置無進度：d')
@@ -479,12 +479,17 @@ describe('formatLineStatus', () => {
           { lane: 3, session: '看板工具', ticketId: null, item: 'approve Bash', source: 'S2' },
           { lane: 4, session: null, ticketId: '0.5.0-W1-511', item: '等用戶開 --debug', source: 'S3' },
         ],
+        verdicts: [
+          { lane: 3, session: '看板工具', goal: null, kind: 'in-progress', reason: null, extraReasons: 0, done: 1, total: 2, hasQueueLine: true },
+        ],
+        summary: '要你動手：其他待辦 1 件',
       },
       { coordinationTicket: '0.5.0-W1-349', readAt: '2026-10-31 15:30:00' },
     )
     expect(text.split('\n')).toEqual([
       '各線接續狀態（協調票 0.5.0-W1-349，讀取 2026-10-31 15:30:00）',
-      'L3（看板工具）：/clear 後繼續｜sessionId c1c1c1c1，log t source=clear',
+      '要你動手：其他待辦 1 件',
+      'L3（看板工具）：進行中 1／2｜/clear 後繼續｜sessionId c1c1c1c1，log t source=clear',
       '已收線：L35、L36',
       '過期項（1）：',
       '- L35 收線寫法：說明',
@@ -508,6 +513,8 @@ describe('formatLineStatus', () => {
         stale: [],
         todos: [],
         waiting: [],
+        verdicts: [],
+        summary: null,
       },
       { coordinationTicket: 'c', readAt: 't' },
     )
@@ -516,7 +523,7 @@ describe('formatLineStatus', () => {
   })
 
   test('沒有未收線的線、沒有過期項、沒有等用戶時明寫「無」', () => {
-    const text = formatLineStatus({ lanes: [], stale: [], todos: [], waiting: [] }, { coordinationTicket: 'c', readAt: 't' })
+    const text = formatLineStatus({ lanes: [], stale: [], todos: [], waiting: [], verdicts: [], summary: null },{ coordinationTicket: 'c', readAt: 't' })
     expect(text).toContain('未收線的線：無')
     expect(text).toContain('過期項：無')
     expect(text).toContain('用戶待辦：無')

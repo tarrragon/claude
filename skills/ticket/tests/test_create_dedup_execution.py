@@ -2,7 +2,8 @@
 
 分層：
 - A：dedup_runner（解析報告、失敗降級），runner 可注入，不打 gh／網路
-- B：_build_and_save_ticket 接線（dedup_runner.run_dedup 以 mock 取代）
+- B：_build_and_save_ticket 把 config 的 dedup_outcome 寫入票面
+  （查重執行時機與次數見 ticket_system/tests/test_create_dedup_outside_lock.py）
 E1 對照：同一 config 在有／無關鍵字下產物不同；E2 正向：失敗輸入確實產生『查重未完成』。
 """
 from __future__ import annotations
@@ -113,9 +114,9 @@ class TestRunDedup:
     def test_partial_label_differs_from_full_failure(self, monkeypatch, tmp_path):
         partial = DedupOutcome(hits=[(1, "x")], error="2 個", partial=True)
         full = DedupOutcome(error="boom")
-        body_p, _ = _build(monkeypatch, tmp_path, ["k"], partial)
+        body_p = _build(monkeypatch, tmp_path, ["k"], partial)
         (tmp_path / "f").mkdir()
-        body_f, _ = _build(monkeypatch, tmp_path / "f", ["k"], full)
+        body_f = _build(monkeypatch, tmp_path / "f", ["k"], full)
         assert "查重部分未完成：2 個" in body_p
         assert "查重部分未完成" not in body_f and "查重未完成：boom" in body_f
 
@@ -152,33 +153,25 @@ def _build(monkeypatch, tmp_path, dedup_keywords, outcome):
         p.write_text("x", encoding="utf-8")
 
     monkeypatch.setattr(create_mod, "save_ticket", save)
-    calls = []
-
-    def fake_run(keywords, **_kw):
-        calls.append(keywords)
-        return outcome
-
-    monkeypatch.setattr(dedup_runner, "run_dedup", fake_run)
     cfg = _config()
     cfg["dedup_keywords"] = dedup_keywords
+    cfg["dedup_outcome"] = outcome
     create_mod._build_and_save_ticket("0.1.0", "0.1.0-W1-001", cfg)
-    return saved["body"], calls
+    return saved["body"]
 
 
 class TestCreateWiring:
     def test_hits_written_to_record(self, monkeypatch, tmp_path):
         outcome = DedupOutcome(hits=[(102, "查重閘門缺口")])
-        body, calls = _build(monkeypatch, tmp_path, ["閘門"], outcome)
-        assert calls == [["閘門"]]
+        body = _build(monkeypatch, tmp_path, ["閘門"], outcome)
         assert "### 查重紀錄" in body
-        assert "- #102 查重閘門缺口" in body
+        assert "- 僅列出：#102 查重閘門缺口" in body
 
     def test_failure_does_not_block_and_records_incomplete(self, monkeypatch, tmp_path):
         outcome = DedupOutcome(error="TimeoutExpired: 90s")
-        body, _ = _build(monkeypatch, tmp_path, ["閘門"], outcome)
+        body = _build(monkeypatch, tmp_path, ["閘門"], outcome)
         assert "查重未完成：TimeoutExpired: 90s" in body
 
-    def test_no_keywords_skips_dedup_and_record(self, monkeypatch, tmp_path):
-        body, calls = _build(monkeypatch, tmp_path, None, DedupOutcome())
-        assert calls == []
+    def test_no_keywords_skips_record(self, monkeypatch, tmp_path):
+        body = _build(monkeypatch, tmp_path, None, DedupOutcome())
         assert "### 查重紀錄" not in body

@@ -101,6 +101,8 @@
 
 **Action**：每個守衛的測試套件至少含一個正向對照輸入並斷言其為紅。守衛的判準擴充時，同批補一個落在新判準內的該紅輸入，否則新判準零覆蓋。
 
+阻擋閘門另須含讀不到與查詢失敗的輸入，樣式比對的守衛另須含變體輸入，見 `.claude/references/test-assertion-design-details.md`〈規則 E2 的必測輸入〉
+
 ---
 
 ## 延伸路由
@@ -139,8 +141,8 @@
 - [ ] 快取驗證是否使用計時比較？改用命中率或參考比較
 - [ ] 效能測試是否已放在 `test/performance/` 並獨立執行
 - [ ] 本次新增或修改旗標？測試是否在同批 fixture 下各跑一次傳與不傳，並斷言產物不同（E1）
-- [ ] 本次撰寫的是守衛／檢核器／lint 規則／guard hook？測試是否含一個已知該紅的輸入並斷言它確實紅（E2）
+- [ ] 本次撰寫的是守衛／檢核器／lint 規則／guard hook？測試是否含一個已知該紅的輸入並斷言它確實紅（E2）；阻擋閘門含讀不到與查詢失敗、樣式比對含變體
 
 ---
 
-**Last Updated**: 2026-09-10 | **Version**: 3.2.1（版本歷史：`.claude/references/auto-load-version-history.md`）
+**Last Updated**: 2026-12-25 | **Version**: 3.3.0（版本歷史：`.claude/references/auto-load-version-history.md`）

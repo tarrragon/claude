@@ -2,7 +2,7 @@
 name: system-misjudgment
 description: "以系統為索引的 AI 誤判檢查庫：記錄除錯、實機驗證時對系統行為的常見錯誤判讀、實際機制與可執行檢查方法。Use when: 除錯、實機驗證、觀測不到事件或 log、懷疑系統行為、否定結果（零事件、沒有 log、分支還在）要當證據前、誤判後要記錄。"
 metadata:
-  version: 1.10.0
+  version: 1.10.1
 ---
 
 # system-misjudgment：依「正在面對的系統」查已知誤判與檢查方法
@@ -63,7 +63,7 @@ error-patterns 依類別分目錄，查不到同一系統上的陷阱。本 skil
 | incident-responder 結論 | 結論的根因是「判讀者對系統行為想錯」 |
 | 實機驗證出現誤判 | 驗證中的否定或異常結果，事後證明是環境或觀測工具造成 |
 
-新增條目的步驟：(1) 寫入對應系統檔，七欄填齊，來源欄放 error-pattern ID，或自足的機制敘述；(2) 檢查方法已實際跑過一次，輸出貼在來源 pattern 或票面，不憑推論；(3) 修改本 skill 內容的票，同票升版號並寫 `CHANGELOG.md`；版號不動，發佈前才會發現本地與發佈庫版號相同而內容不同。
+新增條目的步驟：(1) 寫入對應系統檔，七欄填齊，來源欄放 error-pattern ID，或自足的機制敘述；(2) 檢查方法已實際跑過一次，輸出貼在來源 pattern 或票面，不憑推論；(3) 版號與 `CHANGELOG.md` 何時改，依 `.claude/skills/skill-design-guide/references/writing-the-body.md`〈版號規則：發版時一次取號〉的取號時點。
 
 ## 與相鄰 skill 的分工
 

@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from ticket_system.commands import track, track_dispatch_validate, track_prepared
-from ticket_system.lib import git_utils
+from ticket_system.lib import git_utils, prepared_record
 from ticket_system.lib.prepared_record import CHECK_ITEM_IDS
 from ticket_system.lib.prepared_state import evaluate_prepared_state
 
@@ -540,3 +540,133 @@ def test_help_lists_at_commit_and_exemption_grammar(capsys):
     help_text = capsys.readouterr().out
     assert "--at-commit" in help_text
     assert "豁免｜" in help_text
+    assert "移除｜符號" in help_text and "移除｜無" in help_text
+
+
+# ---------------------------------------------------------------------------
+# 移除或改名的符號：引用檔須全部列入 where.files
+# ---------------------------------------------------------------------------
+
+USAGE_FILE = "tests/test_alpha_usage.py"
+LISTED = ["lib/a.py", "lib/new.py"]
+HINT = "[mark-prepared] 提示："
+
+
+def _add_files(env, files):
+    for path, content in files.items():
+        target = env.repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    _commit_all(env.repo)
+
+
+def _removal(*symbols, record=RECORD):
+    return "\n".join([record, *(f"移除｜{symbol}" for symbol in symbols)])
+
+
+def test_unlisted_reference_file_is_rejected_and_named(env, capsys):
+    """定義檔已列、另一支測試檔以字串引用符號而未列：拒絕並列出檔名。"""
+    _add_files(env, {USAGE_FILE: 'PATCHED = "lib.a.alpha"\n'})
+    _assert_rejected(env, capsys, USAGE_FILE, record=_removal("alpha"))
+
+
+@pytest.mark.parametrize("entry", [USAGE_FILE, f"{USAGE_FILE}::read"], ids=["write", "read"])
+def test_listed_reference_files_can_be_marked(env, entry):
+    _add_files(env, {USAGE_FILE: "from lib.a import alpha\n"})
+    env.write_ticket(where={"files": [*LISTED, entry]})
+    record = _removal("alpha")
+    if not entry.endswith("::read"):
+        record += f"\n錨點｜{USAGE_FILE}｜import alpha"
+    assert env.mark(record=record) == 0
+    assert evaluate_prepared_state(env.ticket(), env.repo).code == "ok"
+
+
+def test_every_symbol_line_is_checked(env, capsys):
+    _add_files(env, {"lib/one.py": "first_symbol = 1\n", "conf/two.yaml": "key: second_symbol\n"})
+    assert env.mark(record=_removal("first_symbol", "second_symbol")) == 1
+    error = capsys.readouterr().err
+    assert "lib/one.py" in error and "conf/two.yaml" in error
+
+
+def test_documents_and_partial_words_are_not_references(env):
+    _add_files(env, {"docs/note.md": "alpha\n", "docs/note.rst": "alpha\n", "lib/b.py": "alphabet = 1\n"})
+    assert env.mark(record=_removal("alpha")) == 0
+
+
+@pytest.mark.parametrize("path", ["CMakeLists.txt", "requirements-dev.txt", "web/page.mdx"])
+def test_txt_and_mdx_files_are_searched(env, capsys, path):
+    _add_files(env, {path: "alpha\n"})
+    _assert_rejected(env, capsys, path, record=_removal("alpha"))
+
+
+@pytest.mark.parametrize("symbol", ["def alpha", "alpha()", "alpha（）", "items[alpha]", "{alpha}", "a\u3000b"])
+def test_symbol_line_carrying_syntax_is_rejected(env, capsys, symbol):
+    """夾帶語法的寫法只命中部分引用，不得因此通過。"""
+    _add_files(env, {USAGE_FILE: "from lib.a import alpha\n"})
+    _assert_rejected(env, capsys, "只寫名稱", record=_removal(symbol))
+
+
+def test_unreadable_object_is_a_query_failure(env, capsys):
+    """git grep 讀不到物件時結束碼仍可能為 0 或 1，只寫 stderr。"""
+    _add_files(env, {USAGE_FILE: "from lib.a import alpha\n"})
+    blob = _git(env.repo, "rev-parse", f"HEAD:{USAGE_FILE}")
+    (env.repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    before = env.ticket_file.read_bytes()
+    assert env.mark(record=_removal("alpha")) == 1
+    error = capsys.readouterr().err
+    assert "引用查詢失敗" in error and "unable to read" in error
+    assert env.ticket_file.read_bytes() == before
+
+
+def test_symbol_absent_at_base_is_rejected(env, capsys):
+    """打錯的符號查不到任何檔案，不得因此通過。"""
+    _assert_rejected(
+        env, capsys, "查無；拼字有誤時更正；只出現在文件的名稱不寫移除行", record=_removal("alhpa")
+    )
+
+
+def test_reference_added_after_base_is_not_counted(env):
+    base = env.head()
+    _add_files(env, {USAGE_FILE: "from lib.a import alpha\n"})
+    assert env.mark(record=_removal("alpha"), base=base) == 0
+
+
+@pytest.mark.parametrize("failure", ["exit-128", "os-error"])
+def test_grep_failure_rejects_and_writes_stderr(env, capsys, monkeypatch, failure):
+    real_git = prepared_record._git
+
+    def broken(repo_root, *args):
+        if "grep" not in args:
+            return real_git(repo_root, *args)
+        if failure == "os-error":
+            raise OSError("模擬無法執行")
+        return subprocess.CompletedProcess(args, 128, b"", b"fatal: simulated")
+
+    monkeypatch.setattr(prepared_record, "_git", broken)
+    _assert_rejected(env, capsys, "引用查詢失敗", record=_removal("alpha"))
+
+
+@pytest.mark.parametrize("word", ["刪除", "移除", "改名"])
+def test_missing_removal_line_prints_a_hint(env, capsys, word):
+    env.write_ticket(how={"strategy": f"{word} alpha"})
+    assert env.mark() == 0
+    assert HINT in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("strategy, record", [
+    ("刪除 alpha", _removal("無")),
+    ("照做", RECORD),
+], ids=["declared-none", "no-removal-word"])
+def test_no_hint_when_declared_or_not_removing(env, capsys, strategy, record):
+    env.write_ticket(how={"strategy": strategy})
+    assert env.mark(record=record) == 0
+    assert HINT not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("symbols, expected", [
+    (["無", "alpha"], "不可同時"),
+    ([""], "缺符號"),
+    (["<符號>"], "佔位字"),
+], ids=["none-and-symbol", "empty", "placeholder"])
+def test_malformed_removal_lines(env, capsys, symbols, expected):
+    _assert_rejected(env, capsys, expected, record=_removal(*symbols))

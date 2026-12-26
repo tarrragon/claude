@@ -21,10 +21,12 @@ run_hook_safely，另 30 個改用 `HOOK_NAME` 常數再傳入變數，兩種寫
        呼叫的字面參數（來源 run_hook_safely_literal，最高信賴度）
     2. 無此呼叫 → 退回掃描 `HOOK_NAME = "..."` 常數（來源 hook_name_const）
     3. 輸入非存在的檔案路徑，且不含副檔名 → 嘗試在 search_root 底下的
-       `.claude/hooks/<輸入>.py` 尋找對應檔案，找到則套用步驟 1-2
-       （解決使用者直接輸入檔名 stem、不含 `.py`、且內部名稱與檔名不同
-       的情形，如 bare-commit-guard-hook -> bare-commit-guard、
-       task-dispatch-readiness-check -> agent-dispatch-check）
+       `.claude/hooks/<輸入>.py` 尋找對應檔案，沒有則找
+       `.claude/skills/*/hooks/<輸入>.py`（多個同名時不擇一），找到則套用
+       步驟 1-2（解決使用者直接輸入檔名 stem、不含 `.py`、且內部名稱與
+       檔名不同的情形，如 bare-commit-guard-hook -> bare-commit-guard、
+       task-dispatch-readiness-check -> agent-dispatch-check）。步驟 2 在
+       同檔沒有 `HOOK_NAME` 字面值時，追到匯入 `HOOK_NAME` 的模組檔讀取
     4. 皆找不到對應原始碼 → 檔案存在但無法解析出宣告名稱時退回檔名去
        `.py`（來源 filename_stem，未經確認）；檔案完全不存在時視為字面
        名稱直接使用（來源 literal，未經確認）
@@ -50,6 +52,7 @@ liveness 記錄格式（.claude/lib/hook_logging.py 寫入）：每行一個 JSO
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -116,7 +119,65 @@ def _resolve_hook_name_from_source(hook_path: Path) -> Optional[Dict[str, str]]:
         if value.startswith(('"', "'")) and value.endswith(('"', "'")) and len(value) >= 2:
             return {"name": value[1:-1], "source": "hook_name_const"}
 
+    imported = _resolve_imported_hook_name(hook_path, source)
+    if imported:
+        return {"name": imported, "source": "hook_name_const"}
+
     return None
+
+
+def _resolve_imported_hook_name(hook_path: Path, source: str) -> Optional[str]:
+    """HOOK_NAME 由另一模組匯入時，到該模組檔讀字面值。
+
+    模組檔依序在 hook 所在目錄、`.claude/lib`、`.claude` 下找。
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None  # 解析不了即維持「未確認」，輸出端會明示
+
+    hook_dir = hook_path.resolve().parent
+    bases = [hook_dir]
+    claude_dir = next((d for d in hook_dir.parents if d.name == ".claude"), None)
+    if claude_dir is not None:
+        bases += [claude_dir / "lib", claude_dir]
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom) or not node.module:
+            continue
+        if not any(alias.name == "HOOK_NAME" for alias in node.names):
+            continue
+        relative = node.module.replace(".", "/") + ".py"
+        for base in bases:
+            if (base / relative).is_file():
+                return _read_literal_hook_name(base / relative)
+    return None
+
+
+def _read_literal_hook_name(module_path: Path) -> Optional[str]:
+    """讀模組頂層以字串字面值賦值的 HOOK_NAME。"""
+    try:
+        tree = ast.parse(module_path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return None  # 讀不到即維持「未確認」，輸出端會明示
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and any(getattr(t, "id", None) == "HOOK_NAME" for t in node.targets)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            return node.value.value
+    return None
+
+
+def _skill_hook_candidates(search_root: Path, stem: str) -> List[Path]:
+    """`.claude/skills/*/hooks/<stem>.py` 中存在的檔案。"""
+    skills_dir = search_root / ".claude" / "skills"
+    if not skills_dir.is_dir():
+        return []
+    candidates = (d / "hooks" / f"{stem}.py" for d in sorted(skills_dir.iterdir()))
+    return [c for c in candidates if c.is_file()]
 
 
 def resolve_hook_name(
@@ -155,6 +216,12 @@ def resolve_hook_name(
         attempted.append(str(hooks_dir_candidate))
         if hooks_dir_candidate.is_file():
             candidate_path = hooks_dir_candidate
+        else:
+            skill_candidates = _skill_hook_candidates(search_root, hook_input)
+            attempted.extend(str(c) for c in skill_candidates)
+            # 多個 skill 同名時不擇一，落到下方 literal 分支並列出候選
+            if len(skill_candidates) == 1:
+                candidate_path = skill_candidates[0]
 
     if candidate_path.is_file():
         source_result = _resolve_hook_name_from_source(candidate_path)
@@ -237,13 +304,21 @@ def scan_nonblocking_errors(
     since: Optional[datetime] = None,
     session_filter: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """統計指定 hook 檔名的 runtime 非阻擋錯誤紀錄。
+    """統計指定 hook 檔名的 runtime 非阻擋錯誤與逾時紀錄。
+
+    並行的轉告呼叫可能把同一筆寫成多行，故以 uuid 去重；沒有 uuid 的逐行計數。
+    沒有 kind 欄的舊紀錄視為 error。
 
     Returns:
         {"total": int, "by_event": {event: count},
-         "latest_ts": Optional[str], "latest_summary": Optional[str]}
+         "latest_ts": Optional[str], "latest_summary": Optional[str],
+         "timeouts": int（該 hook 的逾時，不併入 total）,
+         "unattributed_timeouts": int（沒有 hook 檔名的逾時，不分查詢對象）}
     """
     total = 0
+    timeouts = 0
+    unattributed_timeouts = 0
+    seen_uuids: set = set()
     by_event: Dict[str, int] = {}
     latest_ts: Optional[str] = None
     latest_summary: Optional[str] = None
@@ -260,7 +335,12 @@ def scan_nonblocking_errors(
                 record = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if not isinstance(record, dict) or record.get("hook_file") != hook_file:
+            if not isinstance(record, dict):
+                continue
+            is_timeout = record.get("kind") == "timeout"
+            matched = record.get("hook_file") == hook_file
+            unattributed = is_timeout and not str(record.get("hook_file")).endswith(".py")
+            if not matched and not unattributed:
                 continue
             ts = record.get("ts")
             if since is not None and ts:
@@ -269,6 +349,17 @@ def scan_nonblocking_errors(
                         continue
                 except ValueError:
                     pass
+            uuid = record.get("uuid")
+            if uuid:
+                if uuid in seen_uuids:
+                    continue
+                seen_uuids.add(uuid)
+            if unattributed:
+                unattributed_timeouts += 1
+                continue
+            if is_timeout:
+                timeouts += 1
+                continue
             total += 1
             event = record.get("hook_event") or "unknown"
             by_event[event] = by_event.get(event, 0) + 1
@@ -281,6 +372,8 @@ def scan_nonblocking_errors(
         "by_event": by_event,
         "latest_ts": latest_ts,
         "latest_summary": latest_summary,
+        "timeouts": timeouts,
+        "unattributed_timeouts": unattributed_timeouts,
     }
 
 
@@ -377,6 +470,12 @@ def _nonblocking_lines(nb: Dict[str, Any]) -> List[str]:
             "{} {}".format(k, v) for k, v in sorted(nb["by_event"].items())
         ))
         lines.append("  最近一筆: {} {}".format(nb["latest_ts"], nb["latest_summary"]))
+    if nb["timeouts"]:
+        lines.append("runtime 逾時: {} 筆".format(nb["timeouts"]))
+    if nb["unattributed_timeouts"]:
+        lines.append("另有 {} 筆逾時紀錄沒有 hook 檔名，無法歸屬到特定 hook".format(
+            nb["unattributed_timeouts"]
+        ))
     return lines
 
 
@@ -384,8 +483,9 @@ def _render_table(
     resolution: Dict[str, Any],
     result: Dict[str, Any],
     nb: Optional[Dict[str, Any]] = None,
+    since_in_future: bool = False,
 ) -> str:
-    lines = _render_liveness_lines(resolution, result, nb)
+    lines = _render_liveness_lines(resolution, result, nb, since_in_future)
     if nb is not None:
         lines.extend(_nonblocking_lines(nb))
     return "\n".join(lines)
@@ -395,6 +495,7 @@ def _render_liveness_lines(
     resolution: Dict[str, Any],
     result: Dict[str, Any],
     nb: Optional[Dict[str, Any]],
+    since_in_future: bool,
 ) -> List[str]:
     lines: List[str] = []
     lines.append(
@@ -432,6 +533,8 @@ def _render_liveness_lines(
                     resolution["name"], resolution["source"]
                 )
             )
+        elif since_in_future:
+            lines.append("[無記錄] --since 晚於現在，沒有可比對的時段。")
         else:
             lines.append(
                 "[無記錄] 名稱已由原始碼確認為 '{}'（來源: {}），"
@@ -468,6 +571,22 @@ def _render_json(
 # ---------------------------------------------------------------------------
 
 
+def _parse_since(value: str) -> datetime:
+    """解析 --since 為本地無時區時間（紀錄的 ts 即此形式）。
+
+    Python 3.10 的 fromisoformat 不認結尾 Z，先換成 +00:00。
+
+    Raises:
+        ValueError: 非 ISO 格式
+    """
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
 def execute_hook_liveness(args: argparse.Namespace) -> int:
     """執行 track hook-liveness 命令（version-agnostic）。
 
@@ -495,12 +614,15 @@ def execute_hook_liveness(args: argparse.Namespace) -> int:
     since_arg = getattr(args, "since", None)
     if since_arg:
         try:
-            since_dt = datetime.fromisoformat(since_arg)
+            since_dt = _parse_since(since_arg)
         except ValueError:
             sys.stderr.write(
                 "--since 格式錯誤，需為 ISO 格式（如 2026-08-21 或 2026-08-21T00:00:00）\n"
             )
             return 2
+    since_in_future = since_dt is not None and since_dt > datetime.now()
+    if since_in_future:
+        sys.stderr.write("[hook-liveness] 警告：--since 晚於現在，沒有可比對的時段\n")
 
     result = scan_liveness(
         resolution["name"],
@@ -519,7 +641,7 @@ def execute_hook_liveness(args: argparse.Namespace) -> int:
     if fmt == FORMAT_JSON:
         print(_render_json(resolution, result, nb))
     else:
-        print(_render_table(resolution, result, nb))
+        print(_render_table(resolution, result, nb, since_in_future))
     return 0
 
 

@@ -201,6 +201,25 @@ maxTurns: 25
 
 ---
 
+### tools — 搜尋工具的平台前提
+
+macOS、Linux、WSL 的預設工具集沒有 Grep、Glob，搜尋改走 Bash 的 `find` 與 `grep`。代理人定義的 `tools` 列了它們不代表拿得到：
+
+| `tools` 寫法 | 代理人拿到什麼 | 依據 |
+|-------------|---------------|------|
+| 含 `Grep`／`Glob`，不含 `Bash` | 取回所列的搜尋工具 | 官方原文 |
+| 含 `Grep`／`Glob`，也含 `Bash` | session 本身沒有這兩個工具時，代理人也拿不到 | 由原文推論：預設排除，且取回條件不含此寫法 |
+
+session 本身已有 Grep、Glob 的情境（啟動旗標 `--tools`／`--allowedTools` 點名、`Bash` 被 deny 規則等移除），不受上表第二列限制。完整條件以官方文件為準。
+
+官方原文（2026-12-24 取得）：
+
+- [tools-reference](https://code.claude.com/docs/en/tools-reference)〈Glob tool behavior〉："On macOS, Linux, and WSL, Claude Code leaves Glob and Grep out of the default tool set"
+- 同節："A subagent lists `Glob` or `Grep` in its `tools` field and leaves out `Bash`. The listed tools come back for that subagent only, or for the whole session when it runs as the main session agent"
+- [sub-agents](https://code.claude.com/docs/en/sub-agents)〈Available tools〉："a subagent can also receive the Glob and Grep tools when the main conversation doesn't have them, as described under Glob tool behavior"
+
+---
+
 ### disallowedTools — 明確禁用工具
 
 與 `tools`（允許清單）相反，`disallowedTools` 明確列出即使 `tools` 允許也不可使用的工具。用於在高層框架已授權、但特定代理人應受限的場景。

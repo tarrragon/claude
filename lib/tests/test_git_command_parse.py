@@ -19,10 +19,13 @@ git_command_parse 模組單元測試（0.2.1-W3-708）
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from lib.git_command_parse import (
     contains_git_word,
+    find_commit_push_break,
     strip_heredoc_bodies,
     normalize_newlines_to_separators,
     is_literal_pathspec_token,
@@ -1124,3 +1127,64 @@ class TestMsysDirNormalization:
         inv = self._first("git -C /d/side/x status")
         assert inv.dash_c_path == "/d/side/x"
         assert inv.effective_dir == "/d/side/x"
+
+
+# ===== find_commit_push_break（commit 以分號或換行接 push） =====
+
+
+class TestFindCommitPushBreak:
+    @pytest.mark.parametrize("command", [
+        "git commit -m x; git push",
+        "git commit -m x\ngit push",
+        "git commit -m x; echo rc=$?; git push",
+        "git commit -m x && echo ok; git push",
+        "(git -C /p commit -m x; git push)",
+        "(git commit -m x); git push",
+        "(git commit -m x)\ngit push",
+        "{ git commit -m x; git push; }",
+        'bash -c "git commit -m x; git push"',
+        'bash -c "git commit -m x"; git push',
+        "git commit -m x || exit 1\ngit push",
+        "if git commit -m x; then git push; fi",
+        "env A=1 git -c user.name=a commit -m x; nohup git push",
+        "git commit -m x; git commit -m y && git push",
+        "git commit -m \"$(cat <<'EOF'\nsubject\nEOF\n)\"\ngit push",
+        "git commit -F - <<EOF\nbody\nEOF\ngit push",
+        "echo `git commit -m x; git push`",
+    ])
+    def test_break_detected(self, command):
+        assert find_commit_push_break(command) == ";"
+
+    @pytest.mark.parametrize("command", [
+        "git commit -m x && git push",
+        "git commit -m x && echo ok && git push",
+        "git commit -m x && git push; echo done",
+        "git commit -m x && git push; git push",
+        "git commit -m x &&\ngit push",
+        "git commit -m x && \\\ngit push",
+        "git commit -m x && (\ngit push\n)",
+        "git commit -m x && (git push)",
+        "git commit -m x && echo $(git push)",
+        "(git commit -m x\n) && git push",
+        "{ git commit -m x; } && git push",
+        "git commit -m x 2>&1 | tail -3 && git push",
+        "git commit -m x & git push",
+        'bash -c "git commit -m x && git push"',
+        'git commit -m "a; git push"',
+        "git commit -F - <<'EOF'\nnote; git push\nEOF",
+        "git commit -m `date` && git push",
+        "git push; git commit -m x",
+        "git push",
+        "git add a && git commit -m x",
+        "git merge f; git push",
+        "ticket track commit T -m x -- a; git push",
+        "git commit -m x # ; git push",
+        "",
+    ])
+    def test_no_break(self, command):
+        assert find_commit_push_break(command) is None
+
+    def test_unparseable_returns_none_and_logs(self, caplog):
+        with caplog.at_level("INFO", logger="git_command_parse"):
+            assert find_commit_push_break('git commit -m "x; git push') is None
+        assert "commit_push_break" in caplog.text

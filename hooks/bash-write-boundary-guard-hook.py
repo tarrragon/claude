@@ -30,12 +30,14 @@ matcher，禁止主線程（PM）寫入 test/、lib/、*.dart。該限制可被 
   check_file_permission，開發分支（feat/*、fix/* 等）跳過
 - 失敗語意 fail_closed：解析例外或分派層逾時時擋下
 - 殘留風險清單（靜態解析 fail-open，未偵測）：
-  直譯器內動態組成、且命令與原始碼都沒有受限路徑線索的寫入目標（不擋，以
-  additionalContext 警告放行；有線索時以線索路徑判定範圍）；腳本檔內目標無法判定的寫入
-  （不走線索、不警告：既有腳本參數常含 .claude/ 路徑，套用線索會誤擋例行包裝命令）；
-  腳本以 python -m 模組形態執行；同一命令內先寫腳本再執行（PreToolUse 時腳本尚不存在，
-  只剩 argv 的字面路徑線索）；
-  值含其他變數或命令替換的 $VAR（同命令內的字面賦值、~、$HOME、$(pwd) 前綴已展開）；
+  直譯器內連目錄都推不出、且命令與原始碼都沒有受限路徑線索的寫入目標（不擋，以
+  additionalContext 警告放行；有線索時以線索路徑判定範圍；推得出目錄時以目錄判定）；
+  checkout 內既有腳本檔中目標無法常數化的寫入（不走線索、不警告：框架工具寫自己的狀態檔
+  屬例行操作）；執行 shell 腳本檔時檔內的重導向（本 hook 不讀 shell 腳本檔）；
+  腳本以 python -m 模組形態執行；subprocess 內的寫入；
+  目標含未展開的變數或命令替換、且其前的目錄推不出或不在受限範圍（同命令內的字面賦值、~、
+  $HOME、$(pwd) 前綴已展開；變數之前的已知目錄在受限範圍內即擋。開頭為未知變數而其後接
+  .claude/ 時放行並警告，同命令以 mktemp 賦值的變數除外）；
   bash -c／eval 的非字面引數；
   awk -i inplace、ruby、install、truncate、patch、tar -C、dd of=、rsync、ln -s、
   touch、curl -o 與版本控制的還原類子命令（命令集合為列舉式）
@@ -136,17 +138,20 @@ def _find_boundary_violation(command: str, logger) -> Optional[str]:
 
 def _find_scope_violation(command: str, cwd: str, logger,
                           skipped: Optional[List[str]] = None,
-                          opaque: Optional[List[str]] = None) -> Optional[str]:
+                          opaque: Optional[List[str]] = None,
+                          unknown: Optional[List[str]] = None) -> Optional[str]:
     """
     回傳第一個落在 lib/、test/、integration_test/、.claude/**（扣除豁免）的候選寫入路徑
     （換算成 checkout 相對路徑）；無命中回傳 None。
 
     候選路徑相對於 cwd（含命令內 cd 位移）解析，再換算成所在 checkout 根目錄
     （worktree 另加其主 checkout）的相對路徑比對，因此 worktree 內的 lib/x 也會命中。
-    無法靜態判定的路徑（其他變數、命令替換、字串拼接）放行，見模組檔頭殘留風險。
+    含變數或命令替換的目標，其前的已知目錄在受限範圍時回傳該目錄下的替身路徑；
+    其餘無法靜態判定的路徑放行，見模組檔頭殘留風險。
     cwd 不在任何 checkout 內時，以 CLAUDE_PROJECT_DIR 所屬 checkout 為比對基準
     （未設定則維持以 cwd 為基準）。
-    skipped 非 None 時，逐候選追加 "<raw>:<unresolvable|out_of_scope>"（命中者不列）。
+    skipped 非 None 時，逐候選追加 "<raw>:<unresolvable|unknown_prefix|out_of_scope>"
+    （命中者不列）。unknown 非 None 時，收集開頭為未知變數而其後接 .claude/ 的目標（不重複）。
     """
     def skip(raw: str, why: str) -> None:
         if skipped is not None:
@@ -156,6 +161,8 @@ def _find_scope_violation(command: str, cwd: str, logger,
     for raw, rel, why in iter_checkout_write_targets(command, cwd, opaque, opaque):
         if rel is None:
             skip(raw, why)
+            if why == "unknown_prefix" and unknown is not None and raw not in unknown:
+                unknown.append(raw)
             continue
         if not _scope_hit(rel):
             skip(raw, "out_of_scope")
@@ -181,7 +188,7 @@ def _log_decision(logger, decision: str, input_data: dict, reason_code: str,
     """每個放行／阻擋分支記一行穩定可 grep 的判定：
     decision=<allow|deny> source=<main|agent:ID> reason=<code> targets=[...] skipped=[...] cmd=<前 200 字元>
     targets 為 None 時才即時抽取候選目標（抽取失敗記空，不影響判定）。
-    skipped 為路徑範圍檢查逐候選的跳過原因（"<raw>:out_of_scope|unresolvable"），未檢查時為空。"""
+    skipped 為路徑範圍檢查逐候選的跳過原因（"<raw>:out_of_scope|unresolvable|unknown_prefix"），未檢查時為空。"""
     if targets is None:
         try:
             targets = _extract_candidate_paths(command) if command else []
@@ -206,16 +213,36 @@ def _opaque_write_warning(opaque: List[str]) -> Optional[str]:
     )
 
 
+def _unknown_prefix_warning(targets: List[str]) -> Optional[str]:
+    """寫入目標以未知變數開頭再接 .claude/ 的模型可見警告；無則 None。"""
+    if not targets:
+        return None
+    return (
+        "[bash-write-boundary-guard] 放行，但寫入目標開頭是未知變數而其後接 .claude/"
+        f"（{', '.join(targets)}）。本 hook 無法確認它是否寫入本 repo 的 .claude/**。"
+        "若寫入對象在本 repo 內，改用 Edit／Write；寫入暫存區請讓路徑以字面寫出（如 /tmp/...）。"
+    )
+
+
 def _allow_and_exit(logger, reason: str, input_data: Optional[dict] = None,
                     reason_code: str = "", command: str = "",
                     skipped: Optional[List[str]] = None,
-                    opaque: Optional[List[str]] = None) -> int:
+                    opaque: Optional[List[str]] = None,
+                    unknown: Optional[List[str]] = None) -> int:
+    if unknown:
+        reason_code = "unknown_prefix_warning"
     _log_decision(logger, "allow", input_data or {}, reason_code, command, None, skipped)
-    warning = _opaque_write_warning(opaque or [])
-    if warning:
-        # 警告路徑只送 additionalContext，不帶 permission_decision：不擴大略過權限提示的範圍
+    warnings = []
+    opaque_warning = _opaque_write_warning(opaque or [])
+    if opaque_warning:
         logger.info("opaque_write_warning count=%d first=%s", len(opaque), opaque[0][:80].replace("\n", "\\n"))
-        emit_hook_output("PreToolUse", additional_context=warning)
+        warnings.append(opaque_warning)
+    unknown_warning = _unknown_prefix_warning(unknown or [])
+    if unknown_warning:
+        warnings.append(unknown_warning)
+    if warnings:
+        # 警告路徑只送 additionalContext，不帶 permission_decision：不擴大略過權限提示的範圍
+        emit_hook_output("PreToolUse", additional_context="\n".join(warnings))
         return EXIT_ALLOW
     # 放行不輸出 decision：allow 會略過平台的權限提示，等於代用戶核可
     logger.debug("放行不輸出 decision：%s", reason)
@@ -254,7 +281,8 @@ def main() -> int:
     cwd = input_data.get("cwd") or os.getcwd()
     skipped: List[str] = []
     opaque: List[str] = []
-    scope_path = _find_scope_violation(command, cwd, logger, skipped, opaque)
+    unknown: List[str] = []
+    scope_path = _find_scope_violation(command, cwd, logger, skipped, opaque, unknown)
     if scope_path is not None:
         who = "代理人" if is_subagent_environment(input_data) else "主線程"
         reason = (
@@ -263,6 +291,7 @@ def main() -> int:
             "（cat/printf/tee/sed -i/python open()/cp/mv/重導向）寫入。"
             "請改用 Edit 或 Write 工具修改檔案；搬移已追蹤的檔案用 git mv，刪除已追蹤的檔案用 git rm"
             "（mv 的來源與 rm／unlink 的引數同樣受限）；未追蹤的檔案需要刪除或移出時停手回報。"
+            "下次的排查檔改放 session 暫存區，或專案根的 scratch/（框架要求以 /scratch/ 列入 .gitignore）。"
             "不得改用其他 Bash 寫法（python heredoc、argv 傳路徑、腳本檔等）重試同一寫入；"
             "Edit／Write 不可用時停手，於 ticket NeedsContext 記錄並回報 PM。"
             "依行範圍搬移文字（拆檔、移段落）改用 "
@@ -286,7 +315,7 @@ def main() -> int:
     # 第一層決定，不套用 PM 模型
     if is_subagent_environment(input_data):
         logger.info(f"subagent 環境（agent_id={input_data.get('agent_id')}），路徑範圍檢查通過")
-        return _allow_and_exit(logger, "subagent 的 Bash 寫入未命中受限路徑", input_data, "subagent_no_scope_hit", command, skipped, opaque)
+        return _allow_and_exit(logger, "subagent 的 Bash 寫入未命中受限路徑", input_data, "subagent_no_scope_hit", command, skipped, opaque, unknown)
 
     # 開發分支跳過（feat/*, fix/* 等），與 main-thread-edit-restriction 一致；
     # 僅作用於第二層
@@ -295,14 +324,14 @@ def main() -> int:
         logger.info(f"開發分支 '{current_branch}' 上，跳過 Bash 寫入邊界限制")
         return _allow_and_exit(
             logger, f"開發分支 '{current_branch}' 不受主線程 Bash 寫入邊界限制",
-            input_data, "dev_branch_skip", command, skipped, opaque,
+            input_data, "dev_branch_skip", command, skipped, opaque, unknown,
         )
 
     violation_path = _find_boundary_violation(command, logger)
 
     if violation_path is None:
         logger.debug("未偵測到明確的 test/lib/dart 寫入目標，允許（fail-open）")
-        return _allow_and_exit(logger, "未偵測到職責邊界違規的 Bash 寫入形態", input_data, "no_boundary_violation", command, skipped, opaque)
+        return _allow_and_exit(logger, "未偵測到職責邊界違規的 Bash 寫入形態", input_data, "no_boundary_violation", command, skipped, opaque, unknown)
 
     reason = (
         f"偵測到 Bash 寫入職責邊界違規（path={violation_path}）。"

@@ -3,7 +3,7 @@
 
 涵蓋兩個 hook：SessionStart 的可見性層與 PreToolUse 的阻擋層。兩者共用
 `skill_residue_detector` 的判準，測試各自釘住的是「接線與決策」而非偵測邏輯
-本身——偵測邏輯的測試在 `.claude/scripts/test_skill_residue_detector.py`。
+本身——偵測邏輯的測試在 `.claude/scripts/tests/test_skill_residue_detector.py`。
 
 阻擋層特別驗放行路徑：一個永遠阻擋的 gate 會逼使用者一律加 --force，效果
 等同沒有 gate。
@@ -103,6 +103,220 @@ class TestGateTargetParsing:
     )
     def test_extract_target(self, command, expected):
         assert gate_hook.extract_target(command) == expected
+
+
+class TestGateCommandParsing:
+    """推送與 --force 的判定：唯一豁免是單一 ticket 命令；旗標只認同一推送陳述。"""
+
+    def _run(self, command: str, monkeypatch) -> int:
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
+            "tool_input": {"command": command}
+        })))
+        return gate_hook.main()
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'ticket create --why "skill-sync push probe x"',
+            "ticket create --what 'skill-sync push probe' --why \"skill-sync push probe\"",
+            "ticket create --why 'skill-sync push probe; $(x) `y` \\ | > # *'",
+            'ticket create --why "skill-sync push probe\n第二行; | > # *"',
+            '  ticket\tcreate --why "skill-sync push probe"\n',
+        ],
+    )
+    def test_single_ticket_command_is_exempt(self, command, fake_project, monkeypatch):
+        fake_project("見 `lib/ghost.dart`\n")
+        assert gate_hook.extract_target(command) is None
+        assert self._run(command, monkeypatch) == 0
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "out=$(skill-sync push probe 2>&1); rc=$?",
+            "(cd /x && skill-sync push probe)",
+            'bash -c "skill-sync push probe"',
+            'skill-sync push "probe"',
+            "skill-sync push 'probe'",
+            'skill-sync push "probe" 2>/tmp/e',
+            'skill-sync push "probe',
+        ],
+    )
+    def test_real_push_is_detected_and_checked(self, command, fake_project, monkeypatch, capsys):
+        fake_project("見 `lib/ghost.dart`\n")
+        assert gate_hook.extract_target(command) == "probe"
+        assert self._run(command, monkeypatch) == 2
+        assert "lib/ghost.dart" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'skill-sync push probe; echo "--force"',
+            "skill-sync push probe && git push --force",
+            'ticket x --why "--force"; skill-sync push probe',
+        ],
+    )
+    def test_force_in_other_statement_does_not_bypass(self, command, fake_project, monkeypatch):
+        fake_project("見 `lib/ghost.dart`\n")
+        assert self._run(command, monkeypatch) == 2
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'skill-sync push "probe" --force',
+            "skill-sync push --force 'probe'",
+            "out=$(skill-sync push probe --force 2>&1); rc=$?",
+            'bash -c "skill-sync push probe --force"',
+        ],
+    )
+    def test_force_in_same_statement_bypasses(self, command, fake_project, monkeypatch):
+        fake_project("見 `lib/ghost.dart`\n")
+        assert self._run(command, monkeypatch) == 0
+
+    def test_quoted_private_name_with_force_is_blocked(self, fake_project, monkeypatch):
+        root = fake_project("內容乾淨\n")
+        _write_sync_skills_yaml(root, private=["probe"])
+        assert self._run("skill-sync push 'probe' --force", monkeypatch) == 2
+
+    def test_parse_failure_still_guards_private(self, fake_project, monkeypatch):
+        """切分拋例外時退回 regex 判定，private 守衛不因解析失敗而放行。"""
+        root = fake_project("內容乾淨\n")
+        _write_sync_skills_yaml(root, private=["probe"])
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("parser crashed")
+
+        monkeypatch.setattr(gate_hook, "parse_command_statements", boom)
+        assert self._run('skill-sync push "probe"', monkeypatch) == 2
+
+    # 引號或 heredoc 內文會被另一個程式執行的寫法：陳述判定取不到，regex 來源須照擋
+    EXECUTED_STRINGS = [
+        '/bin/bash -c "skill-sync push probe"',
+        '/bin/sh -c "skill-sync push probe"',
+        'dash -c "skill-sync push probe"',
+        'ksh -c "skill-sync push probe"',
+        "bash <<'EOF'\nskill-sync push probe\nEOF",
+        "bash <<EOF\nskill-sync push probe\nEOF",
+        'bash <<< "skill-sync push probe"',
+        'echo "skill-sync push probe" | bash',
+        "printf 'skill-sync push probe\\n' | sh",
+        'ssh host "skill-sync push probe"',
+        'flock /tmp/l -c "skill-sync push probe"',
+        'watch -n 5 "skill-sync push probe"',
+        "python3 -c \"import os; os.system('skill-sync push probe')\"",
+    ]
+
+    @pytest.mark.parametrize("command", EXECUTED_STRINGS)
+    def test_executed_string_is_checked_for_residue(self, command, fake_project, monkeypatch, capsys):
+        fake_project("見 `lib/ghost.dart`\n")
+        assert gate_hook.extract_target(command) == "probe"
+        assert self._run(command, monkeypatch) == 2
+        assert "lib/ghost.dart" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("command", EXECUTED_STRINGS)
+    def test_executed_string_is_checked_for_private(self, command, fake_project, monkeypatch, capsys):
+        root = fake_project("內容乾淨\n")
+        _write_sync_skills_yaml(root, private=["probe"])
+        assert self._run(command, monkeypatch) == 2
+        assert "專案特化" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # 單一 ticket 命令以外的文字一律照常檢查
+            'echo "skill-sync push probe"',
+            "cat <<'EOF'\nskill-sync push probe\nEOF",
+            "ticket track append-log x \"$(cat <<'EOF'\nskill-sync push probe\nEOF\n)\"",
+            "git commit -m 'skill-sync push probe'",
+            "grep -rn 'skill-sync push probe' . | head -5",
+            "cd /x && ticket create --why 'skill-sync push probe'",
+            'if true; then echo "skill-sync push probe"; fi',
+            'uv run --project p ticket create --why "skill-sync push probe"',
+            # 管線含 stderr、git 會執行引數的長選項與其縮寫
+            'echo "skill-sync push probe" |& bash',
+            'echo "skill-sync push probe" |&sh',
+            "git push --receive-pack='skill-sync push probe' origin",
+            'git fetch --upload-pack "skill-sync push probe" origin',
+            'git pull --upload-pack "skill-sync push probe" origin',
+            "git push --exe='skill-sync push probe' origin",
+            "git fetch --upload-pa='skill-sync push probe' origin",
+            # ticket 命令之後接會執行字串的內容
+            'ticket list "$(/bin/bash -c \'skill-sync push probe\')"',
+            'echo "$(/bin/bash -c \'skill-sync push probe\')"',
+            'ticket show "skill-sync push probe" | bash',
+            'ticket list && /bin/bash -c "skill-sync push probe"',
+            'ticket list\n/bin/bash -c "skill-sync push probe"',
+            "git -c alias.x='!skill-sync push probe' x",
+            'git submodule foreach "skill-sync push probe"',
+            'git rebase --exec "skill-sync push probe" HEAD~1',
+            "cat <<EOF\n$(skill-sync push probe)\nEOF",
+            "cat <<EOF\n`skill-sync push probe`\nEOF",
+            'echo "skill-sync push probe" | sudo -s',
+            'env -S "skill-sync push probe"',
+            '/bin/bash -c "skill-sync push probe"; skill-sync push clean',
+            'echo "skill-sync push probe" | xargs -I{} sh -c "{}"',
+            "rg --pre 'skill-sync push probe' x",
+        ],
+    )
+    def test_commands_that_may_execute_text_are_checked(self, command, fake_project, monkeypatch, capsys):
+        fake_project("見 `lib/ghost.dart`\n")
+        assert self._run(command, monkeypatch) == 2
+        assert "lib/ghost.dart" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "command,private",
+        [
+            ('/bin/bash -c "skill-sync push probe"; skill-sync push clean', "probe"),
+            ('/bin/bash -c "skill-sync push probe"; skill-sync push clean', "clean"),
+            ("skill-sync push one; skill-sync push two", "one"),
+            ("skill-sync push one; skill-sync push two", "two"),
+            ('skill-sync push "one"; skill-sync push "two"', "two"),
+            ('skill-sync push one --force; skill-sync push "two" --force', "two"),
+        ],
+    )
+    def test_every_push_target_is_checked(self, command, private, fake_project, monkeypatch, capsys):
+        root = fake_project("內容乾淨\n")
+        _write_sync_skills_yaml(root, private=[private])
+        assert self._run(command, monkeypatch) == 2
+        assert f"阻擋 push '{private}'" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "skill-sync push probe --force; skill-sync push probe",
+            "skill-sync push clean --force; skill-sync push probe",
+        ],
+    )
+    def test_force_applies_only_to_its_own_statement(self, command, fake_project, monkeypatch):
+        fake_project("見 `lib/ghost.dart`\n")
+        assert self._run(command, monkeypatch) == 2
+
+    # 豁免條件逐項的反例：任一項不成立即照常檢查
+    @pytest.mark.parametrize(
+        "suffix",
+        [
+            "; true", "| cat", "& true", "(x)", ")", "> /tmp/f", "< /tmp/f", "`x`", "$HOME",
+            "\\x", "\ntrue", "\rtrue", "{a", "a}", "!", "*", "?", "~", "#x",
+            '"$x"', '"`x`"', '"a\\b"', '"unclosed', "'unclosed",
+        ],
+    )
+    def test_ticket_command_with_shell_syntax_is_not_exempt(self, suffix, fake_project):
+        fake_project("內容乾淨\n")
+        command = f'ticket create --why "skill-sync push probe" {suffix}'
+        assert "probe" in gate_hook.parse_push_targets(command)
+
+    @pytest.mark.parametrize(
+        "prefix",
+        ["X=1 ticket", "/usr/bin/ticket", "uv run ticket", "ticket-x", "tickets", "env ticket"],
+    )
+    def test_only_bare_ticket_is_exempt(self, prefix, fake_project):
+        fake_project("內容乾淨\n")
+        command = f'{prefix} create --why "skill-sync push probe"'
+        assert "probe" in gate_hook.parse_push_targets(command)
+
+    def test_text_mentioned_and_real_names_are_both_checked(self, fake_project):
+        fake_project("內容乾淨\n")
+        command = 'ticket x --why "skill-sync push foo"; skill-sync push "abc"'
+        assert gate_hook.parse_push_targets(command) == {"abc": False, "foo": False}
 
 
 class TestGateDecision:

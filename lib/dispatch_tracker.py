@@ -22,8 +22,9 @@ Active Dispatch Tracker 共用模組
 - prune_dispatches: 依呼叫端提供的判準清理條目（`_state_lock` 保護的
   read-modify-write 週期，供 track_dispatch_check.py `--prune` 等
   需要自訂清理判準的呼叫端使用，不需各自重新實作鎖與原子寫）
-- release_dispatch: PM 明示放棄恢復本 session 無票代理人時移除條目，並留下
+- release_dispatch: PM 明示放棄恢復本 session 代理人時移除條目，並留下
   釋放紀錄（state["released"]，保留 RELEASED_MAX_AGE_HOURS）
+- release_ticket_dispatches: 同上，一次處理本 session 某票的所有條目
 - restore_released: SendMessage 送往已釋放的代理人時把條目放回
   （active-dispatch-tracker-hook 的 PostToolUse(SendMessage) 路徑）
 - detect_orphan_branches: 偵測 orphan worktree 分支
@@ -792,6 +793,10 @@ def filter_dispatches_for_checkout(
 def is_file_under_dispatch(project_root: Path, filepath: str) -> Optional[Dict]:
     """檢查檔案是否正在被派發的代理人處理。
 
+    略過 turn_ended_at 已設定的條目：本函式只供主線程編輯守衛提醒「有人正在
+    寫」，回合結束後代理人不再寫檔。bare-commit、process-skip、workspace-wipe
+    三支守衛刻意仍計入這些條目，它們防的是尚未提交的變更被掃入，不要改成一致。
+
     Args:
         project_root: 專案根目錄
         filepath: 要檢查的檔案路徑
@@ -801,6 +806,8 @@ def is_file_under_dispatch(project_root: Path, filepath: str) -> Optional[Dict]:
     """
     dispatches = get_active_dispatches(project_root)
     for dispatch in dispatches:
+        if dispatch.get("turn_ended_at"):
+            continue
         if filepath in dispatch.get("files", []):
             return dispatch
     return None
@@ -912,7 +919,6 @@ RELEASE_OK = "released"
 RELEASE_NOT_FOUND = "not_found"
 RELEASE_OTHER_SESSION = "other_session"
 RELEASE_AMBIGUOUS = "ambiguous"
-RELEASE_HAS_TICKET = "has_ticket"
 RELEASE_ISOLATED = "isolated"
 RELEASE_IN_TURN = "in_turn"
 RELEASE_NO_SESSION = "no_session"
@@ -954,6 +960,26 @@ def _prune_released(state: Dict, now: datetime) -> None:
         state.pop("released", None)
 
 
+def _release_refusal(entry: Dict) -> Optional[str]:
+    """本 session 單筆條目不可釋放的結果代碼；可釋放回傳 None。"""
+    if entry.get("branch_name") == "worktree":
+        return RELEASE_ISOLATED
+    if not entry.get("turn_ended_at"):
+        return RELEASE_IN_TURN
+    return None
+
+
+def _move_to_released(state: Dict, entries: List[Dict]) -> None:
+    """把 entries 移出 dispatches 並寫入釋放紀錄（就地修改，呼叫端須持鎖）。"""
+    now = datetime.now(timezone.utc)
+    _prune_released(state, now)
+    for entry in entries:
+        state["dispatches"].remove(entry)
+        record = dict(entry)
+        record["released_at"] = now.isoformat()
+        state.setdefault("released", []).append(record)
+
+
 def release_dispatch(
     project_root: Path, key: str, session_id: str
 ) -> Tuple[str, List[Dict]]:
@@ -969,7 +995,6 @@ def release_dispatch(
     - 本 session 比對到多筆：需改用 agent_id 指定。
     - 條目為 isolation=worktree（branch_name == "worktree"）：
       isolated-subagent-main-write-guard 依此映射判定隔離代理人身分。
-    - 條目有 ticket_id：該清除路徑是 `ticket track complete`。
     - turn_ended_at 為空：代理人回合仍在進行，釋放會讓守衛立刻看不到它。
       卡住不結束的回合由 cleanup_expired 的回合中 TTL（以 dispatched_at 起算）回收。
 
@@ -998,22 +1023,45 @@ def release_dispatch(
             return RELEASE_OTHER_SESSION, matches
         if len(own) > 1:
             return RELEASE_AMBIGUOUS, own
-        entry = own[0]
-        if entry.get("branch_name") == "worktree":
-            return RELEASE_ISOLATED, own
-        if entry.get("ticket_id"):
-            return RELEASE_HAS_TICKET, own
-        if not entry.get("turn_ended_at"):
-            return RELEASE_IN_TURN, own
+        refusal = _release_refusal(own[0])
+        if refusal:
+            return refusal, own
 
-        now = datetime.now(timezone.utc)
-        state["dispatches"].remove(entry)
-        _prune_released(state, now)
-        record = dict(entry)
-        record["released_at"] = now.isoformat()
-        state.setdefault("released", []).append(record)
+        _move_to_released(state, own)
         _write_state(project_root, state)
-        return RELEASE_OK, [entry]
+        return RELEASE_OK, own
+
+
+def release_ticket_dispatches(
+    project_root: Path, ticket_id: str, session_id: str
+) -> Tuple[List[Dict], List[Tuple[str, Dict]]]:
+    """釋放本 session 綁定 ticket_id 且可釋放的所有條目（判準同 release_dispatch）。
+
+    Returns:
+        (已釋放條目, [(保留原因的結果代碼, 條目)])。ticket_id 或 session_id 為空、
+        或沒有該票條目時兩者皆空；沒有任何條目被釋放時不寫入狀態檔。
+    """
+    released: List[Dict] = []
+    kept: List[Tuple[str, Dict]] = []
+    if not ticket_id or not session_id:
+        return released, kept
+    with _state_lock(project_root):
+        state = _read_state(project_root)
+        for entry in state["dispatches"]:
+            if not isinstance(entry, dict) or entry.get("ticket_id") != ticket_id:
+                continue
+            if entry.get("session_id") != session_id:
+                kept.append((RELEASE_OTHER_SESSION, entry))
+                continue
+            refusal = _release_refusal(entry)
+            if refusal:
+                kept.append((refusal, entry))
+            else:
+                released.append(entry)
+        if released:
+            _move_to_released(state, released)
+            _write_state(project_root, state)
+    return released, kept
 
 
 def restore_released(

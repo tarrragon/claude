@@ -74,8 +74,8 @@ class Test5w1hComplianceEffort:
         }
         rc, stdout, _ = _run_hook(self.HOOK, payload)
         assert rc == 0
-        # medium 不短路，會走 make_decision；Read 工具放行
-        assert "allow" in stdout.lower()
+        # medium 不短路，會走 make_decision；Read 工具放行（不輸出決定）
+        assert "deny" not in stdout.lower()
 
     def test_high_effort_runs_full_path(self):
         payload = {

@@ -96,8 +96,7 @@
 | Claude Code（當前版本） | 執行環境。框架以當前版本的 Claude Code 為準開發與驗證，不保證舊版相容；舊版缺少的工具或事件，對應的 hook 註冊不會保留。請先把 Claude Code 更新到最新版 |
 | git 2.28 以上 | 版本控制、worktree；`reference-transaction` hook 從 2.28 開始提供 |
 | Python 3.11 以上 | 工具腳本（`sync-claude-pull.py` 宣告 `>=3.11`）。`project-init check` 只回報偵測到的版本，不判斷是否足夠 |
-| uv | 執行 Hook、skill 的 CLI 與測試。沒有 uv 時 Hook 與 `project-init` 都無法執行 |
-| pyyaml（裝在 `python3` 指向的 Python） | 同步腳本 `sync-claude-pull.py` 拉取後，依 `config/hook-registry.yaml` 把 `settings.json` 缺少的 hook 補登記。缺少 pyyaml 時，腳本在 stderr 印出「auto_register_hooks 降級：缺少 pyyaml」並跳過這一步，結束碼不變；登記表有、`settings.json` 沒有的 hook 不會補上 |
+| uv | 執行 Hook、skill 的 CLI 與測試。沒有 uv 時 Hook 與 `project-init` 都無法執行。`sync-claude-pull.py` 需要的 pyyaml 由 uv 依腳本的宣告取得 |
 | gh（GitHub CLI，已登入） | 回報框架 issue |
 | zhtw-mcp（選用） | 繁體中文用語檢查。不使用時建立 `.claude/.zhtw-mcp-skip`，略過啟動時的可用性檢查 |
 
@@ -118,7 +117,7 @@ rm -rf .claude/.github
 
 接著在專案根目錄啟動 Claude Code，依序完成：
 
-1. **接受 workspace trust**：Claude Code 第一次在這個目錄啟動時，會詢問是否信任此資料夾，選信任；已信任過的目錄不會再詢問。之後 SessionStart hook 會把框架的 CLI（如 `ticket`、`worktree`、`doc`、`skill-sync`、`project-init`）安裝成 `~/.local/bin` 下的 shim（轉呼叫框架腳本的小型啟動檔，讓你在終端機直接輸入指令名稱）。以 `command -v ticket` 確認 shim 在 PATH 中（應顯示 `~/.local/bin` 下的路徑），找不到時把 `export PATH="$HOME/.local/bin:$PATH"` 加進 shell 設定檔（如 `~/.zshrc`）。shim 也可手動安裝：`python3 .claude/scripts/install-skill-clis.py`。
+1. **接受 workspace trust**：Claude Code 第一次在這個目錄啟動時，會詢問是否信任此資料夾，選信任；已信任過的目錄不會再詢問。之後 SessionStart hook 會把框架的 CLI（如 `ticket`、`worktree`、`doc`、`skill-sync`、`project-init`）安裝成 `~/.local/bin` 下的 shim（轉呼叫框架腳本的小型啟動檔，讓你在終端機直接輸入指令名稱）。以 `command -v ticket` 確認 shim 在 PATH 中（應顯示 `~/.local/bin` 下的路徑），找不到時把 `export PATH="$HOME/.local/bin:$PATH"` 加進 shell 設定檔（如 `~/.zshrc`）。shim 也可手動安裝：`uv run --no-project .claude/scripts/install-skill-clis.py`。
 2. **檢查環境**：`project-init check` 檢查 Python、uv、ripgrep 等項目，git 與 gh 要自己確認。
 3. **建立 `CLAUDE.md`**：複製 `.claude/templates/CLAUDE-template.md` 到專案根目錄，填入專案身份、技術選型與 Phase 3b 的實作代理人。有備份時，把舊 `CLAUDE.md` 的內容併進來。
 4. **建立 `settings.local.json`**：複製 `.claude/templates/settings-local-template.json` 為 `.claude/settings.local.json`，依檔內說明刪除註解：所有以 `_` 開頭的鍵（`_README`、`_INSTRUCTIONS`、`_COMMENT_MCP_SERVERS`），以及 `permissions.allow` 清單內以 `_COMMENT` 開頭的字串；再移除不適用的語言權限。有備份時，把舊 `settings.local.json` 的權限與 MCP 設定併進來。接著執行 `project-init onboard`：它檢查設定是否完整，檢查的項目由前面幾步建立，所以排在這裡；並列出 Flutter 專屬與專案專屬的 Hook 清單（分類見 `.claude/config/hook-language-classification.yaml`）。
@@ -408,7 +407,7 @@ worktree merge --branch <分支名>                  # 只用於萃取不到票�
 worktree cleanup <票號>                           # 清理已合併的 worktree
 ```
 
-- 票不是 completed 時，`worktree merge <票號>` 在合併前就拒絕，以結束碼 1 結束，main 與分支都不變。拒絕訊息會建議先 complete；要先合併再完成票時，改用 `--pre-acceptance`。
+- 票不是 completed 時，`worktree merge <票號>` 在合併前就拒絕，以結束碼 1 結束，main 與分支都不變。拒絕訊息會列出 `--pre-acceptance` 的寫法；不是 worktree 派發而票已做完時，才先 complete。
 - worktree 只含 git 追蹤的內容。`.gitignore` 排除的依賴（如 `node_modules`）要在 worktree 內另外安裝，建置快取則在第一次建置時重新產生（較慢），見 worktree SKILL〈worktree 不含的狀態〉。
 
 以 Agent 工具派發代理人時，可加上參數 `isolation: "worktree"`，由 Claude Code 自動建立隔離 worktree。隔離 worktree 從 `origin/main` 建立（`worktree create` 則從本機 `main`），派發前先 push main，否則會建在舊的基底上。這種派發下代理人只做到在 worktree 內 commit；主線程以 `worktree merge --branch <分支名>` 合併（經合併閘門），驗證之後才在主 checkout 執行 `complete`（見 [references/agent-definition-standard-details.md](./references/agent-definition-standard-details.md)〈隔離派發的收尾界線〉）。
@@ -422,7 +421,7 @@ suites:
     command: [npm, test]
 ```
 
-**測試名額**：主線程與代理人跑測試時，命令經 `python3 .claude/scripts/run-with-timeout.py <秒數> -- <命令>` 執行，`<秒數>` 是命令本身的逾時上限（排隊時間不計入）。腳本判為較重的命令（如沒有指定測試檔的全套件）才排隊取得全機共用名額，避免多個 session 同時跑全套件拖垮機器。結束碼 124 是逾時，125 是等不到名額（命令沒有執行）。
+**測試名額**：主線程與代理人跑測試時，命令經 `uv run --no-project .claude/scripts/run-with-timeout.py <秒數> -- <命令>` 執行，`<秒數>` 是命令本身的逾時上限（排隊時間不計入）。腳本判為較重的命令（如沒有指定測試檔的全套件）才排隊取得全機共用名額，避免多個 session 同時跑全套件拖垮機器。結束碼 124 是逾時，125 是等不到名額（命令沒有執行）。
 
 worktree 指令與合併閘門見 [skills/worktree/SKILL.md](./skills/worktree/SKILL.md)〈合併前全套件（merge 預設行為）〉，測試名額見 [shared-resources.md](./skills/multi-session-orchestration/references/shared-resources.md)〈2. 名額佇列〉。
 
@@ -444,7 +443,7 @@ worktree 指令與合併閘門見 [skills/worktree/SKILL.md](./skills/worktree/S
 ### 開始協作
 
 1. 選一個 session 擔任主控，執行 `/rename 主控`。
-2. 主控建立協調票。版本已凍結（`docs/todolist.yaml` 有 `scope: frozen`）時，`ticket create` 會擋下新的根票，包括協調票：改對進行中的票執行 `ticket track set-coordination <票號>`，或在凍結前建好協調票。版本尚未凍結時，在〈Ticket 系統〉的 `ticket create` 參數之外加上 `--coordination`，建好後以 `ticket track claim <票號>` 認領（新票是 pending，認領後才是 in_progress）。協調票是 active 版本中帶 `coordination: true` 且狀態為 in_progress 的票，線狀態面板與狀態列都從它讀取資料。
+2. 主控建立協調票。不論版本是否凍結（`docs/todolist.yaml` 的 `scope: frozen`），都在〈Ticket 系統〉的 `ticket create` 參數之外加上 `--coordination`，建好後以 `ticket track claim <票號>` 認領（新票是 pending，認領後才是 in_progress）。協調票是 active 版本中帶 `coordination: true` 且狀態為 in_progress 的票，線狀態面板與狀態列都從它讀取資料。
 3. 主控在協調票的 `## Solution` 為每條線寫目標行與現行佇列行。佇列變動時追加新行，不改舊行，每條線以最後一行為準：
 
    ```text
@@ -511,8 +510,8 @@ line-board 是隨 skills 目錄載入的 Claude Code plugin，讓你在一個終
 
 ```bash
 FI=.claude/skills/framework-issue/scripts
-python3 $FI/section_comment.py dedup --keywords "<關鍵字>" "<另一組關鍵字>"   # 先查重
-python3 $FI/create_issue.py --title "<標題>" --body "$(cat <內文的檔案>)"    # 沒有重複才建立
+uv run --no-project $FI/section_comment.py dedup --keywords "<關鍵字>" "<另一組關鍵字>"   # 先查重
+uv run --no-project $FI/create_issue.py --title "<標題>" --body "$(cat <內文的檔案>)"    # 沒有重複才建立
 ```
 
 內文先寫進一個檔案，再以 `"$(cat <內文的檔案>)"` 傳入。擋下的訊息常含反引號，依〈Ticket 系統〉的通則，不直接寫在雙引號裡。
@@ -520,7 +519,7 @@ python3 $FI/create_issue.py --title "<標題>" --body "$(cat <內文的檔案>)"
 沒有 gh 時，先在 GitHub 網頁的 `tarrragon/claude` Issues 頁以關鍵字搜尋查重，沒有重複再以「框架問題回報」範本建立 issue（範本要求填 `.claude/VERSION`）。
 
 - `create_issue.py` 會自動附上環境資訊與框架版本（`.claude/VERSION`）。
-- 查重命中時，逐一判定命中的 issue 與你的問題是什麼關係：判定為重複，就改用 `python3 $FI/section_comment.py observe <issue 號> --summary "<摘要>" --session <識別> --content-file <內容檔>` 補充實測（`--session` 會公開寫進 comment 首行，不要放專案名稱），`observe` 同樣會自動附上框架版本；同一領域、不同層級（例如框架整體對單一 skill）是切分，只是提及、領域不同是引用，這兩種就建新 issue 並在內文引用（見 [comment-as-section-protocol.md](./skills/framework-issue/references/comment-as-section-protocol.md)〈init 前查重：三種關係處置〉）。
+- 查重命中時，逐一判定命中的 issue 與你的問題是什麼關係：判定為重複，就改用 `uv run --no-project $FI/section_comment.py observe <issue 號> --summary "<摘要>" --session <識別> --content-file <內容檔>` 補充實測（`--session` 會公開寫進 comment 首行，不要放專案名稱），`observe` 同樣會自動附上框架版本；同一領域、不同層級（例如框架整體對單一 skill）是切分，只是提及、領域不同是引用，這兩種就建新 issue 並在內文引用（見 [comment-as-section-protocol.md](./skills/framework-issue/references/comment-as-section-protocol.md)〈init 前查重：三種關係處置〉）。
 - 結束碼 3 表示降級、結果不完整，或被拒絕而沒有送出（例如 gh 未登入、部分查詢失敗、observe 的內容為空），讀 stderr 的說明。
 - consumer 不自行修改 `.claude/` 的通用內容。修正由主控方排進某個版本發版，issue 會留言寫明哪一版修好，之後以 `/sync-pull` 取得。
 - 等修復期間，如果框架問題讓你的工作需要繞路、重做或停工，在該 issue 以 `observe` 附一則觀測，`--summary` 與內容檔第一行都寫「拖慢專案」與受影響的工作。主控方規劃版本時會讀這些標記（見 [escalation-flow.md](./skills/framework-issue/references/escalation-flow.md)〈修復時點：版本分診〉）。

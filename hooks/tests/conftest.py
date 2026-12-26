@@ -119,7 +119,8 @@ def isolate_hook_logs(tmp_path, monkeypatch):
     hook_utils.hook_logging 模組內綁定的 get_project_root。本 fixture 僅
     monkeypatch 該模組層綁定，使日誌目錄落在每個測試專屬的 tmp_path，而不影響
     其他模組（hook 主程式、ticket validator 等）各自 import 的 get_project_root
-    或 CLAUDE_PROJECT_DIR 環境變數。
+    或 CLAUDE_PROJECT_DIR 環境變數。共用狀態根（get_shared_state_root）同樣改寫，
+    因為隔離旗標被移除且 cwd 在 linked worktree 時日誌根取自它。
 
     與 session 級 isolate_project_root 的分工：本 fixture 只處理同程序內
     lib.hook_logging 的解析；subprocess hook 與自行拼 hook-logs 路徑的模組由
@@ -153,6 +154,20 @@ def isolate_hook_logs(tmp_path, monkeypatch):
         return log_root if is_production else resolved
 
     monkeypatch.setattr(_hl, "get_project_root", _isolated_get_project_root)
+
+    from lib.hook_base import get_main_checkout_root
+
+    _original_shared_root = _hl.get_shared_state_root
+    _real_roots = {_production_root}
+    _main_root = get_main_checkout_root(_production_root)
+    if _main_root is not None:
+        _real_roots.add(_main_root.resolve())
+
+    def _isolated_shared_root(default_root=None):
+        resolved = _original_shared_root(default_root)
+        return log_root if Path(resolved).resolve() in _real_roots else resolved
+
+    monkeypatch.setattr(_hl, "get_shared_state_root", _isolated_shared_root)
     yield log_root
 
 

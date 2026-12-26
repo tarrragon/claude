@@ -37,7 +37,14 @@ def silence_lines(root):
 
 
 def run_suite(tmp_path, runner, **kwargs):
-    return mg._run_suites(["hooks"], str(tmp_path), str(tmp_path), runner, str(tmp_path), **kwargs)
+    return mg._run_suites(["hooks"], str(tmp_path), str(tmp_path), runner, str(tmp_path), **kwargs).reason
+
+
+def _refused_outcome(output=""):
+    """名額閘門放棄等待的執行結果。"""
+    outcome = mg.SuiteOutcome(125, output, 2.5)
+    outcome.slot_refused = True
+    return outcome
 
 
 class TestSilenceMeasurement:
@@ -186,7 +193,7 @@ class TestSilenceLog:
         monkeypatch.setattr(mg, "suite_command", lambda *_a: [sys.executable, "-c", "print('1 passed')"])
         monkeypatch.setattr(mg, "subset_command", lambda *_a: [sys.executable, "-c", "print('1 passed')"])
         monkeypatch.setattr(mg, "wrapped_argv", lambda cmd, timeout=0: cmd)
-        monkeypatch.setattr(mg, "_ensure_artifacts", lambda *_a: "")
+        monkeypatch.setattr(mg, "_ensure_artifacts", lambda *_a: mg.GREEN)
 
     def test_real_runner_writes_one_line(self, tmp_path):
         assert run_suite(tmp_path, mg.default_runner) == ""
@@ -206,9 +213,11 @@ class TestSilenceLog:
         run_suite(tmp_path, mg.default_runner)
         assert SILENCE_LINE.search(silence_lines(tmp_path)[0]).group(2) == "子集"
 
-    @pytest.mark.parametrize("rc,status",[(1, "紅燈"), (124, "逾時"), (125, "名額等待逾時")])
-    def test_failed_suite_also_writes_line(self, tmp_path, rc, status):
-        assert run_suite(tmp_path, lambda _a, _c: mg.SuiteOutcome(rc, "1 failed", 2.5))
+    @pytest.mark.parametrize("rc,refused,status", [(1, False, "紅燈"), (124, False, "逾時"),
+                                                   (125, True, "名額等待逾時"), (125, False, "紅燈")])
+    def test_failed_suite_also_writes_line(self, tmp_path, rc, refused, status):
+        outcome = _refused_outcome("1 failed") if refused else mg.SuiteOutcome(rc, "1 failed", 2.5)
+        assert run_suite(tmp_path, lambda _a, _c: outcome)
         m = SILENCE_LINE.search(silence_lines(tmp_path)[0])
         assert m.group(3, 7) == ("2.5s", status)
 
@@ -240,6 +249,26 @@ class TestSilenceLog:
 
 
 # ---------- 無輸出卡住判定（3.10.0-W1-586.2） ----------
+
+class _ClockFromFirstOutput(mg._SilenceClock):
+    """第一塊輸出之前不算靜默：子程序啟動速度隨負載改變，不得左右卡住判定的測試結果。"""
+
+    def __init__(self):
+        super().__init__()
+        self._has_output = False
+
+    def touch(self):
+        super().touch()
+        self._has_output = True
+
+    def idle(self):
+        return super().idle() if self._has_output else 0.0
+
+
+@pytest.fixture
+def silence_from_first_output(monkeypatch):
+    monkeypatch.setattr(mg, "_SilenceClock", _ClockFromFirstOutput)
+
 
 def _hang_code(pid_file, ignore_term=False):
     """先印一行與 pid，再靜默睡眠；pid 以改名原子寫入，供測試確認程序已結束。"""
@@ -304,6 +333,7 @@ class TestSilenceLimit:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="以 POSIX 訊號與 ps 驗證")
+@pytest.mark.usefixtures("silence_from_first_output")
 class TestHangKill:
     @pytest.fixture(autouse=True)
     def own_slot(self, tmp_path, monkeypatch):
@@ -364,6 +394,7 @@ def _real_hang_runner(code, limit=1.0):
     return run
 
 
+@pytest.mark.usefixtures("silence_from_first_output")
 class TestStdoutPreferredForTail:
     """最後開始的測試與最後一行以 stdout 為先；合併輸出契約（stdout 接 stderr）不變，另以屬性攜帶。"""
 
@@ -371,11 +402,11 @@ class TestStdoutPreferredForTail:
     def plain_suite(self, monkeypatch):
         monkeypatch.delenv(mg.SILENCE_ENV, raising=False)
         monkeypatch.setattr(mg, "wrapped_argv", lambda cmd, timeout=0: cmd)
-        monkeypatch.setattr(mg, "_ensure_artifacts", lambda *_a: "")
+        monkeypatch.setattr(mg, "_ensure_artifacts", lambda *_a: mg.GREEN)
 
     def reason(self, tmp_path, code):
         return mg._run_suites(["hooks"], str(tmp_path), str(tmp_path), _real_hang_runner(code), str(tmp_path),
-                              tag="s" * 40)
+                              tag="s" * 40).reason
 
     def test_outcome_keeps_combined_contract_and_carries_streams(self, tmp_path):
         outcome = mg.default_runner([sys.executable, "-c", "import sys; print('o'); sys.stderr.write('e\\n')"],
@@ -403,6 +434,7 @@ class TestStdoutPreferredForTail:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="以 POSIX 程序群組驗證")
+@pytest.mark.usefixtures("silence_from_first_output")
 class TestFinishedMainProcessIsNotHung:
     """主程序已結束、逃出程序群組的孫程序仍握著管線：以真實結束碼收尾，不蓋成卡住。"""
 
@@ -410,12 +442,13 @@ class TestFinishedMainProcessIsNotHung:
     def test_real_exit_code_is_kept(self, tmp_path, monkeypatch, rc):
         monkeypatch.setattr(mg, "_STOP_GRACE_SECONDS", 0.5)
         pid_file = tmp_path / "grandchild.pid"
-        child = (f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(20)")
-        code = ("import subprocess, sys, time\n"
-                f"subprocess.Popen([sys.executable, '-c', {child!r}], start_new_session=True)\n"
-                f"time.sleep(0.5)\nprint('main done', flush=True)\nsys.exit({rc})")
+        # 孫程序活得比門檻久：「主程序已結束」的判定失效時會等到門檻而判為卡住
+        code = ("import subprocess, sys\n"
+                "p = subprocess.Popen(['sleep', '120'], start_new_session=True)\n"
+                f"open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
+                f"print('main done', flush=True)\nsys.exit({rc})")
         try:
-            outcome = mg.default_runner([sys.executable, "-u", "-c", code], str(tmp_path), silence_limit=1.0)
+            outcome = mg.default_runner([sys.executable, "-u", "-c", code], str(tmp_path), silence_limit=10.0)
             assert outcome[0] == rc and outcome.hung is False
             assert "main done" in outcome[1]
         finally:  # 只清自己開的孫程序
@@ -463,13 +496,13 @@ class TestMarkerSpoofing:
     @pytest.fixture(autouse=True)
     def plain_suite(self, monkeypatch):
         monkeypatch.setattr(mg, "wrapped_argv", lambda cmd, timeout=0: cmd)
-        monkeypatch.setattr(mg, "_ensure_artifacts", lambda *_a: "")
+        monkeypatch.setattr(mg, "_ensure_artifacts", lambda *_a: mg.GREEN)
 
     def test_red_output_line_starting_with_marker_is_not_undetermined(self, tmp_path):
         out = f"{mg.UNDETERMINED_MARKER} fake line from a test\n1 failed"
-        reason = mg._run_suites(["hooks"], str(tmp_path), str(tmp_path), lambda _a, _c: (1, out), str(tmp_path),
-                                tag="m" * 40)
-        assert reason and not mg.is_undetermined(reason)
+        verdict = mg._run_suites(["hooks"], str(tmp_path), str(tmp_path), lambda _a, _c: (1, out), str(tmp_path),
+                                 tag="m" * 40)
+        assert verdict.kind == mg.KIND_RED and mg.gate_result_label(verdict.kind) == mg.GATE_RED
 
 
 class TestPartialFile:
@@ -540,8 +573,19 @@ class TestArtifactGeneratorTimeout:
                         "    artifacts:\n      - path: gen/out.txt\n        generate: [make, gen]\n", encoding="utf-8")
         timeout = mg._ensure_artifacts("other", str(tmp_path), str(tmp_path), lambda _a, _c: (124, ""))
         failed = mg._ensure_artifacts("other", str(tmp_path), str(tmp_path), lambda _a, _c: (2, "boom"))
-        assert timeout.startswith(mg.UNDETERMINED_MARKER) and "gen/out.txt" in timeout
-        assert "快照缺生成產物" in failed and not failed.startswith(mg.UNDETERMINED_MARKER)
+        assert timeout.kind == mg.KIND_UNDETERMINED and "gen/out.txt" in timeout.reason
+        assert "快照缺生成產物" in failed.reason and failed.kind == mg.KIND_ABORTED
+
+    @pytest.mark.parametrize("refused,kind", [(True, "not_executed"), (False, "aborted")])
+    def test_generator_125_is_not_executed_only_when_slot_refused(self, tmp_path, refused, kind):
+        decl = tmp_path / mg.DECLARATION_PATH
+        decl.parent.mkdir(parents=True)
+        decl.write_text("suites:\n  other:\n    prefixes: [x/]\n    command: [echo, hi]\n"
+                        "    artifacts:\n      - path: gen/out.txt\n        generate: [make, gen]\n", encoding="utf-8")
+        outcome = _refused_outcome() if refused else (125, "docker: image not found")
+        verdict = mg._ensure_artifacts("other", str(tmp_path), str(tmp_path), lambda _a, _c: outcome)
+        assert verdict.kind == kind
+        assert refused or "docker: image not found" in verdict.reason
 
 
 class TestRunSuitesHang:
@@ -549,7 +593,7 @@ class TestRunSuitesHang:
     def plain_suite(self, monkeypatch):
         monkeypatch.delenv(mg.SILENCE_ENV, raising=False)
         monkeypatch.setattr(mg, "wrapped_argv", lambda cmd, timeout=0: cmd)
-        monkeypatch.setattr(mg, "_ensure_artifacts", lambda *_a: "")
+        monkeypatch.setattr(mg, "_ensure_artifacts", lambda *_a: mg.GREEN)
 
     @staticmethod
     def hung_runner(output="a/t.py::test_a PASSED\na/t.py::test_slow "):
@@ -563,7 +607,7 @@ class TestRunSuitesHang:
 
     def test_hang_reason_names_cause_last_line_and_last_started_test(self, tmp_path):
         reason = mg._run_suites(["hooks"], str(tmp_path), str(tmp_path), self.hung_runner(), str(tmp_path),
-                                tag="c" * 40)
+                                tag="c" * 40).reason
         assert reason.startswith(mg.UNDETERMINED_MARKER)
         assert "無輸出卡住" in reason and "a/t.py::test_slow" in reason and "300" in reason
 
@@ -586,13 +630,14 @@ class TestRunSuitesHang:
         assert "test_slow" in text and "123 1 123" in text
 
     def test_total_timeout_and_slot_wait_and_red_are_classified_apart(self, tmp_path):
-        """124 為未判定、125 與紅燈不是；日誌的結果行字樣仍分開記。"""
-        def run(rc):
-            return mg._run_suites(["hooks"], str(tmp_path), str(tmp_path), lambda _a, _c: (rc, "last line\n"),
+        """124 為未判定、名額閘門放棄等待為未執行，命令自己的 125 與 1 是紅燈。"""
+        def run(outcome):
+            return mg._run_suites(["hooks"], str(tmp_path), str(tmp_path), lambda _a, _c: outcome,
                                   str(tmp_path), tag="e" * 40)
-        timeout, slot, red = run(124), run(125), run(1)
-        assert timeout.startswith(mg.UNDETERMINED_MARKER) and "last line" in timeout
-        assert not slot.startswith(mg.UNDETERMINED_MARKER) and not red.startswith(mg.UNDETERMINED_MARKER)
+        timeout, slot = run((124, "last line\n")), run(_refused_outcome())
+        assert timeout.kind == mg.KIND_UNDETERMINED and "last line" in timeout.reason
+        assert slot.kind == mg.KIND_NOT_EXECUTED
+        assert {run((1, "x")).kind, run((125, "x")).kind} == {mg.KIND_RED}
 
     def test_timeout_keeps_side_file_too(self, tmp_path):
         mg._run_suites(["scripts"], str(tmp_path), str(tmp_path), lambda _a, _c: (124, "partial output\n"),
@@ -657,7 +702,7 @@ class TestRunSuitesHang:
         decl.write_text("suites:\n  other:\n    prefixes: [x/]\n    command: [echo, hi]\n    silence_seconds: 5\n",
                         encoding="utf-8")
         run = _watching(lambda _argv, _cwd, **kw: _hung_outcome("step 1\nstep 2 stuck", ""))
-        reason = mg._run_suites(["other"], str(tmp_path), str(tmp_path), run, str(tmp_path), tag="a" * 40)
+        reason = mg._run_suites(["other"], str(tmp_path), str(tmp_path), run, str(tmp_path), tag="a" * 40).reason
         assert "step 2 stuck" in reason and "最後開始" not in reason
 
     def test_builtin_limits_far_exceed_slot_wait_prompt_interval(self):

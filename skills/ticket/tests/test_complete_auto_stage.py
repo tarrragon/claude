@@ -390,6 +390,8 @@ sol
 
 - [x] 已自檢
 
+Phase 4 審查豁免：單行修正且無邏輯分支：測試 fixture
+
 ## Test Results
 
 tr

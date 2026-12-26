@@ -18,7 +18,7 @@ import re
 import sys
 from datetime import date
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from .constants import WORK_LOGS_DIR
 from .file_lock import file_lock
@@ -36,6 +36,9 @@ DEV_LOG_HEADING = "## 開發日誌"
 
 # 區段結束標記（下一個 ### 或 --- 或 ## ）
 SECTION_END_PATTERN = re.compile(r"^(### |---|## )")
+
+# 還原行（append_worklog_restore 寫入），group(1) 為票號
+RESTORE_LINE_PATTERN = re.compile(r"^- \d{4}-\d{2}-\d{2}: (\S+) 退回 in_progress -- ")
 
 
 def _build_worklog_path(version: str) -> Path:
@@ -144,13 +147,55 @@ def append_worklog_progress(version: str, ticket_id: str, title: str) -> Optiona
         是否提交，並以 ``worklog_append_spec`` 包成行層級提交（只提交本次
         的行，不整檔提交 worklog）。
     """
+    # 冪等性：該票最後一筆事件已是完成行時跳過，避免重複 append
+    return _append_event_line(
+        version,
+        ticket_id,
+        f"{ticket_id} 完成 -- {title}",
+        skip_if=lambda lines: _is_completion_last_event(lines, ticket_id),
+    )
+
+
+def append_worklog_restore(version: str, ticket_id: str, reason: str) -> Optional[str]:
+    """
+    在 main worklog 追加「completed 退回 in_progress」行。
+
+    格式：- {YYYY-MM-DD}: {ticket_id} 退回 in_progress -- {理由}
+    理由內的換行與連續空白併成一個空格。插入位置、鎖、寫後重讀與回傳值
+    語意同 ``append_worklog_progress``；本函式不做防重複。
+    """
+    event = f"{ticket_id} 退回 in_progress -- {' '.join(reason.split())}"
+    return _append_event_line(version, ticket_id, event)
+
+
+def _is_completion_last_event(lines: list[str], ticket_id: str) -> bool:
+    """該票在檔內的最後一筆事件是否為完成行。
+
+    他票的還原行整行略過：其理由可能提到本票「完成」。
+    """
+    completed = False
+    for line in lines:
+        restored = RESTORE_LINE_PATTERN.match(line)
+        if restored:
+            if restored.group(1) == ticket_id:
+                completed = False
+        elif f"{ticket_id} 完成" in line:
+            completed = True
+    return completed
+
+
+def _append_event_line(
+    version: str,
+    ticket_id: str,
+    event: str,
+    skip_if: Optional[Callable[[list[str]], bool]] = None,
+) -> Optional[str]:
+    """持鎖插入一行 ``- {今日}: {event}``；``skip_if`` 收既有各行，回 True 則不寫。"""
     worklog_path = _build_worklog_path(version)
 
     if not worklog_path.exists():
         print(f"[WARNING] worklog 檔案不存在，跳過進度追加：{worklog_path}")
         return None
-
-    completion_marker = f"{ticket_id} 完成"
 
     try:
         with file_lock(worklog_path):
@@ -159,13 +204,13 @@ def append_worklog_progress(version: str, ticket_id: str, title: str) -> Optiona
             # 移除 keepends 用於搜尋，保留原始行用於寫回
             search_lines = content.splitlines()
 
-            # 冪等性：若該 ticket 的完成行已存在則跳過，避免重複 append
-            if any(completion_marker in line for line in search_lines):
+            if skip_if and skip_if(search_lines):
                 return None
 
             lines = content.splitlines(keepends=True)
             today = date.today().isoformat()
-            progress_line = f"- {today}: {ticket_id} 完成 -- {title}\n"
+            event_line = f"- {today}: {event}"
+            progress_line = f"{event_line}\n"
 
             insert_at = _find_last_date_section_end(search_lines)
             if insert_at is None:
@@ -184,7 +229,7 @@ def append_worklog_progress(version: str, ticket_id: str, title: str) -> Optiona
 
             # 寫後重讀驗證：自身行是否確實落地，缺行必須可見（規則 4）
             verify_content = worklog_path.read_text(encoding="utf-8")
-            if completion_marker not in verify_content:
+            if event_line not in verify_content.splitlines():
                 sys.stderr.write(
                     f"[WARNING] worklog 進度行寫入後重讀驗證失敗，"
                     f"未在檔案中找到自身行：{ticket_id}（{worklog_path}）\n"

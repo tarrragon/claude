@@ -12,12 +12,14 @@ Ticket 版本審計模組
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Dict, Optional
+from typing import Any, List, Dict, Optional, Set, Tuple
 from collections import defaultdict
+import sys
 
+from .blocker_resolution import is_fully_unblocked, resolve_blocker
 from .id_parser import extract_core_ticket_id, extract_id_components
 from .parser import parse_frontmatter
-from .constants import BACKLOG_VERSION
+from .constants import BACKLOG_VERSION, STATUS_BLOCKED
 from .paths import get_ticket_state_root, iter_ticket_dirs
 
 
@@ -489,6 +491,81 @@ def detect_orphan_references(tickets: List[TicketVersionInfo]) -> List[OrphanRef
             ))
 
     return orphans
+
+
+# ============================================================================
+# 殘留 blocked 偵測函式
+# ============================================================================
+
+@dataclass
+class StaleBlocked:
+    """前驅皆已終態、status 仍為 blocked 的票。"""
+
+    ticket_id: str
+    blocked_by: List[str]
+    file_path: str
+
+
+def _read_frontmatter(file_path: Path) -> Dict[str, Any]:
+    """讀取 frontmatter；讀不到時寫 stderr 並回空 dict。"""
+    try:
+        frontmatter, _ = parse_frontmatter(file_path.read_text(encoding="utf-8"))
+    except Exception as err:
+        sys.stderr.write(f"[audit_version] WARNING: 讀取 {file_path} 失敗（{err}），略過\n")
+        return {}
+    return frontmatter
+
+
+def _load_blockers_by_filename(blocker_ids: Set[str]) -> Dict[str, Dict[str, Any]]:
+    """依檔名在所有版本目錄找前驅票。
+
+    resolve_blocker 依票號前綴的版本載入，前驅搬到其他版本目錄後會查不到，
+    故先以檔名建 ticket_map。
+    """
+    found: Dict[str, Dict[str, Any]] = {}
+    for tickets_dir in iter_ticket_dirs(get_ticket_state_root()):
+        for path in tickets_dir.glob("*.md"):
+            if path.stem in blocker_ids:
+                frontmatter = _read_frontmatter(path)
+                if frontmatter:
+                    found[path.stem] = frontmatter
+    return found
+
+
+def check_blocked_ticket(ticket: Dict[str, Any]) -> Optional[Tuple[bool, List[str]]]:
+    """判定 blocked 票能否解鎖。
+
+    Returns:
+        None：status 非 blocked 或 blockedBy 為空（不在判定範圍）。
+        (前驅是否皆終態, 查不到的前驅票號)：其餘情況。
+    """
+    blocked_by = ticket.get("blockedBy")
+    if ticket.get("status") != STATUS_BLOCKED or not blocked_by:
+        return None
+    # 手改票檔可能寫成單一字串；不轉清單會被逐字元解讀
+    blocker_ids = [str(b) for b in blocked_by] if isinstance(blocked_by, list) else [str(blocked_by)]
+    ticket_map = _load_blockers_by_filename(set(blocker_ids))
+    resolved = is_fully_unblocked(
+        {"blockedBy": blocker_ids}, ticket_map, include_closed_as_resolved=True
+    )
+    missing = [] if resolved else [
+        b for b in blocker_ids if resolve_blocker(b, ticket_map) is None
+    ]
+    return resolved, missing
+
+
+def detect_stale_blocked(tickets: List[TicketVersionInfo]) -> List[StaleBlocked]:
+    """回傳 status 為 blocked、blockedBy 非空且前驅皆終態的票。
+
+    前驅在全部版本目錄查找，不受 tickets 的版本篩選限制。
+    """
+    stale: List[StaleBlocked] = []
+    for info in tickets:
+        frontmatter = _read_frontmatter(Path(info.file_path))
+        check = check_blocked_ticket(frontmatter)
+        if check and check[0]:
+            stale.append(StaleBlocked(info.ticket_id, frontmatter["blockedBy"], info.file_path))
+    return stale
 
 
 if __name__ == "__main__":

@@ -664,21 +664,19 @@ def main() -> int:
             logger.info("Hook 決策: deny")
             return 0
 
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        # 放行不輸出決定（交回平台權限流程），只寫日誌
         logger.info(f"Hook 決策: {result['decision']}")
         return 0
 
     except json.JSONDecodeError as e:
+        sys.stderr.write(f"[5w1h-compliance-check] JSON 解析錯誤，不輸出決定: {e}\n")
         logger.error(f"JSON 解析錯誤: {e}")
-        result = {"decision": "allow", "reason": "Hook 執行錯誤，預設允許執行"}
-        print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
 
     except Exception as e:
+        sys.stderr.write(f"[5w1h-compliance-check] 執行錯誤，不輸出決定: {e}\n")
         logger.error(f"未預期的錯誤: {e}")
         logger.debug("錯誤堆疊：", exc_info=True)
-        result = {"decision": "allow", "reason": "Hook 執行錯誤，預設允許執行"}
-        print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
 
 

@@ -935,6 +935,183 @@ class TestChainCreatedScript:
         assert (name, actual) == (name, denied)
 
 
+def _run_as_agent(monkeypatch, capsys, command, cwd):
+    """帶 agent_id 的 payload（代理人身份）。"""
+    import io
+    import json
+
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd),
+               "agent_id": "agent-test"}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    exit_code = hook_module.main()
+    out = capsys.readouterr().out
+    hso = json.loads(out).get("hookSpecificOutput", {}) if out.strip() else None
+    return exit_code, hso
+
+
+_INPLACE = ["sed -i '' 's/a/b/' {t}", "perl -pi -e 's/a/b/' {t}"]
+
+
+class TestSubagentUnmanagedInplaceSilent:
+    """代理人原地編輯非受管路徑不提示（tool-selection 規則 1 放寬範圍）。"""
+
+    @pytest.mark.parametrize("target", ["/private/tmp/x.txt", "scratch/a.txt"])
+    @pytest.mark.parametrize("form", _INPLACE)
+    def test_agent_unmanaged_silent(self, form, target, checkout, monkeypatch, capsys, caplog):
+        import logging
+
+        with caplog.at_level(logging.INFO):
+            code, hso = _run_as_agent(monkeypatch, capsys, form.format(t=target), checkout)
+        assert code == 0
+        assert hso is None
+        assert any("decision=allow reason=unmanaged_subagent_edit" in r.getMessage()
+                   for r in caplog.records)
+
+    @pytest.mark.parametrize("target", ["/private/tmp/x.txt", "scratch/a.txt"])
+    @pytest.mark.parametrize("form", _INPLACE)
+    def test_main_thread_still_warns(self, form, target, checkout, monkeypatch, capsys):
+        _, hso = _run_in(monkeypatch, capsys, form.format(t=target), checkout)
+        assert hso.get("additionalContext")
+
+    @pytest.mark.parametrize("target", [
+        "src/a.txt", ".claude/rules/a.md", "docs/spec/x.md", "lib/a.dart", "test/a.dart",
+        "integration_test/a.dart", "CLAUDE.md", "CHANGELOG.md", "$NOPE_X/a.txt",
+        "/private/tmp/x.txt src/a.txt",
+    ])
+    @pytest.mark.parametrize("form", _INPLACE)
+    def test_agent_managed_or_unknown_still_warns(self, form, target, checkout,
+                                                  monkeypatch, capsys):
+        monkeypatch.delenv("NOPE_X", raising=False)
+        _, hso = _run_as_agent(monkeypatch, capsys, form.format(t=target), checkout)
+        assert hso is not None
+        assert "Edit" in hso.get("additionalContext", "")
+
+    def test_agent_ticket_md_still_denied(self, checkout, monkeypatch, capsys):
+        cmd = "sed -i '' 's/a/b/' " + _TICKET_MD
+        _, hso = _run_as_agent(monkeypatch, capsys, cmd, checkout)
+        assert hso.get("permissionDecision") == "deny"
+
+    @pytest.mark.parametrize("cmd", [
+        "find . -name '*.md' -exec sed -i '' 's/a/b/' {} +",
+        "find . -name '*.md' -execdir sed -i '' 's/a/b/' {} \\;",
+        "find . -name '*.md' -ok sed -i '' 's/a/b/' {} \\;",
+        "find . -name '*.md' -okdir sed -i '' 's/a/b/' {} \\;",
+        "ls docs | xargs sed -i '' 's/a/b/' > /private/tmp/o.txt",
+        "ls docs | /usr/bin/xargs perl -pi -e 's/a/b/' > /private/tmp/o.txt",
+    ])
+    def test_agent_indirect_operands_still_warns(self, cmd, checkout, monkeypatch, capsys):
+        """就地編輯的檔案運算元不是字面寫在命令上：視為目標推不出來。"""
+        _, hso = _run_as_agent(monkeypatch, capsys, cmd, checkout)
+        assert hso is not None
+        assert "Edit" in hso.get("additionalContext", "")
+
+    def test_agent_opaque_write_still_warns(self, checkout, monkeypatch, capsys):
+        cmd = ("sed -i s/a/b/ scratch/a.txt; "
+               "python3 -c \"import os; open(os.environ['T'], 'w')\"")
+        _, hso = _run_as_agent(monkeypatch, capsys, cmd, checkout)
+        assert hso.get("additionalContext")
+
+    def test_agent_no_extracted_target_still_warns(self, checkout, monkeypatch, capsys):
+        monkeypatch.setattr(hook_module, "iter_checkout_write_targets", lambda *_a, **_k: iter(()))
+        _, hso = _run_as_agent(monkeypatch, capsys, "sed -i s/a/b/ /private/tmp/x.txt", checkout)
+        assert hso.get("additionalContext")
+
+    def test_agent_extractor_error_still_warns(self, checkout, monkeypatch, capsys, caplog):
+        import logging
+
+        def _boom(*_a, **_k):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(hook_module, "iter_checkout_write_targets", _boom)
+        with caplog.at_level(logging.INFO):
+            _, hso = _run_as_agent(monkeypatch, capsys, "sed -i s/a/b/ /private/tmp/x.txt", checkout)
+        assert hso.get("additionalContext")
+        assert any("非受管判定失敗" in r.getMessage() for r in caplog.records)
+
+
+_AGENT_MANAGED_FORMS = dict(_WRITE_FORMS, **{
+    "cp": "cp /private/tmp/s.md {t}",
+    "rm": "rm {t}",
+})
+
+
+class TestSubagentManagedPathsDenied:
+    """代理人以 Bash 寫受管文件：deny；主線程同一命令維持只警告。"""
+
+    @pytest.mark.parametrize("target", ["docs/spec/x.md", "CLAUDE.md", "CHANGELOG.md"])
+    @pytest.mark.parametrize("form", sorted(_WRITE_FORMS) + ["cp", "rm"])
+    def test_agent_denied_main_warns(self, form, target, checkout, monkeypatch, capsys):
+        cmd = _AGENT_MANAGED_FORMS[form].format(t=target)
+        code, hso = _run_as_agent(monkeypatch, capsys, cmd, checkout)
+        assert code == 0
+        assert hso.get("permissionDecision") == "deny"
+        assert target in hso.get("permissionDecisionReason", "")
+        _, main_hso = _run_in(monkeypatch, capsys, cmd, checkout)
+        assert "permissionDecision" not in main_hso
+        assert target in main_hso.get("additionalContext", "")
+
+    def test_agent_os_path_join_denied(self, checkout, monkeypatch, capsys):
+        cmd = "python3 -c \"import os; open(os.path.join('docs', 'a.md'), 'w').write('x')\""
+        _, hso = _run_as_agent(monkeypatch, capsys, cmd, checkout)
+        assert hso.get("permissionDecision") == "deny"
+
+    def test_agent_known_directory_only_denied(self, checkout, monkeypatch, capsys):
+        cmd = "python3 -c \"import os; open(os.path.join('docs', input()), 'w')\""
+        _, hso = _run_as_agent(monkeypatch, capsys, cmd, checkout)
+        assert hso.get("permissionDecision") == "deny"
+
+    def test_deny_reason_lists_alternatives(self, checkout, monkeypatch, capsys):
+        _, hso = _run_as_agent(monkeypatch, capsys, "echo x > docs/a.md", checkout)
+        reason = hso.get("permissionDecisionReason", "")
+        for text in ("docs/a.md", "Edit", "Write", "git mv", "git rm", "停手",
+                     "NeedsContext", "不得改用其他 Bash 寫法"):
+            assert text in reason
+
+    @pytest.mark.parametrize("cmd", [
+        "cat docs/a.md",
+        "git mv docs/a.md docs/b.md",
+        "git rm docs/a.md",
+        "echo x > /private/tmp/a.md",
+    ])
+    def test_agent_controls_silent(self, cmd, checkout, monkeypatch, capsys):
+        _, hso = _run_as_agent(monkeypatch, capsys, cmd, checkout)
+        assert hso is None
+
+    @pytest.mark.parametrize("cmd,expected,absent", [
+        ("echo x > docs/a.md && cd /usr/lib", ("docs/a.md", "裸 cd"), ()),
+        ("echo x > docs/a.md && echo y >> " + _TICKET_MD, ("docs/a.md", _TICKET_MD), ()),
+    ])
+    def test_agent_multiple_hits_list_all_reasons(self, cmd, expected, absent, checkout,
+                                                  monkeypatch, capsys):
+        _, hso = _run_as_agent(monkeypatch, capsys, cmd, checkout)
+        assert hso.get("permissionDecision") == "deny"
+        for text in expected:
+            assert text in hso.get("permissionDecisionReason", "")
+        for text in absent:
+            assert text not in hso.get("permissionDecisionReason", "")
+
+    @pytest.mark.parametrize("runner,expected", [
+        (_run_as_agent, "decision=deny reason=managed_path source=agent"),
+        (_run_in, "decision=warn reason=managed_path source=main"),
+    ])
+    def test_decision_log_names_source(self, runner, expected, checkout,
+                                       monkeypatch, capsys, caplog):
+        import logging
+
+        with caplog.at_level(logging.INFO):
+            runner(monkeypatch, capsys, "echo x > docs/a.md", checkout)
+        assert any(expected in r.getMessage() for r in caplog.records)
+
+    def test_reason_build_failure_keeps_deny(self, checkout, monkeypatch, capsys):
+        def _boom(*_a, **_k):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(hook_module, "_managed_write_deny_reason", _boom)
+        _, hso = _run_as_agent(monkeypatch, capsys, "echo x > docs/a.md", checkout)
+        assert hso.get("permissionDecision") == "deny"
+        assert hso.get("permissionDecisionReason") == hook_module.BLOCK_REASON_FALLBACK
+
+
 class TestSharedExtractorUnavailable:
     """共用抽取解析異常時退回現行行為（fail-open），並寫入日誌；模組層取用不可為 None。"""
 
@@ -956,6 +1133,421 @@ class TestSharedExtractorUnavailable:
         _, hso2 = _run_in(monkeypatch, capsys, "echo x > " + _TICKET_MD, checkout)
         assert hso2 is None
         assert any("共用寫入目標抽取不可用" in r.getMessage() for r in caplog.records)
+
+
+# ============================================================================
+# 裸 cd 依呼叫者身份分流：子代理人的 cd 不跨 Bash 呼叫延續
+# ============================================================================
+
+_AGENT_ID = "a1b2c3d4e5f60718"
+
+_CD_THEN_COMMAND = [
+    "cd subdir && npm test",
+    "pushd subdir && ls",
+    "ls && cd subdir",
+    "ls; cd subdir",
+    "ls\ncd subdir",
+]
+
+_CD_THEN_COMMAND_ALLOWED = ["cd subdir && npm test"]
+
+_CD_ONLY = [
+    "cd subdir",
+    "pushd subdir",
+    "cd a; cd b",
+    "W=/x; cd $W",
+    "cd subdir || exit 1",
+    "pushd a\npopd",
+]
+
+
+class TestBareCdCallerIdentity:
+    """子代理人的 cd 後面接命令時放行；主線程與其餘情形仍擋下。"""
+
+    @pytest.fixture(autouse=True)
+    def state_dir(self, tmp_path_factory, monkeypatch):
+        path = tmp_path_factory.mktemp("hook-state") / "state"
+        monkeypatch.setattr(hook_module, "get_agent_cwd_state_dir", lambda: path, raising=False)
+        return path
+
+    def _run(self, monkeypatch, capsys, command, cwd=None, **identity):
+        import io
+        import json
+
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, **identity}
+        if cwd is not None:
+            payload["cwd"] = str(cwd)
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+        exit_code = hook_module.main()
+        captured = capsys.readouterr()
+        hso = (json.loads(captured.out).get("hookSpecificOutput", {})
+               if captured.out.strip() else None)
+        return exit_code, hso, captured
+
+    def _agent(self, monkeypatch, capsys, command, cwd, agent_id=_AGENT_ID):
+        return self._run(monkeypatch, capsys, command, cwd, agent_id=agent_id)
+
+    @pytest.mark.parametrize("command", _CD_THEN_COMMAND_ALLOWED)
+    def test_subagent_cd_followed_by_command_allowed_without_output(
+            self, command, checkout, monkeypatch, capsys):
+        exit_code, _, captured = self._agent(monkeypatch, capsys, command, checkout)
+        assert exit_code == 0
+        assert captured.out == ""
+
+    @pytest.mark.parametrize("command", _CD_ONLY)
+    def test_subagent_cd_only_call_still_denied(self, command, checkout, monkeypatch, capsys):
+        _, hso, _ = self._agent(monkeypatch, capsys, command, checkout)
+        assert hso["permissionDecision"] == "deny"
+        assert "不延續到下一次 Bash 呼叫" in hso["permissionDecisionReason"]
+        assert "additionalContext" not in hso
+
+    @pytest.mark.parametrize("command", _CD_THEN_COMMAND + ["cd subdir"])
+    def test_main_thread_bare_cd_still_denied(self, command, checkout, monkeypatch, capsys):
+        exit_code, hso, _ = self._run(monkeypatch, capsys, command, checkout)
+        assert exit_code == 0
+        assert hso["permissionDecision"] == "deny"
+        reason = hso["permissionDecisionReason"]
+        for text in ("subdir", "git -C", "uv --directory"):
+            assert text in reason
+
+    def test_main_thread_deny_reason_states_main_thread_persistence(
+            self, checkout, monkeypatch, capsys):
+        _, hso, _ = self._run(monkeypatch, capsys, "cd subdir && ls", checkout)
+        assert "主線程的 cd 會延續" in hso["permissionDecisionReason"]
+        assert "chpwd" not in hso["permissionDecisionReason"]
+        assert "chpwd" not in hso["additionalContext"]
+
+    @pytest.mark.parametrize("identity", [{}, {"agent_id": ""}, {"agent_id": None}],
+                             ids=["absent", "empty", "null"])
+    def test_identity_absent_or_empty_still_denied(
+            self, identity, checkout, monkeypatch, capsys):
+        _, hso, _ = self._run(monkeypatch, capsys, "cd subdir && ls", checkout, **identity)
+        assert hso["permissionDecision"] == "deny"
+        assert "主線程的 cd 會延續" in hso["permissionDecisionReason"]
+
+    def test_agent_type_without_agent_id_still_denied(self, checkout, monkeypatch, capsys):
+        _, hso, _ = self._run(monkeypatch, capsys, "cd subdir && ls", checkout,
+                              agent_type="thyme-python-developer")
+        assert hso["permissionDecision"] == "deny"
+
+    def test_identity_check_raises_still_denied(self, checkout, monkeypatch, capsys):
+        def _boom(*_a, **_k):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(hook_module, "is_subagent_environment", _boom)
+        _, hso, captured = self._agent(monkeypatch, capsys, "cd subdir && ls", checkout)
+        assert hso["permissionDecision"] == "deny"
+        assert "呼叫身份判定失敗" in captured.err
+
+    @pytest.mark.parametrize("command", [
+        'cd subdir && git commit -m "x"',
+        "cd subdir && git add a.txt && git commit -m x",
+        "cd subdir && git -C /other commit -m x",
+    ])
+    def test_subagent_cd_then_git_commit_still_denied(
+            self, command, checkout, monkeypatch, capsys):
+        _, hso, _ = self._agent(monkeypatch, capsys, command, checkout)
+        assert hso["permissionDecision"] == "deny"
+        assert "git commit" in hso["permissionDecisionReason"]
+
+    @pytest.mark.parametrize("command", [
+        "cd subdir && git status",
+        "cd subdir && echo 'git commit'",
+        "cd subdir && git log --grep=commit",
+    ])
+    def test_subagent_cd_then_non_commit_git_allowed(
+            self, command, checkout, monkeypatch, capsys):
+        _, _, captured = self._agent(monkeypatch, capsys, command, checkout)
+        assert captured.out == ""
+
+    def test_subagent_unparseable_command_still_denied(self, checkout, monkeypatch, capsys):
+        _, hso, _ = self._agent(
+            monkeypatch, capsys, 'cd subdir && echo "unterminated', checkout)
+        assert hso["permissionDecision"] == "deny"
+        assert "無法切分語句" in hso["permissionDecisionReason"]
+
+    def test_same_agent_cwd_changed_denied(self, checkout, state_dir, monkeypatch, capsys):
+        first, second = checkout / "one", checkout / "two"
+        for _ in range(2):
+            _, _, captured = self._agent(monkeypatch, capsys, "cd subdir && ls", first)
+            assert captured.out == ""
+        assert (state_dir / ("bare-cd-agent-cwd-" + _AGENT_ID)).read_text() == str(first)
+        _, hso, _ = self._agent(monkeypatch, capsys, "cd subdir && ls", second)
+        assert hso["permissionDecision"] == "deny"
+        reason = hso["permissionDecisionReason"]
+        for text in (str(first), str(second), "平台可能延續了 cd"):
+            assert text in reason
+        _, _, captured = self._agent(
+            monkeypatch, capsys, "cd subdir && ls", second, agent_id="other-agent")
+        assert captured.out == ""
+
+    def test_cwd_missing_skips_premise_check(self, state_dir, monkeypatch, capsys):
+        _, _, captured = self._agent(monkeypatch, capsys, "cd subdir && ls", None)
+        assert captured.out == ""
+        assert not state_dir.exists()
+
+    def test_state_dir_unwritable_denied(self, checkout, monkeypatch, capsys):
+        blocker = checkout / "blocker"
+        blocker.write_text("x")
+        monkeypatch.setattr(hook_module, "get_agent_cwd_state_dir",
+                            lambda: blocker / "state", raising=False)
+        _, hso, captured = self._agent(monkeypatch, capsys, "cd subdir && ls", checkout)
+        assert hso["permissionDecision"] == "deny"
+        assert "判定失敗" in hso["permissionDecisionReason"]
+        assert "判定失敗" in captured.err
+
+    def test_expired_state_files_removed_on_first_record(
+            self, checkout, state_dir, monkeypatch, capsys):
+        import os
+        import time
+
+        state_dir.mkdir(parents=True)
+        eight_days_ago = time.time() - 8 * 24 * 3600
+        expired = state_dir / "bare-cd-agent-cwd-old"
+        fresh = state_dir / "bare-cd-agent-cwd-new"
+        unrelated = state_dir / "other-state"
+        for path in (expired, fresh, unrelated):
+            path.write_text("x")
+        for path in (expired, unrelated):
+            os.utime(path, (eight_days_ago, eight_days_ago))
+        self._agent(monkeypatch, capsys, "cd subdir && ls", checkout)
+        assert not expired.exists()
+        assert fresh.exists()
+        assert unrelated.exists()
+
+    def test_subagent_cd_plus_ticket_md_write_denied_for_ticket_only(
+            self, checkout, monkeypatch, capsys):
+        command = "cd . && echo x >> " + _TICKET_MD
+        _, hso, _ = self._agent(monkeypatch, capsys, command, checkout)
+        assert hso["permissionDecision"] == "deny"
+        assert "ticket md" in hso["permissionDecisionReason"]
+        assert "裸 cd" not in hso["permissionDecisionReason"]
+        assert "additionalContext" not in hso
+
+    def test_subagent_cd_plus_managed_doc_write_has_no_bare_cd_text(
+            self, checkout, monkeypatch, capsys):
+        _, hso, _ = self._agent(
+            monkeypatch, capsys, "cd . && echo x >> docs/x.md", checkout)
+        text = hso.get("permissionDecisionReason", "") + hso.get("additionalContext", "")
+        assert "docs/x.md" in text
+        assert "裸 cd" not in text
+
+    def test_subagent_allow_never_emits_allow_decision(self, checkout, monkeypatch, capsys):
+        _, _, captured = self._agent(monkeypatch, capsys, "cd subdir && ls", checkout)
+        assert "allow" not in captured.out
+        assert "approve" not in captured.out
+
+    def test_subagent_subshell_and_root_restore_unchanged(
+            self, checkout, monkeypatch, capsys):
+        for command in ("(cd subdir && ls)", "cd %s && ls" % checkout,
+                        "git -C subdir status"):
+            _, _, captured = self._agent(monkeypatch, capsys, command, checkout)
+            assert captured.out == "", command
+
+    @pytest.mark.parametrize("command", [
+        "cd $(git rev-parse --show-toplevel)",
+        "cd `pwd`",
+        'cd "$(dirname "$(pwd)")"',
+        'cd "$(echo ")")"',
+        "cd $(cd a && pwd)",
+        "W=$(pwd); cd $W",
+        "cd <(ls)",
+        "cd subdir || { exit 1; }",
+    ])
+    def test_subagent_cd_only_with_substitution_denied(
+            self, command, checkout, monkeypatch, capsys):
+        _, hso, _ = self._agent(monkeypatch, capsys, command, checkout)
+        assert hso["permissionDecision"] == "deny"
+        assert "不延續到下一次 Bash 呼叫" in hso["permissionDecisionReason"]
+
+    @pytest.mark.parametrize("command", [
+        "cd subdir && ls",
+        "cd subdir && ls $(pwd)",
+        "cd subdir && echo `pwd`",
+        "cd subdir && ls # it's $(",
+    ])
+    def test_cd_then_command_with_substitution_allowed_for_subagent_only(
+            self, command, checkout, monkeypatch, capsys):
+        _, _, captured = self._agent(monkeypatch, capsys, command, checkout)
+        assert captured.out == ""
+        _, hso, _ = self._run(monkeypatch, capsys, command, checkout)
+        assert hso["permissionDecision"] == "deny"
+
+    def test_subagent_unbalanced_substitution_denied(self, checkout, monkeypatch, capsys):
+        _, hso, _ = self._agent(monkeypatch, capsys, "cd $(pwd", checkout)
+        assert hso["permissionDecision"] == "deny"
+
+    def test_subagent_deeply_nested_substitution_denied(
+            self, checkout, monkeypatch, capsys):
+        command = "cd " + "$(" * 3000 + "pwd" + ")" * 3000
+        _, hso, _ = self._agent(monkeypatch, capsys, command, checkout)
+        assert hso["permissionDecision"] == "deny"
+
+    @pytest.mark.parametrize("command", [
+        "pushd subdir && ls",
+        "cd subdir && popd && ls",
+        "cd a && cd b && ls",
+        "cd a; ls; cd b",
+        "cd subdir && builtin cd a && ls",
+        'cd subdir && eval "cd a" && ls',
+        "for d in a b; do ls && cd subdir; ls; done",
+        "cd $(pwd) && ls",
+        "cd `pwd` && ls",
+        "cd $D && ls",
+        'cd "${D}/x" && ls',
+        "cd - && ls",
+        "cd ~- && ls",
+        "cd ~+ && ls",
+        "cd sub* && ls",
+        "echo `true && cd subdir`",
+    ])
+    def test_subagent_not_single_static_cd_denied(
+            self, command, checkout, monkeypatch, capsys):
+        _, hso, _ = self._agent(monkeypatch, capsys, command, checkout)
+        assert hso["permissionDecision"] == "deny"
+        reason = hso["permissionDecisionReason"]
+        for text in ("單一、靜態目標", "絕對路徑", "git -C", "子 shell"):
+            assert text in reason
+
+    @pytest.mark.parametrize("command", [
+        "cd subdir 2>/dev/null && ls",
+        "cd -P subdir && ls",
+        'cd "sub dir" && ls',
+        "cd ~/x && ls",
+        "cd subdir && echo x > out.txt",
+        "cd /private/tmp/x && echo x > docs/x.md",
+        "cd subdir &&\n ls",
+        "cd subdir && ls\n",
+        "cd subdir && ls 2>&1 | head -5",
+        "cd subdir && ls |& cat && pwd",
+        "cd subdir && ls &> /dev/null",
+        "cd subdir && (ls; pwd)",
+        "cd subdir && echo \"a; b\" '(' && ls",
+        "cd subdir && cat <<'EOF'\na; cd -\nEOF",
+        "cd subdir && grep -n cd a.sh",
+    ])
+    def test_subagent_single_static_cd_allowed(
+            self, command, checkout, monkeypatch, capsys):
+        _, _, captured = self._agent(monkeypatch, capsys, command, checkout)
+        assert captured.out == ""
+
+    @pytest.mark.parametrize("command", [
+        # 盤點表的列
+        "cd /nonexistent; echo x > .claude/rules/core/a.md",
+        "cd /private/tmp | echo x > .claude/rules/core/a.md",
+        "cd /private/tmp & echo x > .claude/rules/core/a.md",
+        "cd subdir; ls",
+        "cd subdir\nls",
+        "true || cd subdir && ls",
+        "cd /private/tmp && (cd sub && ls)",
+        "cd /private/tmp && (cd - ; echo x > docs/x.md)",
+        # 不是第一個語句
+        "ls && cd subdir",
+        "ls; cd subdir",
+        "ls\ncd subdir",
+        "(ls) && cd subdir && ls",
+        # 連接符、背景
+        "cd subdir && ls > /dev/null; echo done",
+        "cd subdir && ls || pwd",
+        "cd subdir && ls &",
+        "cd subdir && ls & pwd",
+        "cd subdir && { ls; pwd; }",
+        'cd subdir && echo "(" ; echo x > .claude/a.md',
+        "cd subdir && echo \\( ; ls",
+        "cd subdir && ls # <<EOF\necho x > .claude/a.md\nEOF",
+        "cd subdir && ((n=1<<m))\necho x > .claude/a.md\nm",
+        # 任何巢狀深度的第二個 cd
+        'cd subdir && echo "$(cd - && ls)"',
+        "cd subdir && echo `cd - && ls`",
+        "cd subdir && { cd -; }",
+        "cd subdir && f() { cd -; }",
+        "cd subdir && >out cd -",
+        "cd subdir && noglob cd -",
+        "cd subdir && {cd,-} && ls",
+        "cd subdir && .. && ls",
+        "cd subdir && ls &| pwd",
+        "cd subdir && cat <<EOF\n$(cd - && ls)\nEOF",
+        "cd subdir && trap 'cd -' DEBUG",
+        # 附加條件
+        "cd subdir && source .venv/bin/activate && pytest",
+        'cd subdir && eval "true"',
+        "cd subdir && (source ./back.sh)",
+        "c=cd; cd /private/tmp && $c - && ls",
+        "cd /private/tmp && $c - && echo x > docs/x.md",
+        'cd subdir && echo "<<EOF"',
+        # cd 自身的重導向落在原目錄
+        "cd subdir > .claude/a.md && ls",
+        # cd 可能沒有生效而後續命令仍執行
+        "cd /nonexistent; echo x > docs/x.md",
+        "cd /nonexistent || echo x > docs/x.md",
+        "cd /private/tmp\necho x > CLAUDE.md",
+        "cd /private/tmp && true; echo x >> " + _TICKET_MD,
+        "true || cd /private/tmp && echo x > docs/x.md",
+        "false && ls || cd /private/tmp && echo x > docs/x.md",
+        'cd /private/tmp && eval "true" && echo x > docs/x.md',
+        "cd /private/tmp && source ./back.sh && echo x > docs/x.md",
+        'cd /nonexistent && echo "<<EOF"\necho x > docs/x.md\nEOF',
+    ])
+    def test_subagent_cd_outside_allowed_shape_denied(
+            self, command, checkout, monkeypatch, capsys):
+        _, hso, _ = self._agent(monkeypatch, capsys, command, checkout)
+        assert hso is not None and hso["permissionDecision"] == "deny"
+        reason = hso["permissionDecisionReason"]
+        for text in ("cd <dir> && <cmd>", "git -C"):
+            assert text in reason
+
+    def test_subagent_judge_exception_denied(self, checkout, monkeypatch, capsys):
+        def _boom(*_a, **_k):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(hook_module, "find_git_invocations", _boom)
+        _, hso, captured = self._agent(monkeypatch, capsys, "cd subdir && ls", checkout)
+        assert hso["permissionDecision"] == "deny"
+        assert "判定失敗" in hso["permissionDecisionReason"]
+        assert "判定失敗" in captured.err
+
+    def test_subagent_write_extraction_exception_denied(
+            self, checkout, monkeypatch, capsys):
+        def _boom(*_a, **_k):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(hook_module, "iter_checkout_write_targets", _boom)
+        _, hso, _ = self._agent(monkeypatch, capsys, "cd subdir && ls", checkout)
+        assert hso["permissionDecision"] == "deny"
+        assert "判定失敗" in hso["permissionDecisionReason"]
+
+    def test_subagent_state_file_read_failure_denied(
+            self, checkout, state_dir, monkeypatch, capsys):
+        (state_dir / ("bare-cd-agent-cwd-" + _AGENT_ID)).mkdir(parents=True)
+        _, hso, _ = self._agent(monkeypatch, capsys, "cd subdir && ls", checkout)
+        assert hso["permissionDecision"] == "deny"
+        assert "判定失敗" in hso["permissionDecisionReason"]
+
+    def test_subagent_oversized_command_denied(self, checkout, monkeypatch, capsys):
+        command = "cd subdir && echo " + "x" * 200_000
+        _, hso, _ = self._agent(monkeypatch, capsys, command, checkout)
+        assert hso["permissionDecision"] == "deny"
+        assert "判定失敗" in hso["permissionDecisionReason"]
+
+    def test_cwd_missing_with_relative_write_denied(self, monkeypatch, capsys):
+        _, hso, _ = self._agent(
+            monkeypatch, capsys, "cd subdir && echo x > out.txt", None)
+        assert hso["permissionDecision"] == "deny"
+        assert "判定失敗" in hso["permissionDecisionReason"]
+
+    def test_decision_log_lines(self, checkout, monkeypatch, capsys, caplog):
+        import logging
+
+        with caplog.at_level(logging.INFO):
+            self._agent(monkeypatch, capsys, "cd subdir && ls", checkout)
+            self._agent(monkeypatch, capsys, "cd subdir", checkout)
+            self._run(monkeypatch, capsys, "cd subdir", checkout)
+        joined = "\n".join(rec.getMessage() for rec in caplog.records)
+        assert ("decision=allow reason=bare_cd_subagent_chained target=subdir agent_id="
+                + _AGENT_ID) in joined
+        assert ("decision=deny reason=bare_cd_subagent_cd_only target=subdir agent_id="
+                + _AGENT_ID) in joined
+        assert "decision=deny reason=bare_cd_main target=subdir" in joined
 
 
 if __name__ == "__main__":

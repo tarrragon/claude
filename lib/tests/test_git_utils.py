@@ -14,10 +14,12 @@ import pytest
 from unittest.mock import patch, MagicMock
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 # 添加 lib 目錄到路徑
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
+from lib import git_utils
 from lib.git_utils import (
     decode_git_text,
     get_current_branch,
@@ -731,6 +733,101 @@ class TestProcessGroupTermination:
         assert "failed: denied" in capsys.readouterr().err
 
 
+def _simulate_no_process_group(patcher):
+    """模擬 Windows：沒有 os.killpg 與 signal.SIGKILL。"""
+    patcher.delattr(os, "killpg")
+    patcher.delattr(signal, "SIGKILL")
+
+
+def _fake_taskkill(monkeypatch, outcome):
+    """只替換 git_utils 內的 subprocess 與 os，回傳呼叫紀錄。"""
+    calls = {"run": [], "kill": []}
+
+    def fake_run(args, **kwargs):
+        calls["run"].append((args, kwargs))
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return subprocess.CompletedProcess(args, outcome, b"", b"")
+
+    monkeypatch.setattr(
+        git_utils,
+        "subprocess",
+        SimpleNamespace(run=fake_run, TimeoutExpired=subprocess.TimeoutExpired),
+    )
+    monkeypatch.setattr(
+        git_utils,
+        "os",
+        SimpleNamespace(kill=lambda pid, sig: calls["kill"].append((pid, sig))),
+    )
+    return calls
+
+
+class TestWithoutProcessGroup:
+    def test_timeout_raises_and_child_is_gone(self, tmp_path, monkeypatch, pid_log):
+        """PATH 內沒有 taskkill，走 os.kill 退回路徑。"""
+        script = f"echo $$ >> '{pid_log}'; exec /bin/sleep 10"
+        with monkeypatch.context() as patcher:
+            _simulate_no_process_group(patcher)
+            patcher.setenv("PATH", str(tmp_path))
+            start = time.monotonic()
+            with pytest.raises(subprocess.TimeoutExpired):
+                run_with_graceful_timeout(["/bin/sh", "-c", script], 1, text=True)
+            elapsed = time.monotonic() - start
+        assert elapsed < 4
+        pids = [int(x) for x in pid_log.read_text().split()]
+        assert pids
+        assert not any(_pid_alive(p) for p in pids)
+
+    def test_second_termination_does_not_need_sigkill(self, monkeypatch, pid_log):
+        """第一次終止沒有效果、寬限期滿後的第二次呼叫不得取用 SIGKILL。"""
+        attempts = []
+
+        def flaky_terminate(pid):
+            attempts.append(pid)
+            if len(attempts) == 2:
+                os.kill(pid, signal.SIGTERM)
+
+        script = f"echo $$ >> '{pid_log}'; exec sleep 10"
+        with monkeypatch.context() as patcher:
+            _simulate_no_process_group(patcher)
+            patcher.setattr(git_utils, "terminate_process_tree", flaky_terminate, raising=False)
+            with pytest.raises(subprocess.TimeoutExpired):
+                run_with_graceful_timeout(["sh", "-c", script], 1, grace=1, text=True)
+        assert len(attempts) == 2
+
+
+class TestTerminateProcessTree:
+    def test_taskkill_success_does_not_fall_back(self, monkeypatch):
+        calls = _fake_taskkill(monkeypatch, 0)
+        git_utils.terminate_process_tree(4242)
+        args, kwargs = calls["run"][0]
+        assert args == ["taskkill", "/T", "/F", "/PID", "4242"]
+        assert kwargs == {"capture_output": True, "timeout": 10}
+        assert calls["kill"] == []
+
+    @pytest.mark.parametrize(
+        "outcome",
+        [FileNotFoundError("taskkill"), subprocess.TimeoutExpired("taskkill", 10), 128],
+        ids=["not-found", "timeout", "nonzero-exit"],
+    )
+    def test_taskkill_failure_falls_back_to_os_kill(self, monkeypatch, capsys, outcome):
+        calls = _fake_taskkill(monkeypatch, outcome)
+        git_utils.terminate_process_tree(4242)
+        assert calls["kill"] == [(4242, signal.SIGTERM)]
+        assert "taskkill" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("error", [ProcessLookupError(), PermissionError("denied")])
+    def test_fallback_kill_failure_is_reported_not_raised(self, monkeypatch, capsys, error):
+        _fake_taskkill(monkeypatch, 128)
+
+        def fail(pid, sig):
+            raise error
+
+        monkeypatch.setattr(git_utils, "os", SimpleNamespace(kill=fail))
+        git_utils.terminate_process_tree(4242)
+        assert "os.kill 4242 failed" in capsys.readouterr().err
+
+
 class TestSigtermForwarding:
     """hook 自身收到 SIGTERM 時須轉送給 start_new_session 的子群組。"""
 
@@ -909,6 +1006,63 @@ class TestGitStatusFailureDistinction:
         assert get_uncommitted_files_strict(cwd=str(tmp_path)) == []
         assert get_uncommitted_files(cwd=str(tmp_path)) == []
         assert "git status failed" not in capsys.readouterr().err
+
+
+# ----------------------------------------------------------------------------
+# list_commit_files / commit_added_lines_diff
+# ----------------------------------------------------------------------------
+
+
+def _git(repo, *args):
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
+         "-c", "commit.gpgsign=false", *args],
+        check=True, capture_output=True,
+    )
+
+
+@pytest.fixture
+def merged_repo(tmp_path):
+    """根 commit r0，之後以合併 commit 併入中文與空格檔名。"""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "seed.txt").write_text("seed\n", encoding="utf-8")
+    _git(tmp_path, "add", "seed.txt")
+    _git(tmp_path, "commit", "-q", "-m", "r0")
+    _git(tmp_path, "checkout", "-q", "-b", "wt")
+    (tmp_path / "中文 檔.md").write_text("一\n", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "c")
+    _git(tmp_path, "checkout", "-q", "main")
+    _git(tmp_path, "merge", "-q", "--no-ff", "-m", "m", "wt")
+    return tmp_path
+
+
+def test_list_commit_files_merge_root_and_rev(merged_repo):
+    assert git_utils.list_commit_files(merged_repo) == ["中文 檔.md"]
+    assert git_utils.list_commit_files(merged_repo, "HEAD^1") == ["seed.txt"]
+
+
+def test_list_commit_files_empty_commit_is_empty_list(merged_repo):
+    _git(merged_repo, "commit", "-q", "--allow-empty", "-m", "empty")
+    assert git_utils.list_commit_files(merged_repo) == []
+
+
+@pytest.mark.parametrize("fmt", ["combined", "dense-combined", "off"])
+def test_commit_helpers_ignore_log_diff_merges_config(merged_repo, fmt):
+    _git(merged_repo, "config", "log.diffMerges", fmt)
+    assert git_utils.list_commit_files(merged_repo) == ["中文 檔.md"]
+    assert "+一" in git_utils.commit_added_lines_diff(merged_repo, "中文 檔.md")
+
+
+def test_commit_added_lines_diff_merge(merged_repo):
+    diff = git_utils.commit_added_lines_diff(merged_repo, "中文 檔.md")
+    assert "@@ -0,0 +1 @@" in diff
+    assert "+一" in diff.splitlines()
+
+
+def test_commit_file_helpers_return_none_on_failure(tmp_path):
+    assert git_utils.list_commit_files(tmp_path) is None
+    assert git_utils.commit_added_lines_diff(tmp_path, "a") is None
 
 
 if __name__ == "__main__":

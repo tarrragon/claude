@@ -191,6 +191,21 @@ def select_test_files(changed_paths: list, root: str, depth: Optional[int] = TES
     return sorted(selected)
 
 
+def coupled_test_files(texts: dict, roots: tuple, modules: set) -> Optional[list]:
+    """roots（目錄前綴，以 / 結尾）下直接匯入 modules（含其子模組，函式內匯入也算）的測試檔，排序。
+
+    回 None 表示無法只靠測試檔收窄：conftest 或 tests 目錄內的共用 helper 匯入時，任何測試都可能
+    經它用到該模組。產品檔匯入不算（roots 可能是整個 skill 目錄）。
+    """
+    prefixes = tuple(f"{m}." for m in modules)
+    hits = [p for p, text in texts.items() if p.startswith(roots)
+            and any(n in modules or n.startswith(prefixes) for n in _parse_imports(text, p))]
+    tests = sorted(p for p in hits if _is_test_file(p))
+    shared = any(posixpath.basename(p) == "conftest.py" or "tests" in p.split("/")[:-1]
+                 for p in hits if not _is_test_file(p))
+    return None if shared else tests
+
+
 def main(argv: Optional[list] = None) -> int:
     """本機命令入口：輸入改動路徑（repo 相對），逐行輸出 select_test_files 選中的測試檔。"""
     import argparse

@@ -20,19 +20,24 @@
 from __future__ import annotations
 
 import os
+import random
 import time
 from pathlib import Path
 from typing import Callable, Dict, Optional, Sequence, Tuple
 
 from .git_ops import (
+    AUTO_COMMIT_RELAY_HEADER,
     _is_cas_rejection,
     _is_lock_contention,
     _lock_paths_from_error,
     _run_git,
     commit_files_isolated,
     hook_log_dir,
+    relay_guard_stderr,
 )
 from .lease import resolve_current_session_id
+from . import pending_commit
+from .ticket_validator import validate_ticket_id
 
 # ``ticket create`` 建票成功但 auto-commit 最終失敗時的專用 exit code。取 75
 # （sysexits EX_TEMPFAIL：暫時性失敗，稍後可重試），與建票失敗（1）、用法錯誤（2）區分。
@@ -53,6 +58,12 @@ _COMMIT_RETRY_BACKOFF_SECONDS = (0.5, 1.0, 2.0)
 _COMMIT_MIN_RETRIES = 3
 # 最少重試次數之外的額外重試，其牆鐘（自首次嘗試起算）上限；須遠小於呼叫端 hook timeout（30 秒）。
 _COMMIT_RETRY_WALL_CAP_SECONDS = 20.0
+# CAS 拒絕的重試：與鎖競爭分開計次。上限取 60 秒是因單次嘗試含守衛預驗證可耗時數秒。
+_CAS_RETRY_MAX = 20
+_CAS_RETRY_WALL_CAP_SECONDS = 60.0
+_CAS_RETRY_DELAY_MAX_SECONDS = 0.05
+# 亂數接縫：測試替換此名稱以固定等待秒數。
+_random = random.random
 # 時鐘接縫：測試可注入假時鐘，使重試判定不受 git 子程序實際耗時影響。
 _clock = time.monotonic
 
@@ -150,6 +161,7 @@ def _auto_commit_ticket_md(
     # append_lines 僅在有值時才傳入，既有呼叫端的 commit_files_isolated 呼叫形態不變
     extra_kwargs = {"append_lines": append_lines} if append_lines else {}
     result = commit_files_isolated(paths, message, cwd=cwd, **extra_kwargs)
+    relay_guard_stderr(result, AUTO_COMMIT_RELAY_HEADER)
     if result_out is not None:
         result_out.update(result)
     status = _STATUS_MAP[result["status"]]
@@ -159,10 +171,22 @@ def _auto_commit_ticket_md(
 
 
 def _is_retryable_commit_failure(error: str) -> bool:
-    """暫時性競爭（鎖或 HEAD 前進的 CAS 拒絕）才值得重試；殘骸鎖重試只是空等。"""
+    """暫時性競爭（鎖或 HEAD 前進的 CAS 拒絕）才值得重試；殘骸鎖重試只是空等。
+
+    CAS 先判：殘骸診斷掃描全部 ref 鎖，無關分支的過期鎖也會附在 CAS 錯誤之後。
+    """
+    if _is_cas_rejection(error):
+        return True
     if _STALE_DIAGNOSIS_MARK in error:
         return False
-    return _is_lock_contention(error) or _is_cas_rejection(error)
+    return _is_lock_contention(error)
+
+
+def _failure_class(error: str) -> str:
+    """日誌用失敗類別，判定順序與重試分類一致。"""
+    if _is_cas_rejection(error):
+        return "cas"
+    return "lock" if _is_lock_contention(error) else "other"
 
 
 _RETRY_LOG_NAME = "ticket-commit-retry"
@@ -197,8 +221,8 @@ def _log_commit_event(
     detail = (error or "").splitlines()[0] if error else ""
     line = (
         f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {event} ticket={ticket_id} "
-        f"attempt={attempt} waited_s={waited_s:.2f} reason={_failure_reason(error)} "
-        f"detail={detail}\n"
+        f"attempt={attempt} waited_s={waited_s:.2f} class={_failure_class(error)} "
+        f"reason={_failure_reason(error)} detail={detail}\n"
     )
     try:
         # 票檔不存在或解析不到 repo root 時不退回 process cwd（會寫進無關 repo
@@ -217,41 +241,72 @@ def _log_commit_event(
         sys.stderr.write(f"[WARNING] 提交重試日誌寫入失敗：{exc}\n")
 
 
+def _plan_cas_retry(retry_no: int, elapsed: float) -> Tuple[float, bool]:
+    """CAS 拒絕的第 ``retry_no`` 次重試：回傳 ``(等待秒數, 是否可重試)``。
+
+    HEAD 已前進，重建 commit 即可再試，故只加短隨機量打散同步的競爭者。
+    """
+    delay = _random() * _CAS_RETRY_DELAY_MAX_SECONDS
+    may_retry = retry_no <= _COMMIT_MIN_RETRIES or (
+        retry_no <= _CAS_RETRY_MAX and elapsed + delay <= _CAS_RETRY_WALL_CAP_SECONDS
+    )
+    return delay, may_retry
+
+
+def _plan_lock_retry(retry_no: int, elapsed: float, waited: float) -> Tuple[float, bool]:
+    """鎖競爭的第 ``retry_no`` 次重試：回傳 ``(等待秒數, 是否可重試)``。"""
+    base = _COMMIT_RETRY_BACKOFF_SECONDS[
+        min(retry_no - 1, len(_COMMIT_RETRY_BACKOFF_SECONDS) - 1)
+    ]
+    delay = base * (0.5 + _random())
+    may_retry = retry_no <= _COMMIT_MIN_RETRIES or (
+        waited + delay <= _COMMIT_RETRY_BUDGET_SECONDS
+        and elapsed + delay <= _COMMIT_RETRY_WALL_CAP_SECONDS
+    )
+    return delay, may_retry
+
+
 def retry_commit_attempt(
     attempt: Callable[[], Tuple[str, str]], log_path: str, ticket_id: str
 ) -> Dict[str, object]:
-    """執行 ``attempt``（回傳 ``(status, error)``），git_failed 且屬暫時性競爭時退避重試。
+    """執行 ``attempt``（回傳 ``(status, error)``），git_failed 且屬暫時性競爭時重試。
 
-    重試預算語意：前 ``_COMMIT_MIN_RETRIES`` 次重試必做，不受牆鐘與等待預算限制；
-    其後的額外重試須同時滿足「累計 sleep 不超過 ``_COMMIT_RETRY_BUDGET_SECONDS``」
-    （只計等待，不含 git 嘗試耗時）與「自首次嘗試起的牆鐘不超過
-    ``_COMMIT_RETRY_WALL_CAP_SECONDS``」。
-    絕不移除任何鎖檔。每次重試與最終失敗各寫一筆檔案日誌（``log_path`` 用於解析
-    repo root）。回傳 ``{"status", "error", "attempts"}``；``error`` 僅在最終
-    status 為 git_failed 時有值，供呼叫端輸出失敗原因。
+    CAS 拒絕與鎖競爭分開計次與等待：
+    - CAS 拒絕：短隨機等待後重建。前 ``_COMMIT_MIN_RETRIES`` 次必做，其後至多到
+      ``_CAS_RETRY_MAX`` 次且牆鐘不超過 ``_CAS_RETRY_WALL_CAP_SECONDS``。
+    - 鎖競爭：帶隨機係數的退避。前 ``_COMMIT_MIN_RETRIES`` 次必做，其後須同時滿足
+      鎖競爭累計 sleep 不超過 ``_COMMIT_RETRY_BUDGET_SECONDS`` 與牆鐘不超過
+      ``_COMMIT_RETRY_WALL_CAP_SECONDS``。
+    牆鐘自首次嘗試起算。絕不移除任何鎖檔。每次重試與最終失敗各寫一筆檔案日誌
+    （``log_path`` 用於解析 repo root）。回傳 ``{"status", "error", "attempts"}``；
+    ``error`` 僅在最終 status 為 git_failed 時有值，供呼叫端輸出失敗原因。
     """
     start = _clock()
-    attempts = 0
-    waited = 0.0
+    attempts = cas_retries = lock_retries = 0
+    waited = lock_waited = 0.0
     while True:
         status, error = attempt()
         attempts += 1
         if status != "git_failed":
             return {"status": status, "error": None, "attempts": attempts}
-        delay = _COMMIT_RETRY_BACKOFF_SECONDS[
-            min(attempts - 1, len(_COMMIT_RETRY_BACKOFF_SECONDS) - 1)
-        ]
-        within_extra_budget = (
-            waited + delay <= _COMMIT_RETRY_BUDGET_SECONDS
-            and _clock() - start + delay <= _COMMIT_RETRY_WALL_CAP_SECONDS
-        )
-        may_retry = attempts <= _COMMIT_MIN_RETRIES or within_extra_budget
-        if not _is_retryable_commit_failure(error) or not may_retry:
+        delay, may_retry = 0.0, False
+        is_cas = _is_cas_rejection(error)
+        if _is_retryable_commit_failure(error):
+            elapsed = _clock() - start
+            if is_cas:
+                cas_retries += 1
+                delay, may_retry = _plan_cas_retry(cas_retries, elapsed)
+            else:
+                lock_retries += 1
+                delay, may_retry = _plan_lock_retry(lock_retries, elapsed, lock_waited)
+        if not may_retry:
             _log_commit_event(log_path, "final_failure", ticket_id, attempts, waited, error)
             return {"status": status, "error": error, "attempts": attempts}
         _log_commit_event(log_path, "retry", ticket_id, attempts, delay, error)
         _sleep(delay)
         waited += delay
+        if not is_cas:
+            lock_waited += delay
 
 
 def auto_commit_ticket_md_with_retry(*args, **kwargs) -> Dict[str, object]:
@@ -276,12 +331,16 @@ def commit_files_isolated_with_retry(
     message: str,
     ticket_id: str,
     cwd: str,
+    log_path: Optional[str] = None,
+    relay_header: Optional[str] = AUTO_COMMIT_RELAY_HEADER,
     **kwargs,
 ) -> Dict[str, object]:
-    """以 ``commit_fn``（``commit_files_isolated`` 形）提交，鎖競爭與 CAS 拒絕時退避重試。
+    """以 ``commit_fn``（``commit_files_isolated`` 形）提交，鎖競爭與 CAS 拒絕時重試。
 
-    供 complete 收尾使用；回傳 ``commit_fn`` 最後一次的完整結果並附 ``attempts``。
-    ``commit_fn`` 由呼叫端傳入，使呼叫端模組的測試替身仍有效。
+    供 complete 收尾與 track commit 使用；回傳 ``commit_fn`` 最後一次的完整結果並附
+    ``attempts``。``commit_fn`` 由呼叫端傳入，使呼叫端模組的測試替身仍有效。
+    ``log_path`` 為重試日誌解析 repo 用的票檔路徑，預設取 ``paths`` 第一項。
+    提交成功時以 ``relay_header`` 轉印守衛的 stderr；呼叫端自行轉印時傳 None。
     """
     last: Dict[str, object] = {}
 
@@ -290,19 +349,86 @@ def commit_files_isolated_with_retry(
         last.update(commit_fn(list(paths), message, cwd=cwd, **kwargs))
         return _STATUS_MAP[str(last.get("status"))], str(last.get("error") or "")
 
-    outcome = retry_commit_attempt(attempt, str(paths[0]), ticket_id)
+    outcome = retry_commit_attempt(attempt, str(log_path or paths[0]), ticket_id)
+    if relay_header is not None:
+        relay_guard_stderr(last, relay_header)
     return {**last, "attempts": outcome["attempts"]}
 
 
+_CONTENT_GUARD_NAME = "git-ref-transaction-content-guard"
+_HOMOGLYPH_GUARD_NAME = "homoglyph-guard"
+_HOMOGLYPH_SKIP_MARKER = "[skip homoglyph]"
+
+
 def classify_commit_failure(error: str) -> str:
-    """失敗原文分類：lock / cas / hook / other，供補救文案分支。"""
+    """失敗原文分類：lock / cas / content_guard / hook / other，供補救文案分支。"""
     if _is_cas_rejection(error):
         return "cas"
     if _lock_paths_from_error(error):
         return "lock"
+    if _CONTENT_GUARD_NAME in error:
+        return "content_guard"
     if "hook" in error.lower() or "DENY" in error:
         return "hook"
     return "other"
+
+
+def paths_in_head(paths: Sequence[str], cwd: str) -> Optional[list]:
+    """回傳 ``paths`` 中存在於 HEAD 的路徑；查詢失敗（非 repo、尚無提交）回 None。"""
+    found = []
+    for path in paths:
+        ok, out, _err = _run_git(["git", "ls-tree", "--name-only", "HEAD", "--", path], cwd=cwd)
+        if not ok:
+            return None
+        if out.strip():
+            found.append(path)
+    return found
+
+
+def _committable_paths(paths: Sequence[str], cwd: str) -> list:
+    """去掉工作區與 HEAD 皆無的路徑（交給 git 會 pathspec 不符）；查詢失敗不過濾。"""
+    missing = [p for p in paths if not os.path.exists(p)]
+    tracked = paths_in_head(missing, cwd) if missing else []
+    if tracked is None:
+        return list(paths)
+    return [p for p in paths if p not in missing or p in tracked]
+
+
+def _group_paths_by_ticket(ticket_id: str, paths: Sequence[str]) -> Dict[str, list]:
+    """依票檔檔名分組；非票檔併入主票（``ticket track commit`` 拒收他票的票檔）。"""
+    groups: Dict[str, list] = {ticket_id: []}
+    for path in paths:
+        stem = Path(path).stem
+        owner = stem if path.endswith(".md") and validate_ticket_id(stem) else ticket_id
+        groups.setdefault(owner, []).append(path)
+    return {owner: owned for owner, owned in groups.items() if owned}
+
+
+def _track_commit_line(ticket_id: str, message: str, paths: Sequence[str]) -> str:
+    return (
+        f"補救指令：ticket track commit {ticket_id} -m \"{message}\" -- {' '.join(paths)}"
+        "（隔離索引提交；不要用裸 git commit）"
+    )
+
+
+def _per_ticket_remedies(
+    kind: str, error: str, ticket_id: str, operation: str, section: str,
+    paths: Sequence[str],
+) -> list:
+    """content_guard 與 cas 的補救：每張票各一條 ``ticket track commit``。"""
+    marker, lead = "", "重跑下列指令即可。"
+    if kind == "content_guard" and _HOMOGLYPH_GUARD_NAME in error:
+        marker = f" {_HOMOGLYPH_SKIP_MARKER}"
+        lead = (
+            "形似字檢查擋下：請先核對上方命中行，確認為有意內容後才執行下列指令"
+            f"（放行標記 {_HOMOGLYPH_SKIP_MARKER} 不會自動加入）。"
+        )
+    elif kind == "content_guard":
+        lead = "內容守衛擋下：依守衛訊息修正內容後，執行下列指令。"
+    return [lead] + [
+        _track_commit_line(owner, f"chore({owner}): {operation} {section}{marker}", owned)
+        for owner, owned in _group_paths_by_ticket(ticket_id, paths).items()
+    ]
 
 
 def format_write_command_commit_failure(
@@ -314,10 +440,9 @@ def format_write_command_commit_failure(
 
     與 create 的警告同形（見 ``create._format_commit_failure_warning``），差別是
     寫入已落在 working tree 的既有票檔，補救指令的 commit message 依 operation 組出。
-    多票命令以 ``extra_paths`` 傳入其餘票檔，補救指令的 ``git add`` 會列出全部路徑。
+    多票命令以 ``extra_paths`` 傳入其餘票檔：content_guard 與 cas 逐票各給一條指令，
+    其餘類別以單一指令列出全部路徑。
     """
-    from .git_ops import _lock_paths_from_error
-
     lines = [
         f"[WARNING] [{label}] {ticket_id} 已寫入 working tree 但 auto-commit 失敗"
         f"（嘗試 {attempts} 次）；尚未入庫，exit code {EXIT_AUTO_COMMIT_FAILED}。",
@@ -331,14 +456,16 @@ def format_write_command_commit_failure(
             "（例如 `pgrep -lf git`），再依鎖檔內容與時間判斷是否為殘骸，"
             "確認後才可手動移除。"
         )
-    all_paths = " ".join([ticket_path, *extra_paths])
+    paths = [ticket_path, *extra_paths]
+    paths = _committable_paths(paths, str(Path(ticket_path).parent)) or paths
+    all_paths = " ".join(paths)
     message = f"chore({ticket_id}): {operation} {section}"
-    if classify_commit_failure(error) in ("cas", "hook"):
-        # 無鎖可排除；並行派發期間裸 git commit 會被 bare-commit-guard 攔下
-        lines.append(
-            f"補救指令：ticket track commit {ticket_id} -m \"{message}\" -- {all_paths}"
-            "（隔離索引提交；不要用裸 git commit）"
-        )
+    kind = classify_commit_failure(error)
+    # cas／content_guard／hook 無鎖可排除；並行派發期間裸 git commit 會被 bare-commit-guard 攔下
+    if kind in ("content_guard", "cas"):
+        lines += _per_ticket_remedies(kind, error, ticket_id, operation, section, paths)
+    elif kind == "hook":
+        lines.append(_track_commit_line(ticket_id, message, paths))
     else:
         lines.append(
             f"補救指令（鎖排除後）：git add {all_paths} && "
@@ -363,6 +490,18 @@ def commit_ticket_md_reporting(
     import sys
 
     extra_paths = tuple(kwargs.get("extra_paths") or ())
+
+    def leave_marker() -> None:
+        pending_commit.write(
+            ticket_id, [ticket_path, *extra_paths],
+            f"chore({ticket_id}): {operation} {section}",
+            # 值可能是 AppendSpec（batch-complete 的工作日誌行），標記只存文字
+            append_lines={
+                path: getattr(value, "text", value)
+                for path, value in (kwargs.get("append_lines") or {}).items()
+            },
+        )
+
     try:
         result = auto_commit_ticket_md_with_retry(
             ticket_path, ticket_id, section, operation=operation, **kwargs
@@ -372,6 +511,7 @@ def commit_ticket_md_reporting(
             label, ticket_path, ticket_id, section, operation,
             f"{type(exc).__name__}: {exc}", 1, extra_paths,
         ))
+        leave_marker()
         return True
     status = result["status"]
     if status == "not_git_repo":
@@ -386,6 +526,7 @@ def commit_ticket_md_reporting(
             str(result.get("error") or ""), int(result.get("attempts") or 1),
             extra_paths,
         ))
+        leave_marker()
         return True
     return False
 

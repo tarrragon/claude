@@ -245,3 +245,85 @@ def test_other_abort_stays_exit_1(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setattr(pull, "_clone_and_backup", _boom)
     rc, _ = _run_main(capsys)
     assert rc == 1
+
+
+# ============================================================================
+# 3.11.0-W1-794：只差換行（autocrlf 檢出）的檔不算將覆蓋
+# ============================================================================
+
+
+def _preview_overwrite(upstream: Path, project_root: Path) -> list[str]:
+    remote = pull.collect_remote_files(upstream)
+    return pull.preview_overlay_changes(upstream, project_root / ".claude", remote)[0]
+
+
+def test_crlf_only_difference_not_listed(tmp_path, monkeypatch) -> None:
+    project_root, upstream = _setup(tmp_path, monkeypatch)
+    (project_root / ".claude" / "rules" / "keep.md").write_bytes(b"keep\r\n")
+
+    assert _preview_overwrite(upstream, project_root) == []
+
+
+@pytest.mark.parametrize(
+    ("upstream_bytes", "local_bytes"),
+    [
+        pytest.param(b"keep\n", b"old\r\n", id="content_and_newline"),
+        pytest.param(b"a\nb\n", b"a\r\nb\n", id="mixed_newline"),
+        pytest.param(b"a\x00\n", b"a\x00\r\n", id="binary_nul"),
+        pytest.param(b"a\r\n", b"a\r\r\n", id="upstream_has_cr"),
+    ],
+)
+def test_real_difference_still_listed(
+    tmp_path, monkeypatch, upstream_bytes, local_bytes
+) -> None:
+    project_root, upstream = _setup(tmp_path, monkeypatch)
+    (upstream / "rules" / "keep.md").write_bytes(upstream_bytes)
+    (project_root / ".claude" / "rules" / "keep.md").write_bytes(local_bytes)
+
+    assert _preview_overwrite(upstream, project_root) == ["rules/keep.md"]
+
+
+def test_non_tty_crlf_only_applies_lf_without_flag(tmp_path, monkeypatch, capsys) -> None:
+    project_root, _ = _setup(tmp_path, monkeypatch)
+    keep = project_root / ".claude" / "rules" / "keep.md"
+    keep.write_bytes(b"keep\r\n")
+    _tty(monkeypatch, False)
+    _forbid_input(monkeypatch)
+    rc, out = _run_main(capsys)
+
+    assert rc == 0
+    assert SUCCESS_MSG in out
+    assert keep.read_bytes() == b"keep\n"
+
+
+def test_non_tty_one_real_difference_still_aborts(tmp_path, monkeypatch, capsys) -> None:
+    project_root, upstream = _setup(tmp_path, monkeypatch)
+    (upstream / "rules" / "other.md").write_bytes(b"other\n")
+    keep = project_root / ".claude" / "rules" / "keep.md"
+    keep.write_bytes(b"keep\r\n")
+    (project_root / ".claude" / "rules" / "other.md").write_bytes(b"mine\r\n")
+    _tty(monkeypatch, False)
+    _forbid_input(monkeypatch)
+    rc, out = _run_main(capsys)
+
+    assert rc == pull.EXIT_CONFIRM_REQUIRED
+    assert "~ rules/other.md" in out
+    assert "~ rules/keep.md" not in out
+    assert keep.read_bytes() == b"keep\r\n"
+
+
+def test_read_oserror_on_size_mismatch_counts_as_different(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    upstream = tmp_path / "up.md"
+    local = tmp_path / "local.md"
+    upstream.write_bytes(b"x\n")
+    local.write_bytes(b"x\r\n")
+
+    def _deny(self):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "read_bytes", _deny)
+
+    assert pull._files_differ(upstream, local) is True
+    assert "[sync-pull] 無法讀取檔案以比對換行，視為不同: denied" in capsys.readouterr().err

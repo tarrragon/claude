@@ -20,6 +20,8 @@ TARGET = "src/a.py"
 
 RETRY_TEXT = "請先重跑本命令"
 MANUAL_CAS_TEXT = "手動完成 CAS"
+NO_UPDATE_REF_TEXT = "不要自行執行 update-ref"
+RESUBMIT_TEXT = "以 ticket track commit 重新提交，不要重跑原本的寫入命令"
 NO_FALLBACK_TEXT = "不得改走 fallback"
 RELAY_HEADER = "[track commit] reference-transaction 輸出："
 
@@ -112,7 +114,10 @@ def test_parallel_head_move_keeps_environment_guidance(repo, capsys, monkeypatch
     rc, out, _err = _commit(capsys)
     assert rc == 1
     assert tc.ENVIRONMENT_FAILURE_GUIDANCE in out
-    assert MANUAL_CAS_TEXT in out
+    assert NO_UPDATE_REF_TEXT in out
+    assert RESUBMIT_TEXT in out
+    assert "重跑原命令即可" not in out
+    assert MANUAL_CAS_TEXT not in out
     assert NO_FALLBACK_TEXT not in out
 
 

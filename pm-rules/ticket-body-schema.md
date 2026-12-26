@@ -174,6 +174,7 @@ ticket 的 Solution / Test Results 章節被清空（不含「免填」placehold
 
 - `Test Results` 必填：至少記錄執行指令與通過數（或 commit SHA）。
 - `Problem Analysis` / `Solution` 選填：小型 IMP 以 frontmatter how/acceptance 已足；大型 IMP 建議補充決策理由。
+- Phase 4 審查紀錄在 `Solution` 以獨立一行列出審查者：`審查者：<名稱>`（行首可帶清單符號或 `Phase 4 `，多位以「、」或逗號分隔；括號內補充與第一個「。」「；」之後的文字不算名稱）。沒有有效豁免行的 IMP 票，缺審查者行，或名稱全是執行者本人（`who.current`、`who.history`，不含 `rosemary-project-manager`）時，complete 輸出警告、不阻擋。
   - **例外：由子代理人執行時，寫產品檔前須已填。** `analysis-before-edit-checkpoint-hook.py` 會檢查子代理人寫入的產品檔：IMP 票的 Problem Analysis 仍是 placeholder 時，寫入會被擋下；若 acceptance 含測試字樣，檢查的是 Test Results 的紅燈紀錄。判定前會先排除 CLI 自動寫入的子節（查重紀錄、派發日誌、Commit 規範），所以只有這些子節不算已填。線 session 與 PM 寫入時只收到提醒，不會被擋。
 
 #### 安裝指令 IMP 額外 acceptance（PC-159 防護）

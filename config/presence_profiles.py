@@ -85,6 +85,9 @@ _DART = PresenceProfile(
         r"app_spacing\.dart$",
         r"app_typography\.dart$",
         r"terminal_constants\.dart$",
+        # 框架 skill 內的工具腳本（開發者面字串，非應用程式 user-facing），
+        # 理由同 python profile 的框架來源略過
+        r"/\.claude/skills/",
     ]),
     override_markers=[
         "presence-exempt",

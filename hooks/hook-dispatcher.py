@@ -1,10 +1,10 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
+# dependencies = ["pyyaml", "filelock>=3.12"]
 # ///
 """
-Hook 分派程序 (PreToolUse / PostToolUse / PostToolUseFailure 共用)
+Hook 分派程序 (PreToolUse / PostToolUse / PostToolUseFailure / UserPromptSubmit 共用)
 
 功能:
   同一事件與 matcher 下的多支 hook 合併成單一程序執行，消去每支 hook 重複支付的
@@ -29,11 +29,15 @@ Hook 分派程序 (PreToolUse / PostToolUse / PostToolUseFailure 共用)
     多來源以 `[hook名] ` 前綴逐行相接
   - additionalContext / systemMessage: 各 hook 自帶標籤，不加前綴，空行相接
   - stderr: 逐支加 `[hook名] ` 前綴；整體 exit 2 時 JSON 的 deny/ask reason 一併併入 stderr
-    （CC 對 exit 2 只讀 stderr）
+    （CC 對 exit 2 讀 stderr；但同時有 deny JSON 時，模型只看到 JSON 的理由、看不到 stderr，
+    Claude Code 2.1.358 實測。兩支守衛分別以 exit 2 與 deny JSON 擋下時，模型只看得到後者的理由）
 
 失敗語意（逐支尊重各自語意；fail_closed 以掃描 hook 檔的 fail_closed=True 判定）:
   - 單支例外 / 逾時: fail_open 的 hook 為 exit 1（可見）；fail_closed 的守衛為 exit 2。
     HookTimeout 為 BaseException，會穿過 hook 內的 run_hook_safely，故由分派層補上 exit 2
+  - 無 SIGALRM 平台的單支逾時: 同程序無法中斷，由計時執行緒收尾——逾時那支依上列語意計分，
+    其餘 hook 改以子程序並行跑完，合併後 os._exit。其中 fail_closed 守衛的子程序以 0/2 以外結束
+    時記 2。合併碼為 1 但有 deny/block/ask 的 JSON 決定時改為 2；收尾本身拋例外為 2。限制：逾時那支的 finally 不執行，它已印出的內容遺失
   - 分派機制自身失敗: 該支退回以子程序執行（與原註冊等價），守衛不消失
   - 群組預算用盡: 剩餘 hook 不略過，改以子程序並行執行（尾段），各用完整自身逾時
   - PostToolUseFailure 群組: 失敗事件本身無阻擋語意，內建守衛清單為空，分派層故障只會
@@ -80,6 +84,7 @@ FALLBACK_FAIL_CLOSED_GUARDS = {
         ".claude/skills/worktree/hooks/worktree-remove-deliverable-check-hook.py",
     ],
     "PostToolUseFailure:Bash": [],  # 失敗事件無阻擋語意：無 fail_closed 守衛
+    "UserPromptSubmit": [],  # 分組內沒有整支 fail_closed 的守衛
 }
 # 只認 run_hook_safely 呼叫引數內的 fail_closed=True；hook 內部函式的同名引數
 # （如訊息組裝的 fail_closed=True）不是入口宣告。[^)]* 可跨行，不支援引數內含括號。
@@ -139,24 +144,77 @@ def _has_sigalrm() -> bool:
     return hasattr(signal, "SIGALRM") and hasattr(signal, "setitimer")
 
 
-def _stderr_fd(fdcap) -> int:
-    """原始 stderr 的 fd：fd 2 在 hook 執行期間被導向暫存檔，看門狗訊息須寫到被保存的原 fd"""
-    for fd, saved in fdcap.saved:
-        if fd == 2:
-            return saved
-    return 2
+def _write_fd(fd: int, text: str) -> None:
+    data = text.encode("utf-8", errors="replace")
+    while data:
+        data = data[os.write(fd, data):]
 
 
-def _watchdog_expire(name: str, timeout: float, fd: int) -> None:
-    """看門狗逾時：同程序無法中斷 hook，只能結束整個分派器。
-    結束碼固定 2：尚未執行的 fail_closed 守衛無法確認，保守阻擋（呼叫需重試）"""
-    msg = "[hook-dispatcher] hook {} 逾時（{}s），無 SIGALRM 平台無法中斷單支，結束分派器（exit 2）\n".format(
-        name, timeout)
+def _expire(settle: threading.Lock, path: Path, timeout: float, fdcap, snap: tuple,
+            on_expire: Optional[Callable]) -> None:
+    """看門狗逾時：同程序無法中斷 hook，由本執行緒完成收尾並結束分派器。
+
+    取得 settle 的一方才結算（hook 可能剛好同時結束）。on_expire(逾時結果, env, cwd) 回傳
+    合併後的 (code, stdout, stderr)；收尾拋例外時守衛結果無法確認，維持 exit 2。
+    """
+    if not settle.acquire(blocking=False):
+        return
+    code = EXIT_BLOCK
+    original_fds = dict(fdcap.saved)  # fd 1/2 此時導向暫存檔，輸出須寫到被保存的原 fd
+    out_fd, err_fd = original_fds.get(1, 1), original_fds.get(2, 2)
     try:
-        os.write(fd, msg.encode("utf-8", errors="replace"))
-    except OSError:  # stderr 已不可寫：仍須結束，訊息無處可送
-        pass
-    os._exit(EXIT_BLOCK)
+        expired = HookResult(
+            hook_name_of(str(path)), _failure_code(path),
+            error="逾時（{}s），可重試；反覆發生請檢查該 hook 的執行時間".format(timeout))
+        if on_expire is None:
+            merged = merge_results([expired])
+        else:
+            merged = on_expire(expired, snap[2], snap[3])
+        merged_code, out, err = merged
+        if out:
+            _write_fd(out_fd, out + "\n")
+        if err:
+            _write_fd(err_fd, err + "\n")
+        code = merged_code
+    except BaseException as e:  # 任何失敗都不得讓行程停在半途
+        try:
+            _write_fd(err_fd, "[hook-dispatcher] 逾時收尾失敗（exit 2）: {}: {}\n".format(
+                type(e).__name__, e))
+        except OSError:  # stderr 已不可寫：仍須結束，訊息無處可送
+            pass
+    finally:
+        os._exit(code)
+
+
+def _arm_timeout(path: Path, timeout: float, fdcap, snap: tuple,
+                 on_expire: Optional[Callable]) -> tuple:
+    """啟動單支逾時，回傳 (watchdog, old_handler, settle) 供 _disarm_timeout 取消"""
+    seconds = max(timeout, 0.001)
+    if not _has_sigalrm():
+        # 無 SIGALRM（Windows）：hook 仍在同程序執行，另起看門狗執行緒計時
+        settle = threading.Lock()
+        watchdog = threading.Timer(seconds, _expire,
+                                   (settle, path, timeout, fdcap, snap, on_expire))
+        watchdog.daemon = True
+        watchdog.start()
+        return watchdog, None, settle
+    try:
+        old_handler = signal.signal(signal.SIGALRM, _alarm_handler)
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+    except ValueError:
+        old_handler = None  # 非主執行緒無法設 SIGALRM：略過逾時保護
+    return None, old_handler, None
+
+
+def _disarm_timeout(armed: tuple) -> None:
+    watchdog, old_handler, settle = armed
+    if watchdog is not None:
+        watchdog.cancel()
+        if not settle.acquire(blocking=False):
+            threading.Event().wait()  # 收尾執行緒已接手，停在此等行程結束
+    if old_handler is not None:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old_handler)
 
 
 def _snapshot():
@@ -218,7 +276,8 @@ class _FdCapture:
             self.tmp = None
 
 
-def run_inprocess(path: Path, payload: str, timeout: float) -> HookResult:
+def run_inprocess(path: Path, payload: str, timeout: float,
+                  on_expire: Optional[Callable] = None) -> HookResult:
     """在同程序以 __main__ 身分執行 hook 原檔，回傳其 exit code 與輸出"""
     name = hook_name_of(str(path))
     out, err = StringIO(), StringIO()
@@ -229,21 +288,8 @@ def run_inprocess(path: Path, payload: str, timeout: float) -> HookResult:
     fdcap = _FdCapture()
     fdcap.start()
     sys.stdin, sys.stdout, sys.stderr = StringIO(payload), out, err
-    old_handler = None
-    watchdog = None
     try:
-        if not _has_sigalrm():
-            # 無 SIGALRM（Windows）：hook 仍在同程序執行，另起看門狗執行緒計時
-            watchdog = threading.Timer(max(timeout, 0.001), _watchdog_expire,
-                                       (name, timeout, _stderr_fd(fdcap)))
-            watchdog.daemon = True
-            watchdog.start()
-        else:
-            try:
-                old_handler = signal.signal(signal.SIGALRM, _alarm_handler)
-                signal.setitimer(signal.ITIMER_REAL, max(timeout, 0.001))
-            except ValueError:
-                old_handler = None  # 非主執行緒無法設 SIGALRM：略過逾時保護
+        armed = _arm_timeout(path, timeout, fdcap, snap, on_expire)
         try:
             runpy.run_path(str(path), run_name="__main__")
         except SystemExit as e:
@@ -253,11 +299,7 @@ def run_inprocess(path: Path, payload: str, timeout: float) -> HookResult:
         except Exception as e:  # 單支例外隔離：記錄並回報，不影響其他支（載入期例外對 fail_closed 守衛為 2）
             code, error = _failure_code(path), "{}: {}".format(type(e).__name__, e)
         finally:
-            if watchdog is not None:
-                watchdog.cancel()
-            if old_handler is not None:
-                signal.setitimer(signal.ITIMER_REAL, 0)
-                signal.signal(signal.SIGALRM, old_handler)
+            _disarm_timeout(armed)
     finally:
         sys.stdin, sys.stdout, sys.stderr = old
         _restore(snap)
@@ -273,13 +315,14 @@ def _exit_code(code) -> int:
     return EXIT_ERROR  # sys.exit("訊息") 在 CPython 為 exit 1
 
 
-def run_subprocess(path: Path, payload: str, timeout: float) -> HookResult:
-    """退回路徑：以子程序執行 hook（與原本由 CC 啟動等價）"""
+def run_subprocess(path: Path, payload: str, timeout: float,
+                   env: Optional[dict] = None, cwd: Optional[str] = None) -> HookResult:
+    """退回路徑：以子程序執行 hook（與原本由 CC 啟動等價）；env/cwd 缺省沿用目前行程"""
     name = hook_name_of(str(path))
     try:
         p = subprocess.run(
             [sys.executable, str(path)], input=payload, capture_output=True,
-            text=True, timeout=timeout, cwd=os.getcwd(),
+            text=True, timeout=timeout, cwd=cwd or os.getcwd(), env=env,
         )
         return HookResult(name, p.returncode, p.stdout, p.stderr)
     except subprocess.TimeoutExpired:
@@ -317,8 +360,9 @@ def _collect_decisions(parsed: List[tuple]) -> List[tuple]:
 
 
 def event_of_group(group: str) -> str:
-    """`PostToolUseFailure:Bash` -> `PostToolUseFailure`；無冒號回傳空字串（沿用子 hook 輸出的事件名）"""
-    return group.partition(":")[0] if ":" in group else ""
+    """`PostToolUseFailure:Bash` -> `PostToolUseFailure`；沒有冒號的分組鍵即事件名（`UserPromptSubmit`）；
+    空字串回傳空字串（沿用子 hook 輸出的事件名）"""
+    return group.partition(":")[0]
 
 
 def merge_results(results: List[HookResult], event: str = "") -> tuple:
@@ -382,24 +426,85 @@ def merge_results(results: List[HookResult], event: str = "") -> tuple:
     return final, stdout, "\n".join(stderr_parts)
 
 
+def _timeout_of(entry: dict) -> float:
+    return float(entry.get("timeout", DEFAULT_HOOK_TIMEOUT))
+
+
+def _missing_result(path: Path) -> HookResult:
+    return HookResult(path.stem, EXIT_ERROR, error="hook 檔案不存在: {}".format(path))
+
+
+def _score_rest(path: Path, result: HookResult) -> HookResult:
+    """fail_closed 守衛的子程序以 0/2 以外結束（載入失敗、未捕捉例外、被訊號終止）代表判定未完成：
+    記 2，與同程序路徑一致；其餘 hook 照子程序結束碼"""
+    if result.code not in (0, EXIT_BLOCK) and _failure_code(path) == EXIT_BLOCK:
+        result.error = "子程序結束碼 {}，fail_closed 守衛判定未完成，記 {}".format(result.code, EXIT_BLOCK)
+        result.code = EXIT_BLOCK
+    return result
+
+
+def _run_rest(entries: List[dict], payload: str, root: Path, env: dict, cwd: str) -> List[HookResult]:
+    """逾時收尾：尚未執行的 hook 以子程序並行，各用完整自身逾時與逾時 hook 開始前的環境"""
+    def one(entry):
+        path = root / entry["path"]
+        if not path.exists():
+            return _missing_result(path)
+        return _score_rest(path, run_subprocess(path, payload, _timeout_of(entry), env=env, cwd=cwd))
+    if not entries:
+        return []
+    with ThreadPoolExecutor(max_workers=min(TAIL_WORKERS, len(entries))) as pool:
+        return list(pool.map(one, entries))
+
+
+def _keep_blocking(results: List[HookResult], merged: tuple) -> tuple:
+    """逾時收尾的合併碼為 1 但有 deny/block/ask 的 JSON 決定時改為 2（不放寬守衛），理由併入 stderr"""
+    code, out, err = merged
+    if code != EXIT_ERROR:
+        return merged
+    parsed = [(r.name, obj) for r, obj in ((r, _parse_json_object(r.stdout)) for r in results) if obj]
+    denies = [d for d in _collect_decisions(parsed) if d[1] in DENY_LEVELS]
+    if not denies:
+        return merged
+    reasons = [_prefixed(name, reason) for _, _, name, reason in denies if reason]
+    return EXIT_BLOCK, out, "\n".join([err] + reasons)
+
+
+def _expiry_settlement(done: List[HookResult], rest: List[dict], payload: str, root: Path,
+                       event: str, logger) -> Callable:
+    """回傳 on_expire：保留已完成結果、跑完其餘 hook、合併"""
+    def settle(expired: HookResult, env: dict, cwd: str) -> tuple:
+        results = done + [expired] + _run_rest(rest, payload, root, env, cwd)
+        merged = _keep_blocking(results, merge_results(results, event))
+        if logger:
+            for r in results[len(done):]:
+                if r.error:
+                    logger.info("hook {} 異常: {}".format(r.name, r.error))
+            logger.info("無 SIGALRM 逾時收尾: {} 逾時，其後 {} 支改以子程序執行，結束碼 {}".format(
+                expired.name, len(rest), merged[0]))
+        return merged
+    return settle
+
+
 def dispatch(entries: List[dict], payload: str, root: Path, budget: float,
              logger=None, inprocess: bool = True,
-             clock: Callable[[], float] = time.monotonic) -> List[HookResult]:
+             clock: Callable[[], float] = time.monotonic, event: str = "") -> List[HookResult]:
     """序列段依序執行「剩餘預算 >= 自身逾時」的 hook（序列段不超出預算）；其餘（含其後全部）進尾段並行，不略過"""
     results = []  # type: List[Optional[HookResult]]
     tail = []  # type: List[tuple]
     start = clock()
     for index, entry in enumerate(entries):
         path = root / entry["path"]
-        name = hook_name_of(entry["path"])
         results.append(None)
-        timeout = float(entry.get("timeout", DEFAULT_HOOK_TIMEOUT))
+        timeout = _timeout_of(entry)
         if not path.exists():
-            results[index] = HookResult(name, EXIT_ERROR, error="hook 檔案不存在: {}".format(path))
+            results[index] = _missing_result(path)
         elif tail or budget - (clock() - start) < timeout:
             tail.append((index, path, timeout))
         else:
-            results[index] = _run_one(path, payload, timeout, inprocess, logger)
+            # 同程序執行時 tail 必為空，results[:index] 皆已完成
+            on_expire = _expiry_settlement(results[:index], entries[index + 1:], payload, root,
+                                           event, logger)
+            results[index] = _run_one(path, payload, timeout, inprocess, logger, on_expire=on_expire)
     if tail:
         if logger:
             logger.info("群組預算不足，{} 支 hook 改以子程序並行執行".format(len(tail)))
@@ -417,10 +522,11 @@ def _run_tail(tail: List[tuple], payload: str, results: list, logger) -> None:
             results[item[0]] = r
 
 
-def _run_one(path: Path, payload: str, timeout: float, inprocess: bool, logger) -> HookResult:
+def _run_one(path: Path, payload: str, timeout: float, inprocess: bool, logger,
+             on_expire: Optional[Callable] = None) -> HookResult:
     if inprocess:
         try:
-            r = run_inprocess(path, payload, timeout)
+            r = run_inprocess(path, payload, timeout, on_expire)
         except Exception as e:  # 分派機制本身失敗：退回子程序，守衛不消失
             if logger:
                 logger.info("in-process 執行失敗，退回子程序 {}: {}".format(path.name, e))
@@ -435,9 +541,10 @@ def _run_one(path: Path, payload: str, timeout: float, inprocess: bool, logger) 
 def run_group(group: str, payload: str, registry_path: Path = REGISTRY_PATH,
               root: Path = PROJECT_ROOT, logger=None, inprocess: bool = True) -> tuple:
     cfg = load_group(group, registry_path)
+    event = event_of_group(group)
     results = dispatch(cfg["hooks"], payload, root,
-                       float(cfg.get("budget", DEFAULT_GROUP_BUDGET)), logger, inprocess)
-    return merge_results(results, event_of_group(group))
+                       float(cfg.get("budget", DEFAULT_GROUP_BUDGET)), logger, inprocess, event=event)
+    return merge_results(results, event)
 
 
 def _group_from_argv(argv: List[str]) -> str:

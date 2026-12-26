@@ -263,6 +263,8 @@ class TestB_Settings:
         assert found
 
     def test_b2_user_prompt_submit_registered(self, settings):
+        from lib import hook_registry
+        settings = hook_registry.merge_dispatch_registry(settings, SETTINGS_PATH.parents[1])
         found = False
         for entry in settings["hooks"]["UserPromptSubmit"]:
             for h in entry.get("hooks", []):

@@ -144,3 +144,40 @@ def test_check_does_not_count_symlink_as_shim(tmp_path, bin_dir):
 
     assert result.returncode == 1
     assert _CLI in result.stderr
+
+
+def test_install_without_o_nofollow_writes_all_shims(bin_dir, monkeypatch):
+    """Windows 的 os 模組沒有 O_NOFOLLOW；install() 仍須寫出全部 shim。"""
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    monkeypatch.setenv("SKILL_CLI_BIN_DIR", str(bin_dir))
+    monkeypatch.setenv("HOME", str(bin_dir.parent))
+
+    assert _MOD.install() == 0
+
+    for cli in _MOD.CLI_NAMES:
+        assert (bin_dir / cli).read_text(encoding="utf-8") == _MOD.shim_body(cli)
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="平台沒有 O_NOFOLLOW，無此保護")
+def test_symlink_swapped_after_classify_not_written_through(tmp_path, bin_dir, monkeypatch, capsys):
+    """判定為可寫之後目標被換成 symlink：open 失敗，連結指向的檔案不變。"""
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"original\n")
+    target = bin_dir / _CLI
+    real_classify = _MOD.classify_target
+
+    def classify_then_swap(path):
+        state = real_classify(path)
+        if path == target:
+            path.symlink_to(victim)
+        return state
+
+    monkeypatch.setattr(_MOD, "classify_target", classify_then_swap)
+    monkeypatch.setenv("SKILL_CLI_BIN_DIR", str(bin_dir))
+    monkeypatch.setenv("HOME", str(bin_dir.parent))
+
+    assert _MOD.install() == 0
+
+    assert target.is_symlink()
+    assert victim.read_bytes() == b"original\n"
+    assert f"寫入 {target} 失敗" in capsys.readouterr().out

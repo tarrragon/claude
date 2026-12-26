@@ -57,8 +57,8 @@ severity: 中
 
 | 層級 | 措施 |
 |------|------|
-| 啟動方式 | 測試逾時一律經 `python3 .claude/scripts/run-with-timeout.py <秒數> -- <命令>`（新程序群組、逾時對群組先 TERM 後 KILL、結束碼 124），不用 `timeout`、`alarm` 加 `exec` 或背景 `sleep` 後 `kill` 單一 PID |
-| 清理 | 以 `python3 .claude/scripts/orphan-test-procs.py` 列出本專案範圍內被收養的測試執行器，以及包裝腳本登記過而包裝腳本已不在的程序群組，確認後加 `--kill`；禁用 `pkill`／`killall` |
+| 啟動方式 | 測試逾時一律經 `uv run --no-project .claude/scripts/run-with-timeout.py <秒數> -- <命令>`（新程序群組、逾時對群組先 TERM 後 KILL、結束碼 124），不用 `timeout`、`alarm` 加 `exec` 或背景 `sleep` 後 `kill` 單一 PID |
+| 清理 | 以 `uv run --no-project .claude/scripts/orphan-test-procs.py` 列出本專案範圍內被收養的測試執行器，以及包裝腳本登記過而包裝腳本已不在的程序群組，確認後加 `--kill`；禁用 `pkill`／`killall` |
 | 派發 prompt | 凡要求代理人跑長時間測試，加一條：終止測試後必須以 `pgrep -f <worktree 路徑>` 確認無殘留，結果寫進回報 |
 | 驗收 | 收到「終止後重跑」類回報時，主線程以同一命令查一次該 worktree 的殘留程序 |
 | 判讀 | 並行環境中出現負載異常、磁碟寫滿等與票內容無關的失敗時，先查各 worktree 的殘留程序，再歸因到失敗的那張票 |

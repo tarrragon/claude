@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """
 Agent Definition Standard Check Hook（SessionStart）
 
@@ -16,7 +20,7 @@ Agent Definition Standard Check Hook（SessionStart）
 
 WARNING 級不阻擋 session（恆 exit 0）。異常 traceback 寫 stderr + log（quality-baseline 規則 4）。
 
-Python 3.9 相容（CC 以系統 python3 執行 .py hook，忽略 shebang）。
+由 settings.json 以 `uv run` 啟動（Windows 的 python3 是 Store 替身，不可用）。
 """
 
 import re

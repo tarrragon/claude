@@ -14,6 +14,8 @@ skill-cli-sync-check-hook 測試套件（0.2.1-W3-239 泛化：ticket 單一 ski
 
 import importlib.util
 import json
+import logging
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -396,3 +398,51 @@ def test_reverse_fixture_dir_and_skill_md(tmp_path):
         [".claude/skills/foo/SKILL.md", ".claude/pm-rules/none.md", "src/x.py"], tmp_path
     )
     assert res == {".claude/skills/foo/SKILL.md": ["a-hook.py"]}
+
+
+# ----------------------------------------------------------------------------
+# 合併 commit 取檔（真實 git repo）
+# ----------------------------------------------------------------------------
+
+MERGE_FILES = {".claude/rules/a.md": "甲\n乙\n丙\n", "CHANGELOG.md": "log\n"}
+
+
+def _git(repo, *args):
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
+         "-c", "commit.gpgsign=false", *args],
+        check=True, capture_output=True,
+    )
+
+
+def _build_repo(repo, files, as_merge):
+    """同一批變更以一般 commit 或合併 commit（merge --no-commit 加 commit）進入 HEAD。"""
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "seed.txt").write_text("seed\n", encoding="utf-8")
+    _git(repo, "add", "seed.txt")
+    _git(repo, "commit", "-q", "-m", "seed")
+    if as_merge:
+        _git(repo, "checkout", "-q", "-b", "wt")
+    for rel, content in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        _git(repo, "add", "--", rel)
+    _git(repo, "commit", "-q", "-m", "change")
+    if as_merge:
+        _git(repo, "checkout", "-q", "main")
+        _git(repo, "merge", "-q", "--no-ff", "--no-commit", "wt")
+        _git(repo, "commit", "-q", "-m", "merge wt")
+    return repo
+
+
+@pytest.mark.parametrize("as_merge", [False, True], ids=["ordinary", "merge"])
+def test_get_commit_files_same_for_merge_and_ordinary(tmp_path, as_merge):
+    repo = _build_repo(tmp_path / "r", MERGE_FILES, as_merge)
+    assert sorted(hook.get_commit_files(repo, logging.getLogger("t"))) == sorted(MERGE_FILES)
+
+
+def test_get_commit_files_git_failure_returns_none_and_warns(tmp_path, caplog):
+    assert hook.get_commit_files(tmp_path, logging.getLogger("t")) is None
+    assert any(r.levelno == logging.WARNING for r in caplog.records)

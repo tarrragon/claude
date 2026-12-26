@@ -2,7 +2,7 @@
 name: doc
 description: "需求追蹤文件系統（proposals/spec/usecases）的查詢、建立、導航和管理。Use for: (1) 查詢提案、規格、用例文件, (2) 建立新提案/規格/用例（從範本）, (3) 跨文件導航（從 UC 找 spec/ticket）, (4) Domain 地圖查詢, (5) 追蹤索引管理, (6) UC 測試對應驗證, (7) 提案評估與審查, (8) 測試追溯矩陣查詢（UC↔測試覆蓋狀態）, (9) UC 編號治理（uc list 列合法 UC / uc verify 白名單驗證可掛 CI / uc trace 引用追溯 / uc context 派發 UC 定位）。Use when: user mentions PROP-, UC-, SPEC-, 模板, 功能, 需求, issue, 提案, 用例, 規格, 需求文件, 需求追蹤, 測試覆蓋, 追溯, traceability, test-map, UC 編號, 編號驗證, uc verify, 偽 UC, 合法 UC 清單"
 metadata:
-  version: 1.28.2
+  version: 1.28.3
 ---
 
 # Doc SKILL
@@ -33,7 +33,7 @@ metadata:
 /doc <subcommand> [options]
 ```
 
-> **CLI 狀態**：已實作 Python CLI，使用 `doc <subcommand>` 執行。shim 由 SessionStart 的 `python3 .claude/scripts/install-skill-clis.py` 安裝，無需手動 `uv tool install`
+> **CLI 狀態**：已實作 Python CLI，使用 `doc <subcommand>` 執行。shim 由 SessionStart 的 `uv run --no-project .claude/scripts/install-skill-clis.py` 安裝，無需手動 `uv tool install`
 
 ## 子命令
 
@@ -224,8 +224,8 @@ cp .claude/skills/doc/templates/component-library-spec-template.md docs/spec/com
 **檢查 / 安裝指令**（SessionStart 會自動執行安裝）：
 
 ```bash
-python3 .claude/scripts/install-skill-clis.py          # 安裝 / 更新 shim
-python3 .claude/scripts/install-skill-clis.py --check  # 檢查是否已 shim 化（exit 0/1）
+uv run --no-project .claude/scripts/install-skill-clis.py          # 安裝 / 更新 shim
+uv run --no-project .claude/scripts/install-skill-clis.py --check  # 檢查是否已 shim 化（exit 0/1）
 ```
 
 ---

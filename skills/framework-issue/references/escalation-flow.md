@@ -14,7 +14,7 @@
 
 **判定**：專案根 `CLAUDE.md` 的第一行是 `<!-- claude-framework-role: master -->`，該專案就是主控方；其他使用本框架的專案都是 consumer。同一時間只有一個主控方。框架規則中提到「主控方」或「consumer」之處，都依本節判定。
 
-這行標記供工具判定角色，`sync-push` 與 `/error-pattern add` 都讀它。字面定義在 `.claude/lib/framework_role.py` 的常數 `MASTER_ROLE_MARKER`；要知道本專案的角色，在專案根執行 `python3 .claude/lib/framework_role.py`。`CLAUDE.md` 內文的「本 repo 是框架的主控方」等宣告只給人與模型閱讀，不決定角色，因為引述與條件句會讓文字比對誤判。consumer 不加這行標記。
+這行標記供工具判定角色，`sync-push` 與 `/error-pattern add` 都讀它。字面定義在 `.claude/lib/framework_role.py` 的常數 `MASTER_ROLE_MARKER`；要知道本專案的角色，在專案根執行 `uv run --no-project .claude/lib/framework_role.py`。`CLAUDE.md` 內文的「本 repo 是框架的主控方」等宣告只給人與模型閱讀，不決定角色，因為引述與條件句會讓文字比對誤判。consumer 不加這行標記。
 
 | 角色 | 框架問題的處置 | 取得框架的方式 |
 |------|--------------|--------------|
@@ -165,8 +165,8 @@ patch 分診欄填發版後回饋檢查的分類（`.claude/pm-rules/version-pro
 | 步驟 | 命令 | 說明 |
 |------|------|------|
 | 1. 推送修復 | `/sync-push` | 推送後本地 `.claude/VERSION` 即為此次推送後的框架版本號 |
-| 2. 版本號回註 | `python3 .claude/skills/framework-issue/scripts/fix_version.py <issue-ref> --summary "徵狀摘要"` | `--version` 省略時自動讀本地 `.claude/VERSION`，寫入 body 的 fix-versions 表格 |
-| 3. 關閉 issue | `python3 .claude/skills/framework-issue/scripts/close_issue.py <issue-ref> [--reason completed]` | 前置檢查 fix-versions 非空，缺少即 exit 3 拒關 |
+| 2. 版本號回註 | `uv run --no-project .claude/skills/framework-issue/scripts/fix_version.py <issue-ref> --summary "徵狀摘要"` | `--version` 省略時自動讀本地 `.claude/VERSION`，寫入 body 的 fix-versions 表格 |
+| 3. 關閉 issue | `uv run --no-project .claude/skills/framework-issue/scripts/close_issue.py <issue-ref> [--reason completed]` | 前置檢查 fix-versions 非空，缺少即 exit 3 拒關 |
 
 close 後在其他情境發現同一 issue 的新徵狀，不重開新 issue：對同一 issue 再跑一次「修復 → sync-push → fix-version」，版本號表格可累積多筆。
 
@@ -177,7 +177,7 @@ close 後在其他情境發現同一 issue 的新徵狀，不重開新 issue：�
 建立新 framework issue 前，先查既有 issue：
 
 ```bash
-python3 .claude/skills/framework-issue/scripts/section_comment.py dedup --keywords "詞一" "詞二"
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py dedup --keywords "詞一" "詞二"
 ```
 
 | 查詢結果 | 判讀 | 動作 |

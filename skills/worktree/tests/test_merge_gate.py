@@ -436,7 +436,7 @@ def _cleanup_git_times_out(monkeypatch):
             raise subprocess.TimeoutExpired(["git", *args], mg._GIT_TIMEOUT_SECONDS)
         return real_git(args, repo)
 
-    monkeypatch.setattr(mg, "_git", fake)
+    monkeypatch.setattr(sys.modules[mg.merge_snapshot.__module__], "_git", fake)
 
 
 class TestSnapshotRemovalFailure:
@@ -449,7 +449,7 @@ class TestSnapshotRemovalFailure:
         out = wm.merge_branch_cas("feat", repo=str(repo), pre_merge_check=gate)
         assert out.ok == (rc == 0)
         if rc:
-            assert mg._RED_MARKER in out.error and "TimeoutExpired" not in out.error
+            assert out.kind == mg.KIND_RED and "TimeoutExpired" not in out.error
         err = capsys.readouterr().err
         assert "快照清理 git worktree remove 失敗" in err and "快照清理 git worktree prune 失敗" in err
         log = (repo / mg._LOG_FILE).read_text(encoding="utf-8")
@@ -838,11 +838,125 @@ class TestSlotBeforeCommit:
 
     def test_doc_only_change_does_not_take_slot(self, repo):
         git(repo, "checkout", "-q", "-b", "docs-only")
-        commit_file(repo, "notes/readme.txt", "n\n", "notes")
+        commit_file(repo, TICKET_FILE, "t1\n", "ticket note")
         git(repo, "checkout", "-q", "main")
         ev = Events()
         out, _ = gated_merge(repo, "docs-only", lambda a, c: (0, ""), ev)
         assert out.ok and "slot_acquired" not in ev.names()
+
+    def test_no_suite_change_outside_exempt_list_takes_slot(self, repo):
+        git(repo, "checkout", "-q", "-b", "notes-only")
+        commit_file(repo, "notes/readme.txt", "n\n", "notes")
+        git(repo, "checkout", "-q", "main")
+        ev = Events()
+        calls = []
+        out, _ = gated_merge(repo, "notes-only", green_runner(calls), ev)
+        assert out.ok and calls == []
+        assert "slot_acquired" in ev.names() and "slot_released" in ev.names()
+
+
+GUARD = ROOT / ".claude" / "hooks" / "git-ref-transaction-content-guard.py"
+_HOLDER_CODE = (
+    "import sys; sys.path.insert(0, sys.argv[1]); from lib import slot_gate\n"
+    "hold, _ = slot_gate.acquire_slot(['merge-gate', 'other'], lambda: None, estimate_seconds=600,\n"
+    "                                 holder_extra={'target': 'main', 'branch': 'other'})\n"
+    "print('ready', flush=True); sys.stdin.read(); hold.release()\n"
+)
+
+
+class TestExemptOutsideMergeQueues:
+    """免跑但含豁免清單外路徑的合併：閘門有持有者時排隊，不直接 update-ref 而被守衛擋下。"""
+
+    @pytest.fixture
+    def doc_repo(self, repo):
+        """不放 pubspec.yaml：docs/ 不屬任何套件範圍；docs-only 改 docs/roadmap.md、ticket-only 只改票面。"""
+        git(repo, "rm", "-q", "pubspec.yaml")
+        git(repo, "commit", "-q", "-m", "no flutter marker")
+        for branch, name in (("docs-only", "docs/roadmap.md"), ("ticket-only", TICKET_FILE)):
+            git(repo, "checkout", "-q", "-b", branch, "main")
+            commit_file(repo, name, f"{branch}\n", branch)
+        git(repo, "checkout", "-q", "main")
+        return repo
+
+    @staticmethod
+    def install_guard(repo):
+        hook = repo / ".git" / "hooks" / "reference-transaction"
+        hook.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{GUARD}" "$@"\n')
+        hook.chmod(0o755)
+
+    @pytest.fixture
+    def holder(self, doc_repo):
+        """另一行程以合併閘門身分持有名額；回 (行程, release)，測試結束時必定釋放。"""
+        proc = subprocess.Popen([sys.executable, "-c", _HOLDER_CODE, str(ROOT / ".claude")],
+                                cwd=doc_repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert proc.stdout.readline().strip() == "ready"
+
+        def release():
+            proc.stdin.close()
+            proc.wait(timeout=10)
+
+        yield proc, release
+        if proc.poll() is None:
+            release()
+
+    @staticmethod
+    def when_queued(action):
+        """背景執行緒：看到佇列有排隊者後執行 action；回 (執行緒, 紀錄)。設 stop 或逾時則不執行。"""
+        from lib import slot_gate
+        seen = {"queued": False}
+
+        def watch():
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and not seen.get("stop"):
+                if slot_gate.list_waiting(slot_gate.slot_dir()):
+                    seen["queued"] = True
+                    action()
+                    return
+                time.sleep(0.05)
+
+        thread = threading.Thread(target=watch)
+        thread.start()
+        return thread, seen
+
+    def test_waits_for_holder_then_writes(self, doc_repo, holder, capsys):
+        self.install_guard(doc_repo)
+        old = git(doc_repo, "rev-parse", "main")
+        _proc, release = holder
+        state = {}
+
+        def release_after_check():
+            state["main_while_held"] = git(doc_repo, "rev-parse", "main")
+            release()
+
+        thread, seen = self.when_queued(release_after_check)
+        calls = []
+        rc = wm.cmd_merge(None, branch="docs-only", gate_runner=green_runner(calls))
+        seen["stop"] = True
+        thread.join()
+        cap = capsys.readouterr()
+        assert rc == 0, cap.out + cap.err
+        assert seen["queued"] and state["main_while_held"] == old
+        assert calls == [] and git(doc_repo, "rev-parse", "main") != old
+
+    def test_control_ticket_only_writes_while_held(self, doc_repo, holder):
+        self.install_guard(doc_repo)
+        old = git(doc_repo, "rev-parse", "main")
+        proc, _release = holder
+        ev = Events()
+        out, _ = gated_merge(doc_repo, "ticket-only", lambda a, c: (0, ""), ev)
+        assert out.ok and git(doc_repo, "rev-parse", "main") != old
+        assert proc.poll() is None and "slot_acquired" not in ev.names()
+
+    def test_landed_by_other_while_waiting_reports_success(self, doc_repo, holder, monkeypatch, capsys):
+        monkeypatch.setattr(mg, "LANDED_CHECK_SECONDS", 0.05)
+        thread, seen = self.when_queued(
+            lambda: git(doc_repo, "merge", "-q", "--no-ff", "--no-edit", "docs-only"))
+        rc = wm.cmd_merge(None, branch="docs-only", gate_runner=green_runner([]))
+        seen["stop"] = True
+        thread.join()
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert seen["queued"] and "未經本閘門" in out
 
 
 class TestNoSelfDeadlock:
@@ -980,12 +1094,19 @@ class TestSerializedMerges:
 
 
 class TestReleaseOnEveryExit:
-    @pytest.mark.parametrize("rc", [1, 124, 125])
-    def test_red_timeout_wait_timeout(self, repo, rc):
+    @pytest.mark.parametrize("rc,refused,kind", [(1, False, "red"), (124, False, "undetermined"),
+                                                 (125, True, "not_executed"), (125, False, "red")])
+    def test_red_timeout_wait_timeout(self, repo, rc, refused, kind):
         old = git(repo, "rev-parse", "main")
         ev = Events()
-        out, _ = gated_merge(repo, "feat", lambda a, c: (rc, "FAILED t::x\n"), ev)
-        assert not out.ok and git(repo, "rev-parse", "main") == old
+
+        def run(_argv, _cwd):
+            outcome = mg.SuiteOutcome(rc, "FAILED t::x\n", 0.0)
+            outcome.slot_refused = refused
+            return outcome
+
+        out, _ = gated_merge(repo, "feat", run, ev)
+        assert not out.ok and git(repo, "rev-parse", "main") == old and out.kind == kind
         assert slot_free() and snapshots(repo) == []
         assert ev.names()[-1] == "slot_released"
 
@@ -1139,9 +1260,9 @@ class TestGateLog:
         assert "結果 拒絕" in end and base[:12] in end
 
     def test_timeout_and_abort_are_distinguished(self):
-        assert mg.gate_result_label("[hooks] 全套件逾時（1 秒）") == "逾時"
-        assert mg.gate_result_label("[hooks] 等待本機名額逾時，全套件未執行") == "逾時"
-        assert mg.gate_result_label("CAS expected old") == "中止"
+        assert mg.gate_result_label(mg.KIND_NOT_EXECUTED) == "逾時"
+        assert mg.gate_result_label(mg.KIND_ABORTED) == "中止"
+        assert mg.gate_result_label("") == "中止"
 
     def test_gate_lines_do_not_pollute_estimate_samples(self, repo):
         assert wm.cmd_merge(None, branch="feat", gate_runner=art(lambda a, c: (0, "1 passed in 7.00s\n"))) == 0
@@ -1160,9 +1281,10 @@ class TestFailureDetailRetention:
     """紅燈時保留失敗細節（W1-314.1）：E 行、全輸出旁置檔、記憶體快照。"""
 
     def _run_red(self, tmp_path, monkeypatch, output):
-        monkeypatch.setattr(mg, "memory_snapshot", lambda: "memory_pressure: 測試值\nvm_stat pageouts: 42")
+        monkeypatch.setattr(sys.modules[mg.memory_snapshot.__module__], "memory_snapshot",lambda: "memory_pressure: 測試值\nvm_stat pageouts: 42")
         runner = lambda argv, cwd: (1, output)  # noqa: E731
-        return mg._run_suites(["hooks"], str(tmp_path), str(tmp_path), runner, str(tmp_path), tag="abc123def456789")
+        return mg._run_suites(["hooks"], str(tmp_path), str(tmp_path), runner, str(tmp_path),
+                              tag="abc123def456789").reason
 
     def test_reason_has_e_line_and_detail_path(self, tmp_path, monkeypatch, capsys):
         out = "FAILED t.py::test_x - assert 1 == 2\nE   assert 1 == 2\nCaptured stderr call\nBOOM-STDERR\n"
@@ -1176,9 +1298,9 @@ class TestFailureDetailRetention:
 
     def test_e2_no_log_root_does_not_raise(self, monkeypatch, capsys):
         """E2 對照：log_root 與 project_root 皆為 None 時紅燈不拋例外，失敗項照常輸出。"""
-        monkeypatch.setattr(mg, "_ensure_artifacts", lambda *a: "")
+        monkeypatch.setattr(mg, "_ensure_artifacts", lambda *a: mg.GREEN)
         out = "FAILED t.py::test_x - boom\nE   boom\n"
-        reason = mg._run_suites(["hooks"], "/snap", None, lambda a, c: (1, out), None)
+        reason = mg._run_suites(["hooks"], "/snap", None, lambda a, c: (1, out), None).reason
         assert "FAILED t.py::test_x" in reason and "E   boom" in reason
         assert "全輸出與記憶體快照" not in reason
         assert "略過失敗細節旁置檔" in capsys.readouterr().err
@@ -1196,7 +1318,7 @@ class TestFailureDetailRetention:
         assert "fail-open" in capsys.readouterr().err
 
     def test_snapshot_includes_swap(self, monkeypatch):
-        monkeypatch.setattr(mg, "_probe", lambda argv: "vm.swapusage: total = 1.00M" if argv[0] == "sysctl" else "")
+        monkeypatch.setattr(sys.modules[mg.memory_snapshot.__module__], "_probe",lambda argv: "vm.swapusage: total = 1.00M" if argv[0] == "sysctl" else "")
         assert "swap: vm.swapusage: total = 1.00M" in mg.memory_snapshot()
 
     def test_e2_real_failing_pytest_keeps_detail(self, tmp_path, monkeypatch):
@@ -1209,8 +1331,9 @@ class TestFailureDetailRetention:
             "    assert 1 == 2, 'E2-ASSERT-MARK'\n")
         monkeypatch.setattr(mg, "suite_command", lambda s, root: [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", str(t)])
         monkeypatch.setattr(mg, "wrapped_argv", lambda cmd, timeout=0: cmd)
-        monkeypatch.setattr(mg, "_ensure_artifacts", lambda *a: "")
-        reason = mg._run_suites(["hooks"], str(tmp_path), str(tmp_path), mg.default_runner, str(tmp_path), tag="e2commit0000")
+        monkeypatch.setattr(mg, "_ensure_artifacts", lambda *a: mg.GREEN)
+        reason = mg._run_suites(["hooks"], str(tmp_path), str(tmp_path), mg.default_runner, str(tmp_path),
+                                tag="e2commit0000").reason
         assert "E2-ASSERT-MARK" in reason
         text = (tmp_path / ".claude/logs/merge-gate-failures/e2commit0000-hooks.log").read_text(encoding="utf-8")
         assert "E2-STDERR-MARK" in text and "E2-ASSERT-MARK" in text
@@ -1541,7 +1664,7 @@ SUMMARY_DECL = ("suites:\n  web:\n    prefixes: [web/]\n    command: [bun, test]
 class TestDeclaredPatterns:
     def _run(self, tmp_path, decl_text, out, rc):
         declare(tmp_path, decl_text)
-        return mg._run_suites(["web"], str(tmp_path), str(tmp_path), lambda a, c: (rc, out), str(tmp_path))
+        return mg._run_suites(["web"], str(tmp_path), str(tmp_path), lambda a, c: (rc, out), str(tmp_path)).reason
 
     def test_declared_summary_on_green(self, tmp_path, capsys):
         assert self._run(tmp_path, SUMMARY_DECL, BUN_PASS, 0) == ""
@@ -1575,7 +1698,8 @@ class TestDeclaredPatterns:
         assert "｜" not in out and "\n" not in out
 
     def test_multiple_failures_note_count(self):
-        out = mg.summarize_output("a Some tests failed.\nb Some tests failed.\nc All tests passed!\n", rc=1)
+        out = mg.summarize_output(
+            "00:01 +1 -1: Some tests failed.\n00:02 +2 -1: Some tests failed.\n00:03 +3: All tests passed!\n", rc=1)
         assert "2" in out and "Some tests failed" in out
 
     def test_rc_nonzero_with_only_pass_lines_notes_rc(self):
@@ -1665,3 +1789,269 @@ class TestSnapshotResidueRecovery:
         finally:
             live.kill()
             live.wait()
+
+
+class TestUnreadableStateRecordForcesFullSuite:
+    """定期全套件狀態中某套件紀錄不是物件：暫停狀態不明，跑全套件且不沿用重試結果。"""
+
+    SUITE = "skill:foo"
+    SUBSET = ".claude/skills/foo/tests/test_a.py"
+
+    def _merge(self, repo, record):
+        commit_file(repo, self.SUBSET, "", "foo tests")
+        git(repo, "checkout", "-q", "feat")
+        git(repo, "merge", "-q", "main")
+        commit_file(repo, ".claude/skills/foo/mod.py", "x = 1\n", "foo mod")
+        git(repo, "checkout", "-q", "main")
+        state_path = repo / mg.PERIODIC_STATE_FILE
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps(record))
+        calls = []
+        periodic = mg.PeriodicSuite(str(repo), runner=green_runner([]), slot_idle=lambda: False,
+                                    launcher=lambda r: None)
+        gate = mg.MergeGate(str(repo), art(green_runner(calls)), periodic=periodic,
+                            test_selector=lambda *_a: [self.SUBSET])
+        gate.verified_suites[self.SUITE] = git(repo, "rev-parse", "feat")  # 有可沿用的重試結果
+        out = wm.merge_branch_cas("feat", repo=str(repo), pre_merge_check=gate)
+        assert out.ok, out.error
+        return [" ".join(argv) for argv, _ in calls if "pytest" in argv]
+
+    def test_control_without_record_reuses_result(self, repo, capsys):
+        assert self._merge(repo, {}) == []
+        assert "沿用" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("field", ["blocked", "undetermined", "not_executed"])
+    def test_non_dict_record_runs_full_suite(self, repo, capsys, field):
+        runs = self._merge(repo, {field: {self.SUITE: "壞"}})
+        text = capsys.readouterr().out
+        assert len(runs) == 1 and "test_a.py" not in runs[0]
+        assert "暫停狀態不明" in text
+        assert f"{mg.PERIODIC_STATE_FILE} 的 {field}.{self.SUITE} 不是物件，視為沒有紀錄" in text
+
+
+# ---------- 環境錯誤、中止原因欄、資源行 ----------
+
+NO_SPACE = "OSError: [Errno 28] No space left on device"
+
+
+def _end_line(repo):
+    log = (repo / ".claude/logs/worktree-merge.log").read_text(encoding="utf-8")
+    return [ln for ln in log.splitlines() if mg.GATE_LINE_PREFIX in ln and " 結束｜" in ln][-1]
+
+
+class TestEnvErrorGate:
+    def test_no_space_without_summary_does_not_write(self, repo, capsys):
+        old = git(repo, "rev-parse", "main")
+        rc = wm.cmd_merge(None, branch="feat", gate_runner=art(lambda a, c: (1, NO_SPACE)))
+        out = capsys.readouterr().out
+        assert rc == 1 and git(repo, "rev-parse", "main") == old
+        assert "先處理環境再重送，不是程式問題" in out and "資源：負載" in out
+        assert _end_line(repo).endswith("｜結果 環境錯誤")
+
+    def test_summary_keeps_red(self, repo):
+        assert wm.cmd_merge(None, branch="feat",
+                            gate_runner=art(lambda a, c: (1, f"{NO_SPACE}\n1 failed in 0.10s"))) == 1
+        assert _end_line(repo).endswith("｜結果 紅燈")
+
+    @pytest.mark.parametrize("error,kind", [
+        (OSError(28, "No space left on device"), "env_error"), (OSError(12, "Cannot allocate memory"), "env_error"),
+        (OSError(13, "Permission denied"), "aborted"), (RuntimeError("No space left on device"), "aborted"),
+    ])
+    def test_check_raising_oserror(self, repo, error, kind):
+        def check(*a):
+            raise error
+
+        out = mc.merge_branch_cas("feat", repo=str(repo), pre_merge_check=check)
+        assert not out.ok and out.kind == kind
+
+
+class TestAbortCause:
+    def _cause_of(self, repo):
+        end = _end_line(repo)
+        assert "｜結果 中止｜原因 " in end
+        return end.rsplit("｜原因 ", 1)[1]
+
+    def test_conflict(self, repo, monkeypatch):
+        advance_main(repo, "lib/other.txt", "o-main\n")
+        monkeypatch.setattr(wm, "precheck_merge_conflict", lambda *a: "")  # 排隊期間才出現的衝突
+        assert wm.cmd_merge(None, branch="feat", gate_runner=art(green_runner([]))) == 1
+        assert self._cause_of(repo) == "conflict"
+
+    def test_cas_exhausted(self, repo):
+        calls = []
+
+        def run(argv, cwd):
+            calls.append(argv)
+            advance_main(repo, f"lib/adv{len(calls)}.txt", "x\n")
+            return 0, ""
+
+        assert wm.cmd_merge(None, branch="feat", gate_runner=art(run)) == 1
+        assert self._cause_of(repo) == "cas_exhausted"
+
+    def test_state_pollution(self, repo, monkeypatch):
+        monkeypatch.setattr(mg, "_state_violation", lambda _a: "[狀態污染] x\n")
+        assert wm.cmd_merge(None, branch="feat", gate_runner=art(green_runner([]))) == 1
+        assert self._cause_of(repo) == "state_pollution"
+
+    def test_state_pollution_overrides_env_error(self, repo, monkeypatch):
+        monkeypatch.setattr(mg, "_state_violation", lambda _a: "[狀態污染] x\n")
+        assert wm.cmd_merge(None, branch="feat", gate_runner=art(lambda a, c: (1, NO_SPACE))) == 1
+        assert self._cause_of(repo) == "state_pollution"
+
+    def test_other_for_unattributed_abort(self, repo, monkeypatch):
+        def boom(*a, **k):
+            raise RuntimeError("x")
+
+        monkeypatch.setattr(wm, "merge_branch_cas", boom)
+        with pytest.raises(RuntimeError):
+            wm.cmd_merge(None, branch="feat", gate_runner=art(green_runner([])))
+        assert self._cause_of(repo) == "other"
+
+    def test_declaration(self, repo):
+        gate = mg.MergeGate(str(repo), art(green_runner([])))
+        git(repo, "checkout", "-q", "feat")
+        commit_file(repo, mg.DECLARATION_PATH, "suites: [\n", "bad declaration")
+        git(repo, "checkout", "-q", "main")
+        out = mc.merge_branch_cas("feat", repo=str(repo), pre_merge_check=gate)
+        assert out.kind == mc.KIND_ABORTED and out.cause == "declaration"
+
+    def test_missing_artifact(self, repo):
+        out = mc.merge_branch_cas("feat", repo=str(repo),
+                                  pre_merge_check=mg.MergeGate(str(repo), lambda a, c: (1, "boom")))
+        assert out.kind == mc.KIND_ABORTED and out.cause == "missing_artifact"
+
+    def test_already_merged(self, repo):
+        assert mc.merge_branch_cas("feat", repo=str(repo)).ok
+        out = mc.merge_branch_cas("feat", repo=str(repo))
+        assert not out.ok and out.cause == "already_merged"
+
+    @pytest.mark.parametrize("result", ["寫入", "紅燈", "逾時", "未判定", "拒絕", "環境錯誤", "預檢衝突"])
+    def test_only_aborted_lines_carry_cause(self, result):
+        assert "原因" not in mg.gate_line("結束", "main", "b", "a" * 40, result, "b1", "conflict")
+
+    def test_cause_is_last_field_after_batch(self):
+        line = mg.gate_line("結束", "main", "b", "a" * 40, "中止", "b1", "conflict")
+        assert line.endswith("｜結果 中止｜批次 b1｜原因 conflict")
+
+
+class TestResourceLine:
+    def _reason(self, tmp_path):
+        return mg._rc_reason("hooks", 1, "1 failed", "", None, "refs/x", disk_path=str(tmp_path))
+
+    def test_values(self, tmp_path, monkeypatch):
+        module = sys.modules[mg.memory_snapshot.__module__]
+        monkeypatch.setattr(module.os, "getloadavg", lambda: (1.5, 2.0, 3.25), raising=False)
+        monkeypatch.setattr(module, "_free_disk_bytes", lambda _p: 5 * 1024 ** 3)
+        monkeypatch.setattr(module, "_probe",
+                            lambda argv: "vm.swapusage: total = 2048.00M  used = 512.50M  free = 1535.50M")
+        reason = self._reason(tmp_path)
+        assert "\n  資源：負載 1.50/2.00/3.25｜可用磁碟 5.0 GiB｜swap 512.50M\n" in reason
+        assert reason.endswith("合併 commit 回放 ref：refs/x")
+
+    def test_unreadable_values_are_unknown(self, tmp_path, monkeypatch):
+        module = sys.modules[mg.memory_snapshot.__module__]
+
+        def fail(*a, **k):
+            raise OSError("x")
+
+        monkeypatch.setattr(module.os, "getloadavg", fail, raising=False)
+        monkeypatch.setattr(module, "_free_disk_bytes", lambda _p: None)
+        monkeypatch.setattr(module, "_probe", lambda argv: "")
+        assert "資源：負載 未知｜可用磁碟 未知｜swap 未知" in self._reason(tmp_path)
+
+    def test_disk_reader_returns_none_on_oserror(self, tmp_path):
+        import importlib.util
+
+        path = Path(mg.__file__).with_name("gate_result.py")
+        spec = importlib.util.spec_from_file_location("gate_result_unpatched", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        assert module._free_disk_bytes(str(tmp_path)) > 0
+        assert module._free_disk_bytes(str(tmp_path / "missing")) is None
+
+
+# ===== 3.11.0-W1-800：摘要只取總結行、紅燈結果行附失敗名稱、環境判定類別不變 =====
+
+_REPRO_800 = ("tests/test_x.py::test_y[rc=0 3 passed in 0.1s\\n00:02 +3 -1: Some tests failed.] PASSED [ 66%]\n"
+              "==== 3 passed in 0.10s ====\n")
+_PLAIN_DECL_800 = "suites:\n  web:\n    prefixes: [web/]\n    command: [npm, test]\n"
+
+
+def _run_800(tmp_path, out, rc):
+    declare(tmp_path, _PLAIN_DECL_800)
+    return mg._run_suites(["web"], str(tmp_path), str(tmp_path), lambda a, c: (rc, out), str(tmp_path))
+
+
+def _result_line_800(capsys):
+    return [ln for ln in capsys.readouterr().out.splitlines() if "套件 web：" in ln][0]
+
+
+class TestSummaryTotalLines:
+    def test_test_name_containing_totals_is_not_summary(self):
+        assert mg.summarize_output(_REPRO_800, rc=0) == "3 passed in 0.10s"
+
+    def test_flutter_test_name_with_12_failed(self):
+        out = ("00:01 +1: 12 failed 之後沒有任何寫入\n12 failed 之後沒有任何寫入\n"
+               "00:02 +2: All tests passed!\n")
+        assert mg.summarize_output(out, rc=0) == "00:02 +2: All tests passed!"
+
+    @pytest.mark.parametrize("line", [
+        "1 failed, 2 passed, 1 rerun in 1.00s", "2 passed, 3 subtests passed in 0.50s",
+        "1 error in 0.10s", "1 failed, 2 passed in 65.00s (0:01:05)",
+        "00:05 +3 ~1 -2: Some tests failed.",
+    ])
+    def test_real_total_lines_recognized(self, line):
+        assert mg.summarize_output(f"==== {line} ====\r\n") == line
+
+    def test_any_failing_file_wins_with_count(self):
+        out = mg.summarize_output("1 error in 0.1s\n1 failed in 0.1s\n3 passed in 0.1s\n", rc=1)
+        assert out == "1 failed in 0.1s（共 2 個失敗摘要行）"
+
+    @pytest.mark.parametrize("text", ["no tests ran in 0.01s", "1 failed", "12 failed 之後沒有任何寫入"])
+    def test_no_total_line_is_no_summary(self, text):
+        assert mg.summarize_output(text) == "無摘要"
+
+    def test_declared_summary_keeps_fail_words(self):
+        pat = mg.re.compile(r"^RESULT.*")
+        assert mg.summarize_output("RESULT errors seen\nRESULT ok\n", pat) == "RESULT errors seen"
+
+
+class TestRedResultFailedNames:
+    def test_names_truncated_with_total(self, tmp_path, capsys):
+        out = ("FAILED t.py::a - x\nFAILED t.py::b｜c - y\n00:01 +0 -1: flutter case [E]\n"
+               "FAILED t.py::d\n==== 4 failed in 0.10s ====\n")
+        verdict = _run_800(tmp_path, out, 1)
+        line = _result_line_800(capsys)
+        assert "4 failed in 0.10s；失敗：t.py::a、t.py::b/c、flutter case（共 4 個）｜耗時" in line
+        assert "（共 4 個）" not in verdict.reason
+
+    def test_green_has_no_names(self, tmp_path, capsys):
+        _run_800(tmp_path, "FAILED t.py::a\n==== 1 passed in 0.10s ====\n", 0)
+        assert "失敗：" not in _result_line_800(capsys)
+
+    def test_red_without_names_adds_nothing(self, tmp_path, capsys):
+        _run_800(tmp_path, "==== 1 failed in 0.10s ====\n", 1)
+        assert "失敗：" not in _result_line_800(capsys)
+
+    def test_incomplete_total_line_is_labelled(self, tmp_path, capsys):
+        _run_800(tmp_path, "1 failed\n", 1)
+        assert "紅燈｜無完整總結行｜" in _result_line_800(capsys)
+
+
+class TestEnvVerdictUnchanged:
+    @pytest.mark.parametrize("out", [
+        "Tests:       1 failed, 2 passed, 3 total\nNo space left on device\n",
+        "OSError: [Errno 28]\n1 failed\n",
+        "t.py::test_y[3 passed] PASSED\nOSError: [Errno 12] Cannot allocate memory\n",
+    ])
+    def test_loose_summary_keeps_red(self, tmp_path, out):
+        assert _run_800(tmp_path, out, 1).kind == mg.KIND_RED
+
+    def test_loose_summary_keeps_red_on_low_disk(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(mg.env_error_detail.__globals__, "_free_disk_bytes", lambda _p: 1)
+        assert _run_800(tmp_path, "1 failed\n", 1).kind == mg.KIND_RED
+
+    def test_low_disk_without_any_summary_is_env_error(self, tmp_path, monkeypatch):
+        """正向對照：同一低磁碟替身下，完全沒有摘要者仍改判環境錯誤。"""
+        monkeypatch.setitem(mg.env_error_detail.__globals__, "_free_disk_bytes", lambda _p: 1)
+        assert _run_800(tmp_path, "boom\n", 1).kind == mg.KIND_ENV_ERROR

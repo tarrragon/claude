@@ -10,6 +10,7 @@ import type {
   GroupOverrides,
   Lane,
   LaneGroup,
+  LaneVerdict,
   QueueToken,
   TicketStatus,
 } from '../types'
@@ -59,6 +60,34 @@ export function laneGroups(lanes: readonly Lane[], rows: readonly DispatchRow[],
     groups.push({ id: OTHER_GROUP_ID, lane: null, dispatches: others, gateTickets: [], activity: activityOf(others, [], false, 0) })
   }
   return groups
+}
+
+/** 線群組區的一列：線群組，或沒有群組的線（待開線、收線請關閉）的固定列。 */
+export type LaneRow = { kind: 'group'; group: LaneGroup } | { kind: 'verdict'; verdict: LaneVerdict }
+
+/**
+ * 線群組與沒有群組的待開線、請關閉線依線號排序，「其他」群組另列；收線且不需關閉、又沒有群組的線只回傳線號（畫面折成一行）。
+ */
+export function laneRows(
+  groups: readonly LaneGroup[],
+  verdicts: readonly LaneVerdict[],
+): { rows: LaneRow[]; endedLanes: number[]; others: LaneGroup[] } {
+  const laneOf = (row: LaneRow) => (row.kind === 'group' ? (row.group.lane?.lane ?? 0) : row.verdict.lane)
+  const grouped = groups.filter(group => group.lane !== null)
+  const ungrouped = verdicts.filter(verdict => !grouped.some(group => group.lane?.lane === verdict.lane))
+  const rows: LaneRow[] = [
+    ...grouped.map(group => ({ kind: 'group' as const, group })),
+    ...ungrouped
+      .filter(verdict => verdict.kind === 'to-open' || verdict.kind === 'ended-close')
+      .map(verdict => ({ kind: 'verdict' as const, verdict })),
+  ].sort((a, b) => laneOf(a) - laneOf(b))
+  const endedLanes = ungrouped.filter(verdict => verdict.kind === 'ended').map(verdict => verdict.lane)
+  return { rows, endedLanes, others: groups.filter(group => group.lane === null) }
+}
+
+/** 已收線的折行 `已收線（<N>）：L<a>、L<b>`。 */
+export function formatEndedLanes(lanes: readonly number[]): string {
+  return `已收線（${lanes.length}）：${lanes.map(lane => `L${lane}`).join('、')}`
 }
 
 function laneGroup(lane: Lane, dispatches: DispatchRow[], context: LayoutContext): LaneGroup {

@@ -184,6 +184,15 @@ class TestSingleMigrateCommit:
         assert f"{_REF}.md" not in by_name
         assert "topic-assignments.txt" not in by_name
 
+    def test_untracked_source_commits_new_file(self, repo, monkeypatch, capsys):
+        """來源票未入庫：舊路徑不交給 git，只提交新檔。"""
+        _git(repo, "rm", "-q", "--cached", str(get_ticket_path(_VER, _OTHER)))
+        _git(repo, "commit", "-q", "-m", "untrack")
+        rc = _run(monkeypatch, _OTHER, _NEW_VER)
+        assert rc == 0, capsys.readouterr()
+        assert _head_name_status(repo) == {f"{_OTHER}.md": "A"}
+        assert _dirty(repo) == ""
+
     def test_locked_ref_exits_75_with_all_paths(self, repo, monkeypatch, capsys):
         _plant_lock(repo)
         before = _commit_count(repo)

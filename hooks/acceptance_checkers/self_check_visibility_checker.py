@@ -19,7 +19,15 @@ Self-Check Visibility Checker - Layer 1 自檢可觀測性檢查
 """
 
 import re
+import sys
+from pathlib import Path
 from typing import Optional
+
+_claude_dir = Path(__file__).parent.parent.parent
+if str(_claude_dir) not in sys.path:
+    sys.path.insert(0, str(_claude_dir))
+
+from lib.markdown_sections import extract_h2_section
 
 # 觸發 Layer 1 自檢檢查的 ticket type 集合
 # DOC 沿用免填規則，口徑對齊 gate 層 ticket_validator.py 的
@@ -47,12 +55,7 @@ def _extract_solution_section(body: str) -> Optional[str]:
     Returns:
         Solution 章節文字（不含 `## Solution` 標題行）；若無此章節則回傳 None。
     """
-    # 匹配 `## Solution` 行（可能後接空白），擷取到下一個 `^## ` 或檔案結尾
-    pattern = r"^## Solution\s*$(.*?)(?=^## |\Z)"
-    match = re.search(pattern, body, flags=re.MULTILINE | re.DOTALL)
-    if not match:
-        return None
-    return match.group(1)
+    return extract_h2_section(body, "Solution")
 
 
 def _has_self_check_subsection(solution_text: str) -> bool:

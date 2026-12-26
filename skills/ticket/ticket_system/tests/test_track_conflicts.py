@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from ticket_system.commands import track_conflicts
 from ticket_system.lib import file_conflict
 
@@ -453,3 +455,147 @@ class TestTargetedQuery:
         payload = json.loads(capsys.readouterr().out)
         pairs = {(c["ticket_a"], c["ticket_b"]) for c in payload["conflicts"]}
         assert ("A", "D") in pairs
+
+
+class TestNamedTicketsOutsideScan:
+    """--for / --among 指名的票不受版本範圍限制；未比對者指名並以 2 結束。
+
+    以 tmp_path 建真實票檔，不 patch `_gather_tickets`，使版本掃描與票檔查找
+    走實際路徑。9.0.0 為 active，4.0.0 不在掃描範圍。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _repo(self, tmp_path, monkeypatch):
+        self.root = tmp_path
+        (tmp_path / "CLAUDE.md").write_text("", encoding="utf-8")
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "todolist.yaml").write_text(
+            "versions:\n  - version: 9.0.0\n    status: active\n"
+            "  - version: 4.0.0\n    status: planned\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+        monkeypatch.chdir(tmp_path)
+
+    def _tickets_dir(self, version):
+        major, minor = version.split(".")[0], version.rsplit(".", 1)[0]
+        path = (self.root / "docs" / "work-logs" / f"v{major}" / f"v{minor}"
+                / f"v{version}" / "tickets")
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def _write(self, ticket_id, path_file, status="pending"):
+        version = ticket_id.split("-")[0]
+        (self._tickets_dir(version) / f"{ticket_id}.md").write_text(
+            f"---\nid: {ticket_id}\ntitle: t\ntype: IMP\nstatus: {status}\n"
+            f"version: {version}\nwhere:\n  files:\n  - {path_file}\n---\nbody\n",
+            encoding="utf-8",
+        )
+
+    def _run(self, among=None, for_ticket=None, fmt="table", version=None):
+        args = Namespace(
+            version=version, all=False, format=fmt, for_ticket=for_ticket,
+            among_tickets=among, include_heuristic=False,
+        )
+        with patch.object(track_conflicts, "load_registry",
+                          return_value={"sessions": {}}), \
+             patch.object(track_conflicts, "_collect_contention", return_value=[]):
+            return track_conflicts.execute_conflicts(args)
+
+    def test_among_unknown_ticket_reports_and_exits_2(self, capsys):
+        self._write("9.0.0-W1-001", "a.md")
+        rc = self._run(among="9.0.0-W1-999,9.0.0-W1-001")
+        captured = capsys.readouterr()
+        assert rc == 2
+        assert "[track conflicts] 9.0.0-W1-999 未比對：查無此票" in captured.err
+        assert "無衝突" not in captured.out
+        assert "另有票未比對" in captured.out
+
+    def test_among_completed_ticket_reports_status(self, capsys):
+        self._write("9.0.0-W1-001", "a.md")
+        self._write("9.0.0-W1-004", "a.md", status="completed")
+        rc = self._run(among="9.0.0-W1-004,9.0.0-W1-001")
+        captured = capsys.readouterr()
+        assert rc == 2
+        assert ("9.0.0-W1-004 未比對：狀態為 completed，"
+                "只比對 pending 與 in_progress") in captured.err
+        assert "無衝突" not in captured.out
+
+    def test_among_unresolved_still_lists_other_conflicts(self, capsys):
+        self._write("9.0.0-W1-001", "a.md")
+        self._write("9.0.0-W1-002", "a.md")
+        rc = self._run(among="9.0.0-W1-999,9.0.0-W1-001,9.0.0-W1-002")
+        assert rc == 2
+        assert "9.0.0-W1-001 <-> 9.0.0-W1-002" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("version", [None, "9.0.0"])
+    def test_among_other_version_same_file_conflicts(self, capsys, version):
+        self._write("4.0.0-W1-001", "b.md")
+        self._write("4.0.0-W1-002", "b.md")
+        rc = self._run(among="4.0.0-W1-001,4.0.0-W1-002", version=version)
+        assert rc == 1
+        assert "4.0.0-W1-001 <-> 4.0.0-W1-002" in capsys.readouterr().out
+
+    def test_for_other_version_compares_that_version_once(self, capsys):
+        self._write("4.0.0-W1-001", "b.md")
+        self._write("4.0.0-W1-002", "b.md")
+        rc = self._run(for_ticket="4.0.0-W1-001", fmt="json")
+        assert rc == 1
+        payload = json.loads(capsys.readouterr().out)
+        assert [(c["ticket_a"], c["ticket_b"]) for c in payload["conflicts"]] == [
+            ("4.0.0-W1-001", "4.0.0-W1-002")
+        ]
+        assert payload["unresolved"] == []
+
+    def test_among_other_version_does_not_pull_unnamed_tickets(self, capsys):
+        self._write("4.0.0-W1-001", "b.md")
+        self._write("4.0.0-W1-002", "b.md")
+        self._write("9.0.0-W1-001", "a.md")
+        rc = self._run(among="4.0.0-W1-001,9.0.0-W1-001")
+        assert rc == 0
+        assert "無衝突" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("ticket_id,status", [
+        ("9.0.0-W1-999", None), ("9.0.0-W1-004", "completed"),
+    ])
+    def test_for_unresolved_json(self, capsys, ticket_id, status):
+        self._write("9.0.0-W1-001", "a.md")
+        if status:
+            self._write(ticket_id, "a.md", status=status)
+        rc = self._run(for_ticket=ticket_id, fmt="json")
+        payload = json.loads(capsys.readouterr().out)
+        assert rc == 2
+        assert [u["id"] for u in payload["unresolved"]] == [ticket_id]
+        assert payload["unresolved"][0]["reason"]
+
+    @pytest.mark.parametrize("ticket_id,raw", [
+        ("4.0.0-W1-010", b"---\nid: [\n---\n"),
+        ("4.0.0-W1-011", b"---\nid: x\n\xff\xfe\n---\n"),
+        ("9.0.0-W1-010", b"---\nid: [\n---\n"),
+    ])
+    def test_unreadable_ticket_file_exits_2(self, capsys, ticket_id, raw):
+        self._write("9.0.0-W1-001", "a.md")
+        version = ticket_id.split("-")[0]
+        (self._tickets_dir(version) / f"{ticket_id}.md").write_bytes(raw)
+        rc = self._run(among=f"{ticket_id},9.0.0-W1-001")
+        captured = capsys.readouterr()
+        assert rc == 2
+        assert f"{ticket_id} 未比對：票檔讀取失敗" in captured.err
+        assert "無衝突" not in captured.out
+
+    def test_for_other_version_load_failure_exits_2(self, capsys):
+        """指定票所屬版本有一張讀不了的票，版本載入整批失敗，不得以 0/1 結束。"""
+        self._write("4.0.0-W1-001", "b.md")
+        (self._tickets_dir("4.0.0") / "4.0.0-W1-011.md").write_bytes(
+            b"---\nid: x\n\xff\xfe\n---\n"
+        )
+        rc = self._run(for_ticket="4.0.0-W1-001")
+        captured = capsys.readouterr()
+        assert rc == 2
+        assert "4.0.0-W1-001 未比對：版本 4.0.0 的票載入失敗" in captured.err
+        assert "無衝突" not in captured.out
+
+    def test_full_mode_json_has_no_unresolved(self, capsys):
+        self._write("9.0.0-W1-001", "a.md")
+        assert self._run(fmt="json") == 0
+        assert "unresolved" not in json.loads(capsys.readouterr().out)

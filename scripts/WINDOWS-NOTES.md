@@ -52,7 +52,7 @@
 
 兩者與 sync-pull 的還原共用同一判定函式（`.claude/lib/executable_bits.py`）；非 shebang 檔案的權限不動。
 
-**How to apply**：不需特別操作，執行 `python3 ./.claude/scripts/sync-claude-push.py "<訊息>"` 即可；safety net 會自動生效。
+**How to apply**：不需特別操作，執行 `uv run --no-project ./.claude/scripts/sync-claude-push.py "<訊息>"` 即可；safety net 會自動生效。
 
 ### 建議 3：push 前手動驗證 mode
 
@@ -65,7 +65,7 @@
 git ls-files --stage .claude/skills/ticket/hooks/acceptance-gate-hook.py
 
 # 步驟 2：執行 push
-python3 ./.claude/scripts/sync-claude-push.py "你的訊息"
+uv run --no-project ./.claude/scripts/sync-claude-push.py "你的訊息"
 
 # 步驟 3：push 完成後，clone 遠端 repo 抽驗新檔 mode
 #         若新增的 shebang 檔是 100644，表示 safety net 未生效，需回報 issue
@@ -158,6 +158,31 @@ find .claude/hooks -name "*.py" -exec chmod +x {} \;
 > **邊界**：若未來需支援「在 CC session 外、原生 PowerShell 終端」手動呼叫這三個 CLI，才需考慮 `.cmd`/`.ps1` 變體（已設計但未實作）。
 >
 > **來源**：CC 官方文件 https://code.claude.com/docs/en/setup.md（Windows Bash 工具 shell 選擇）。
+
+---
+
+## Git Bash 改寫以斜線開頭的參數
+
+> 本節與 framework-issue 的偵測：**Windows 未驗證**（依 tarrragon/claude#184 的回報撰寫，偵測邏輯只以模擬的環境變數測試）。
+
+**成因**：Git Bash（MSYS）呼叫非 MSYS 程式前，會把看起來像 POSIX 路徑的參數換成 Windows 路徑。`--summary "/context 實測"` 因此變成 `C:/Program Files/Git/context 實測`，原樣寫進公開 issue。
+
+**會被改寫的寫法**：以 `/` 開頭的值（`--summary "/context 實測"`），以及 `--opt=/` 形式（`--title=/ticket`）。
+
+**做法**：在該次命令前加 `MSYS_NO_PATHCONV=1`。只加在該次命令，不寫進 shell 設定或 `settings.json`：CLI shim 要把 POSIX 路徑交給 `uv`，關掉轉換可能使 `uv` 找不到目錄。
+
+```bash
+MSYS_NO_PATHCONV=1 <原命令>
+```
+
+**哪些工具會檢查**：framework-issue 的 CLI 在送出前偵測到被改寫的參數會以 1 結束、不呼叫 `gh`。`ticket`、`doc`、`worktree` CLI 沒有這項檢查，傳以 `/` 開頭的文字時要自己加 `MSYS_NO_PATHCONV=1`。
+
+**已知缺口**（偵測不到，照樣送出）：
+
+- 以 `/tmp` 開頭的值會被改寫成使用者暫存目錄，不在比對範圍。
+- Git 安裝目錄的路徑不含 `git` 目錄時比對不到。
+
+**反方向的誤擋**：文字本身就以含 `git` 目錄的 Windows 路徑開頭時也會被擋。照訊息加 `MSYS_NO_PATHCONV=1` 重跑即可送出。
 
 ---
 

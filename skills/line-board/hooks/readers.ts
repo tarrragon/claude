@@ -29,6 +29,7 @@ import {
   messageOf,
   parseDispatchFile,
   parseIdleThresholdMinutes,
+  parseLaneGoals,
   parseLaneLines,
   parseLanes,
   parseProjectConfig,
@@ -77,8 +78,8 @@ type TicketFileRead = { kind: 'ok'; text: string } | { kind: 'error'; path: stri
  * 依 ticketFileCandidates 的優先序讀主 checkout 的票檔，取第一個讀得到的（與 resolveTicketFile 同序：先 hierarchical、再 flat）；
  * 都讀不到時回傳第一個候選的路徑與錯誤（ticket 系統新建票檔的位置）。
  */
-async function readTicketFile($: EngineInterface, mainPath: string, id: string): Promise<TicketFileRead> {
-  const candidates = ticketFileCandidates(id)
+async function readTicketFile($: EngineInterface, mainPath: string, id: string, homeTicketId?: string): Promise<TicketFileRead> {
+  const candidates = ticketFileCandidates(id, homeTicketId)
   const first = candidates[0]
   if (first === undefined) return { kind: 'error', path: id, message: '不是票號' }
   let firstError: unknown = null
@@ -197,6 +198,7 @@ export async function readLanes($: EngineInterface, mainPath: string, coordinati
       lanes: parseLanes(file.text, prefix),
       lines: parseLaneLines(file.text),
       todos: parseUserTodos(file.text),
+      goals: [...parseLaneGoals(file.text)].map(([lane, goal]) => ({ lane, goal })),
       idleThresholdMinutes: await readIdleThresholdMinutes($, mainPath),
     }
   }
@@ -245,10 +247,10 @@ export async function readSourceLog(
 
 /**
  * 讀主 checkout 內票檔的 status 與 title（一次讀檔，路徑由票號推導）；讀不到或無 status 欄時 status 為 unknown，
- * 讀不到或無 title 欄時 title 為 null。
+ * 讀不到或無 title 欄時 title 為 null。homeTicketId 為協調票票號：票號不變而搬到它的版本目錄的票，由此找到。
  */
-export async function readTicketStatus($: EngineInterface, mainPath: string, id: string): Promise<TicketStatus> {
-  const file = await readTicketFile($, mainPath, id)
+export async function readTicketStatus($: EngineInterface, mainPath: string, id: string, homeTicketId?: string): Promise<TicketStatus> {
+  const file = await readTicketFile($, mainPath, id, homeTicketId)
   if (file.kind === 'ok') return ticketStatusOf(id, file.text)
   $.ui.log(`line-board: 讀取 ${file.path} 失敗：${file.message}`, { to: 'debug' })
   return { id, status: UNKNOWN_STATUS, title: null, waiting: null, holding: null }

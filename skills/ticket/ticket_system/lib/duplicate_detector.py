@@ -2,8 +2,8 @@
 Ticket 重複偵測模組
 
 從 commands/create.py 提取的 duplicate detection 群組。
-負責 Jaccard 相似度計算、Tier 1 警告層、Tier 2 阻擋層、
-以及 in_progress group 偵測。
+負責 Jaccard 相似度計算、建票前的相近既有票清單、
+bulk_create 的警告層、Tier 2 阻擋層，以及 in_progress group 偵測。
 """
 if __name__ == "__main__":
     from .messages import print_not_executable_and_exit
@@ -16,6 +16,7 @@ import sys
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
+from ticket_system.lib import where_overlap
 from ticket_system.lib.ticket_loader import (
     get_ticket_path,
     list_tickets,
@@ -160,6 +161,7 @@ def detect_duplicate_tickets(
     new_title: str,
     new_what: str,
     new_ticket_id: str,
+    related_ids: frozenset = frozenset(),
 ) -> None:
     """
     偵測並警告同版本中可能重複的 Ticket。
@@ -175,6 +177,7 @@ def detect_duplicate_tickets(
         new_title: 即將建立的 Ticket 標題
         new_what: 即將建立的 Ticket 目標描述
         new_ticket_id: 即將建立的 Ticket ID（用於排除自身）
+        related_ids: 本票明示關聯的票號（來源票、父票），不列入比對
 
     Returns:
         None（不返回偵測結果，以簽名方式消費 WARNING）
@@ -190,7 +193,7 @@ def detect_duplicate_tickets(
         all_tickets = list_tickets(version)
 
         # 計算需排除的 ID 清單
-        exclude_ids = {new_ticket_id}
+        exclude_ids = {new_ticket_id} | related_ids
         # 若是子任務，額外排除父任務 ID
         # 只檢查序號段（最後一個 - 之後）是否含 "."
         seq_part = new_ticket_id.rsplit("-", 1)[-1]
@@ -285,6 +288,135 @@ def detect_duplicate_tickets(
         sys.stderr.write(f"[DEBUG] 重複偵測異常 ({type(e).__name__}): {e}\n")
 
 
+_SIMILAR_LIST_LIMIT = 5
+_SIMILAR_FILES_LIMIT = 3
+_OVERLAP_SCORE_BONUS = 0.1
+# 幾乎每張同 skill 的票都會改到，重疊不代表主題相近
+_AGGREGATE_FILE_NAMES = frozenset(
+    {"SKILL.md", "CHANGELOG.md", "pyproject.toml", "__init__.py", "uv.lock"}
+)
+
+
+def _ticket_number_key(ticket_id: str) -> List[int]:
+    """票號依數值排序（3.9.0 排在 3.10.0 之前）。"""
+    return [int(part) for part in re.findall(r"\d+", ticket_id)]
+
+
+def _score_candidate(
+    ticket: Dict[str, Any], title: str, what: str, own_files: Dict[str, bool]
+) -> Optional[Dict[str, Any]]:
+    """單一候選票的比對結果；相似度未達門檻且無重疊檔時回傳 None。"""
+    candidate_title = str(ticket.get("title") or "")
+    similarity = max(
+        _calculate_jaccard_similarity(title, candidate_title),
+        _calculate_jaccard_similarity(
+            f"{title} {what}", f"{candidate_title} {ticket.get('what') or ''}"
+        ),
+    )
+    files = [
+        path
+        for path in where_overlap.overlapping_paths(
+            own_files, where_overlap.where_file_entries(ticket)
+        )
+        if path.rsplit("/", 1)[-1] not in _AGGREGATE_FILE_NAMES
+    ]
+    if similarity < DUPLICATE_DETECTION_THRESHOLD and not files:
+        return None
+    return {
+        "id": str(ticket.get("id") or ""),
+        "title": candidate_title,
+        "status": ticket.get("status", ""),
+        "similarity": similarity,
+        "files": files,
+        "score": similarity + (_OVERLAP_SCORE_BONUS if files else 0.0),
+    }
+
+
+def rank_similar_tickets(
+    versions: List[str],
+    title: str,
+    what: str,
+    where_files: Optional[List[str]],
+    exclude_ids: set,
+) -> List[Dict[str, Any]]:
+    """跨版本列出與新票相近的既有票。
+
+    候選狀態沿用 _is_in_detection_scope，不限建立時間。
+
+    Returns:
+        每筆含 id、title、status、similarity、files、score；
+        依 score 高到低、重疊檔數多到少、票號小到大排序。
+    """
+    window_start = datetime.now() - timedelta(
+        days=DUPLICATE_DETECTION_COMPLETED_WINDOW_DAYS
+    )
+    own_files = where_overlap.where_file_entries(
+        {"where": {"files": list(where_files or [])}}
+    )
+    ranked: List[Dict[str, Any]] = []
+    for version in versions:
+        for ticket in list_tickets(version) or []:
+            if ticket.get("id") in exclude_ids:
+                continue
+            if not _is_in_detection_scope(ticket, window_start):
+                continue
+            entry = _score_candidate(ticket, title or "", what or "", own_files)
+            if entry:
+                ranked.append(entry)
+    ranked.sort(
+        key=lambda e: (-e["score"], -len(e["files"]), _ticket_number_key(e["id"]))
+    )
+    return ranked
+
+
+def _format_similar_row(entry: Dict[str, Any]) -> str:
+    row = (
+        f"  - {entry['id']} [{entry['status']}] "
+        f"相似度 {entry['similarity']:.2f} {entry['title']}"
+    )
+    files = entry["files"]
+    if not files:
+        return row
+    row += f"；重疊檔：{'、'.join(files[:_SIMILAR_FILES_LIMIT])}"
+    if len(files) > _SIMILAR_FILES_LIMIT:
+        row += f" 等 {len(files)} 個"
+    return row
+
+
+def print_similar_tickets(
+    version: str,
+    title: str,
+    what: str,
+    where_files: Optional[List[str]],
+    new_ticket_id: str,
+    related_ids: frozenset = frozenset(),
+    dry_run: bool = False,
+) -> None:
+    """建票前印出最相近既有票清單（不阻擋）；例外寫 stderr 後放行。"""
+    try:
+        versions = list(dict.fromkeys([version, *where_overlap._scan_versions()]))
+        ranked = rank_similar_tickets(
+            versions, title, what, where_files, {new_ticket_id} | related_ids
+        )
+        if not ranked:
+            return
+        shown = ranked[:_SIMILAR_LIST_LIMIT]
+        lines = [
+            f"[相近既有票] 共 {len(ranked)} 張，列前 {len(shown)} 張，請確認是否重複："
+        ]
+        lines.extend(_format_similar_row(entry) for entry in shown)
+        if not dry_run:
+            lines.append(
+                f"  重複時關閉新票：ticket track close {new_ticket_id} "
+                "--resolved-by <既有票號> --reason duplicate"
+            )
+        print("\n".join(lines))
+    except Exception as e:
+        sys.stderr.write(
+            f"[相近既有票] WARNING: 比對失敗（{type(e).__name__}: {e}），略過\n"
+        )
+
+
 def _get_ticket_creation_time(version: str, ticket_id: str) -> Optional[datetime]:
     """取得候選 Ticket 的建立時間（用於 Tier 2 短窗口判定）。
 
@@ -315,6 +447,7 @@ def _find_blocking_duplicate(
     new_title: str,
     new_what: str,
     new_ticket_id: str,
+    related_ids: frozenset = frozenset(),
 ) -> Optional[tuple]:
     """Tier 2 阻擋層偵測：尋找同窗口高相似度的 pending/in_progress 候選票。
 
@@ -329,6 +462,7 @@ def _find_blocking_duplicate(
         new_title: 即將建立的標題
         new_what: 即將建立的目標描述
         new_ticket_id: 即將建立的 Ticket ID（用於排除自身與 parent）
+        related_ids: 本票明示關聯的票號（來源票、父票），不列入比對
 
     Returns:
         命中時返回 (ticket_id, title, status, similarity)；無命中返回 None。
@@ -340,7 +474,7 @@ def _find_blocking_duplicate(
 
         all_tickets = list_tickets(version)
 
-        exclude_ids = {new_ticket_id}
+        exclude_ids = {new_ticket_id} | related_ids
         seq_part = new_ticket_id.rsplit("-", 1)[-1]
         if "." in seq_part:
             parent_id = new_ticket_id.rsplit(".", 1)[0]
@@ -389,6 +523,7 @@ def enforce_blocking_duplicate(
     new_what: str,
     new_ticket_id: str,
     allow_duplicate: bool,
+    related_ids: frozenset = frozenset(),
 ) -> bool:
     """Tier 2 阻擋層強制：命中時輸出阻擋訊息，回傳是否放行。
 
@@ -398,11 +533,14 @@ def enforce_blocking_duplicate(
         new_what: 即將建立的目標描述
         new_ticket_id: 即將建立的 Ticket ID
         allow_duplicate: 是否啟用 --allow-duplicate 旁路
+        related_ids: 本票明示關聯的票號（來源票、父票），不列入比對
 
     Returns:
         True 表示放行（無命中或已旁路）；False 表示阻擋（呼叫端應 exit 1）
     """
-    hit = _find_blocking_duplicate(version, new_title, new_what, new_ticket_id)
+    hit = _find_blocking_duplicate(
+        version, new_title, new_what, new_ticket_id, related_ids
+    )
     if hit is None:
         return True
 

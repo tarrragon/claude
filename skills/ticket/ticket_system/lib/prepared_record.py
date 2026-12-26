@@ -14,9 +14,12 @@
     新建｜<路徑>
     聚合｜<理由>
     豁免｜<前置檢查項 id>｜<理由>
+    移除｜<符號>            （可多行；要刪除或改名的符號）
+    移除｜無                （沒有要刪除或改名的符號）
 
-刪除類修改沒有另設文法：錨點取要刪除的內容。豁免的 id 是否成立取決於當次的前置
-檢查結果，由標記命令判定，本模組只解析。
+移除行的每個符號都在基準 commit 查引用檔，未列入 where.files（含 ::read）即未過；
+錨點仍照寫。移除行不是必填：缺行時只在票面策略提到刪除、移除、改名時提示。
+豁免的 id 是否成立取決於當次的前置檢查結果，由標記命令判定，本模組只解析。
 """
 
 import hashlib
@@ -28,7 +31,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Set
 
 from ticket_system.lib.file_contention import is_aggregate_file
-from ticket_system.lib.file_conflict import is_directory_declaration, write_files
+from ticket_system.lib.file_conflict import is_directory_declaration, where_files, write_files
 
 CHECK_ITEM_IDS = ("甲1", "甲2", "甲3", "甲4", "甲5", "甲6", "甲7")
 
@@ -40,6 +43,18 @@ LINE_ANCHOR = "錨點"
 LINE_NEW = "新建"
 LINE_AGGREGATE = "聚合"
 LINE_EXEMPT = "豁免"
+LINE_REMOVED = "移除"
+NO_REMOVAL = "無"
+
+# 票面策略出現任一字樣而紀錄沒有移除行時提示
+REMOVAL_WORDS = ("刪除", "移除", "改名")
+# 引用查詢的範圍是受版控的程式與設定檔；文件類排除，二進位檔由 -I 略過
+_DOCUMENT_PATHSPECS = tuple(
+    f":(exclude,icase,glob)**/*.{extension}"
+    for extension in ("md", "markdown", "rst", "adoc")
+)
+# 移除行只收名稱：空白與括號代表夾帶了語法，整詞比對只會命中部分引用
+_SYMBOL_SYNTAX_RE = re.compile(r"[\s()\[\]{}<>（）]")
 
 # 方括號不列入：它是合法檔名字元（例如 `[id].tsx`）
 WILDCARD_CHARS = "*?"
@@ -68,6 +83,8 @@ class PreparedRecord:
     new_paths: List[str] = field(default_factory=list)
     aggregate_reason: Optional[str] = None
     exemptions: Dict[str, str] = field(default_factory=dict)
+    removed_symbols: List[str] = field(default_factory=list)
+    no_removal: bool = False
     errors: List[str] = field(default_factory=list)
 
 
@@ -83,6 +100,8 @@ def parse_record(text: str) -> PreparedRecord:
         line = raw_line.strip()
         if line:
             _parse_line(line, record)
+    if record.no_removal and record.removed_symbols:
+        record.errors.append(f"「{LINE_REMOVED}{FIELD_SEPARATOR}{NO_REMOVAL}」與符號行不可同時出現")
     return record
 
 
@@ -101,6 +120,8 @@ def _parse_line(line: str, record: PreparedRecord) -> None:
         record.aggregate_reason = rest
     elif kind == LINE_EXEMPT:
         _parse_exemption(rest, line, record)
+    elif kind == LINE_REMOVED:
+        _parse_removal(rest, line, record)
     else:
         record.errors.append(f"不認得的行：{line}")
 
@@ -131,6 +152,19 @@ def _parse_exemption(rest: str, line: str, record: PreparedRecord) -> None:
         record.errors.append(f"豁免項 {item_id} 重複：{line}")
     else:
         record.exemptions[item_id] = reason
+
+
+def _parse_removal(symbol: str, line: str, record: PreparedRecord) -> None:
+    if not symbol:
+        record.errors.append(f"移除行缺符號：{line}")
+    elif _PLACEHOLDER_REASON_RE.fullmatch(symbol):
+        record.errors.append(f"移除行的符號仍是佔位字，請換成實際符號：{line}")
+    elif _SYMBOL_SYNTAX_RE.search(symbol):
+        record.errors.append(f"移除行只寫名稱，不帶空白、括號或關鍵字（衍生寫法各寫一行）：{line}")
+    elif symbol == NO_REMOVAL:
+        record.no_removal = True
+    elif symbol not in record.removed_symbols:
+        record.removed_symbols.append(symbol)
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +235,24 @@ def validate_record(
         *_anchor_problems(record, {*write_set, *path_problems}, existing, repo_root, base_commit),
         *_new_path_problems(new_paths, missing, repo_root, head_ref),
         *_aggregate_problems(record, existing),
+        *_removal_problems(record, ticket, repo_root, base_commit),
     ]
+
+
+def removal_hint(record: PreparedRecord, ticket: Dict[str, Any]) -> Optional[str]:
+    """票面策略提到刪除類字樣而紀錄沒有移除行時回傳提示；只提示，不影響標記。"""
+    if record.removed_symbols or record.no_removal:
+        return None
+    how = ticket.get("how")
+    strategy = str(how.get("strategy") or "") if isinstance(how, dict) else ""
+    words = [word for word in REMOVAL_WORDS if word in strategy]
+    if not words:
+        return None
+    return (
+        f"how.strategy 含「{'、'.join(words)}」但紀錄沒有移除行；要移除或改名符號時逐個寫"
+        f"「{LINE_REMOVED}{FIELD_SEPARATOR}<符號>」，沒有則寫"
+        f"「{LINE_REMOVED}{FIELD_SEPARATOR}{NO_REMOVAL}」"
+    )
 
 
 def _path_form_problems(paths: List[str], repo_root: Path) -> Dict[str, str]:
@@ -303,6 +354,54 @@ def _aggregate_problems(record: PreparedRecord, existing: List[str]) -> List[str
     if record.aggregate_reason:
         return []
     return ["既有寫入檔全為聚合檔，須有一行「聚合｜<理由>」且理由非空"]
+
+
+def _removal_problems(
+    record: PreparedRecord, ticket: Dict[str, Any], repo_root: Path, base_commit: str
+) -> List[str]:
+    listed = {path.strip() for path in where_files(ticket)}
+    problems = []
+    for symbol in record.removed_symbols:
+        try:
+            referencing = _referencing_files(repo_root, base_commit, symbol)
+        except (OSError, _ReferenceQueryFailed) as error:
+            # 查詢失敗不得當成沒有引用
+            problems.append(f"符號 {symbol} 的引用查詢失敗：{error}")
+            continue
+        if not referencing:
+            problems.append(
+                f"移除的符號 {symbol} 在基準 commit 的程式與設定檔中查無；"
+                "拼字有誤時更正；只出現在文件的名稱不寫移除行"
+            )
+            continue
+        unlisted = [path for path in referencing if path not in listed]
+        if unlisted:
+            problems.append(
+                f"移除的符號 {symbol} 另有引用檔未列入 where.files（不修改的加 ::read）："
+                f"{'、'.join(unlisted)}"
+            )
+    return problems
+
+
+class _ReferenceQueryFailed(Exception):
+    """git grep 以 0（有命中）、1（無命中）以外的結束碼結束。"""
+
+
+def _referencing_files(repo_root: Path, ref: str, symbol: str) -> List[str]:
+    """ref 中以整詞字面引用 symbol 的程式與設定檔；字串內的名稱也算。"""
+    result = _git(
+        repo_root, "grep", "-z", "-l", "-w", "-F", "-I", "--no-color",
+        "-e", symbol, ref, "--", *_DOCUMENT_PATHSPECS,
+    )
+    stderr = result.stderr.decode("utf-8", errors="replace").strip()
+    # 讀不到物件時結束碼仍是 0 或 1、只寫 stderr，結果不完整
+    if result.returncode not in (0, 1) or stderr:
+        raise _ReferenceQueryFailed(f"git grep 結束碼 {result.returncode}：{stderr}")
+    if result.returncode == 1:
+        return []
+    output = result.stdout.decode("utf-8", errors="replace")
+    # 指定 ref 時每筆為「<ref>:<路徑>」
+    return [entry[len(ref) + 1:] for entry in output.split("\0") if entry]
 
 
 # ---------------------------------------------------------------------------

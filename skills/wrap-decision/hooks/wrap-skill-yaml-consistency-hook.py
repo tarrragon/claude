@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyyaml>=6.0"]
+# dependencies = []
 # ///
 """
 WRAP SKILL↔YAML 一致性檢查 Hook — wrap-skill-yaml-consistency-hook.py
@@ -15,7 +15,7 @@ WRAP SKILL↔YAML 一致性檢查 Hook — wrap-skill-yaml-consistency-hook.py
   AC3 Version 非回退：YAML version 與 SKILL.md footer **Version**: 各自 >= git HEAD 對應值（警告）
 
 策略：
-  - 警告：exit 0 + stderr（與 wrap-decision-tripwire-hook 的 advisory 模式一致）
+  - 警告：exit 0 + stdout additionalContext（受眾為模型；advisory，不阻擋）
   - 檢查例外：stderr + logger.error 後放行 exit 0
   - 不讀取映射檔（AC1/AC2/AC4 已移除）
 
@@ -23,14 +23,11 @@ WRAP SKILL↔YAML 一致性檢查 Hook — wrap-skill-yaml-consistency-hook.py
 觀測性：依 .claude/rules/core/observability-rules.md 規則 1-3（雙通道 stderr + logger）（portability-allow: 架構性橋接至框架 auto-load 規則）
 """
 
-import json
 import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
-
-import yaml
+from typing import List, Optional, Tuple
 
 _FRAMEWORK_HOOKS = str(Path(__file__).resolve().parents[3] / "hooks")
 sys.path.insert(0, _FRAMEWORK_HOOKS)
@@ -221,12 +218,12 @@ def main() -> int:
         return 0
 
     if warnings:
-        sys.stderr.write(f"{STDERR_PREFIX} 偵測到 {len(warnings)} 項一致性警告：\n")
-        for w in warnings:
-            sys.stderr.write(f"  - {w}\n")
-        sys.stderr.write(
-            f"{STDERR_PREFIX} 建議：修正 version 使其不低於 git HEAD。\n"
+        reminder = "\n".join(
+            [f"{STDERR_PREFIX} 偵測到 {len(warnings)} 項一致性警告："]
+            + [f"  - {w}" for w in warnings]
+            + [f"{STDERR_PREFIX} 建議：修正 version 使其不低於 git HEAD。"]
         )
+        emit_model_reminder("PreToolUse", reminder)
         for w in warnings:
             logger.info(f"warning: {w}")
     else:

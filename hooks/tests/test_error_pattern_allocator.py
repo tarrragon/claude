@@ -12,9 +12,13 @@ allocator 程式碼自包含於 .claude/skills/error-pattern/lib/allocator.py；
   框架 issue 28 TOCTOU：並行呼叫不撞號）
 """
 
+import os
+import shutil
+import subprocess
 import sys
 import threading
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -27,6 +31,7 @@ _skill_lib = (
 if str(_skill_lib) not in sys.path:
     sys.path.insert(0, str(_skill_lib))
 
+import allocator  # noqa: E402
 from allocator import (  # noqa: E402
     allocate_and_reserve_pattern_id,
     allocate_pattern_id,
@@ -354,3 +359,140 @@ def test_single_checkout_behavior_unchanged(tmp_path):
     a = allocate_and_reserve_pattern_id("PC", main_claude, "LLM", tickets_root=False)
     b = allocate_and_reserve_pattern_id("PC", main_claude, "LLM", tickets_root=False)
     assert (a.stem, b.stem) == ("PC-LLM-001", "PC-LLM-002")
+
+
+# --- 3.10.0-W1-091：git 失敗時的可見降級 ---
+
+
+@pytest.fixture
+def fresh_warnings():
+    """清空同行程去重集合，使每個測試都能觀測到第一次警告。"""
+    getattr(allocator, "_warned_git_kinds", set()).clear()
+
+
+def _reserve(claude_dir):
+    return allocate_and_reserve_pattern_id("PC", claude_dir, "LLM", tickets_root=False)
+
+
+def _assert_one_warning(err: str, kind: str) -> None:
+    lines = err.splitlines()
+    assert len(lines) == 1, f"stderr 應恰有一行，實得：{lines}"
+    assert lines[0].startswith(f"[WARNING] allocator: {kind}")
+    assert lines[0].endswith("只看自身 checkout 且鎖不跨 worktree，並行配號可能撞號")
+
+
+def _path_with_git_shim(tmp_path, monkeypatch, body: str) -> None:
+    """在 PATH 前端放一個名為 git 的 sh 替身。"""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shim = bin_dir / "git"
+    shim.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_non_git_dir_warns_once(tmp_path, capsys, fresh_warnings):
+    stub = _reserve(tmp_path / ".claude")
+    assert stub.stem == "PC-LLM-001"
+    _assert_one_warning(capsys.readouterr().err, "非 git 環境")
+
+
+def test_broken_git_config_warns_once(tmp_path, capsys, fresh_warnings):
+    main_claude, _ = _make_repo_with_worktree(tmp_path)
+    (tmp_path / "main" / ".git" / "config").write_text("[broken\n", encoding="utf-8")
+    stub = _reserve(main_claude)
+    assert stub.stem == "PC-LLM-001"
+    _assert_one_warning(capsys.readouterr().err, "git 失敗（")
+
+
+def test_missing_git_executable_warns_as_non_git(tmp_path, monkeypatch, capsys, fresh_warnings):
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    _reserve(tmp_path / ".claude")
+    _assert_one_warning(capsys.readouterr().err, "非 git 環境")
+
+
+def test_git_timeout_warns_and_continues(tmp_path, monkeypatch, capsys, fresh_warnings):
+    _path_with_git_shim(tmp_path, monkeypatch, "exec sleep 2\n")
+    monkeypatch.setattr(allocator, "_GIT_TIMEOUT_SECONDS", 0.2, raising=False)
+    stub = _reserve(tmp_path / ".claude")
+    assert stub.stem == "PC-LLM-001"
+    _assert_one_warning(capsys.readouterr().err, "git 失敗（")
+
+
+def test_git_warning_reaches_logger(tmp_path, monkeypatch, fresh_warnings):
+    import lib.hook_logging
+
+    setup = MagicMock()
+    monkeypatch.setattr(lib.hook_logging, "setup_hook_logging", setup)
+    _reserve(tmp_path / ".claude")
+    setup.assert_called_once_with("error-pattern-allocator")
+    setup.return_value.warning.assert_called_once()
+    assert "鎖不跨 worktree" in setup.return_value.warning.call_args.args[0]
+
+
+def test_unwritable_log_adds_one_stderr_line(tmp_path, monkeypatch, capsys, fresh_warnings):
+    import lib.hook_logging
+
+    monkeypatch.setattr(
+        lib.hook_logging, "setup_hook_logging", MagicMock(side_effect=OSError("disk full"))
+    )
+    assert _reserve(tmp_path / ".claude").stem == "PC-LLM-001"
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 2 and "disk full" in lines[1]
+
+
+def test_git_230_lock_still_in_common_dir(tmp_path, monkeypatch, capsys, fresh_warnings):
+    """git 2.30 不認得 --path-format：原樣回顯該選項且結束碼 0。"""
+    main_claude, wt_claude = _make_repo_with_worktree(tmp_path)
+    _path_with_git_shim(
+        tmp_path,
+        monkeypatch,
+        'for a in "$@"; do shift; if [ "$a" = "--path-format=absolute" ]; '
+        'then echo "$a"; else set -- "$@" "$a"; fi; done\n'
+        f'exec {shutil.which("git")} "$@"\n',
+    )
+    for claude_dir in (wt_claude, main_claude):
+        _reserve(claude_dir)
+        assert (tmp_path / "main" / ".git" / "error-pattern-allocator.lock").exists()
+        assert not (claude_dir / "error-patterns" / ".allocator.lock").exists()
+    assert capsys.readouterr().err == ""
+
+
+def test_parallel_processes_across_worktrees_no_duplicate_ids(tmp_path):
+    main_claude, wt_claude = _make_repo_with_worktree(tmp_path)
+    go = tmp_path / "go"
+    code = (
+        "import sys, time; from pathlib import Path\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from allocator import allocate_and_reserve_pattern_id as reserve\n"
+        "while not Path(sys.argv[3]).exists(): time.sleep(0.01)\n"
+        "print(reserve('PC', sys.argv[2], 'LLM', tickets_root=False).stem)\n"
+    )
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", code, str(_skill_lib), str(claude_dir), str(go)],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        for claude_dir in (main_claude, wt_claude)
+        for _ in range(4)
+    ]
+    go.touch()
+    ids = [p.communicate(timeout=60)[0].strip() for p in procs]
+    assert [p.returncode for p in procs] == [0] * 8
+    assert sorted(ids) == [f"PC-LLM-{n:03d}" for n in range(1, 9)]
+
+
+def test_lock_path_shared_only_with_common_dir(tmp_path, monkeypatch):
+    """正向對照：common dir 取不到時，兩個 worktree 的鎖檔不同。"""
+    main_claude, wt_claude = _make_repo_with_worktree(tmp_path)
+    assert allocator._lock_path(main_claude) == allocator._lock_path(wt_claude)
+    monkeypatch.setattr(allocator, "_git_common_dir", lambda _: None)
+    assert allocator._lock_path(main_claude) != allocator._lock_path(wt_claude)
+
+
+def test_prunable_worktree_is_ignored(tmp_path, capsys, fresh_warnings):
+    main_claude, wt_claude = _make_repo_with_worktree(tmp_path)
+    shutil.rmtree(wt_claude.parent)
+    assert _reserve(main_claude).stem == "PC-LLM-001"
+    assert capsys.readouterr().err == ""

@@ -98,6 +98,17 @@ def test_commit_delta_no_changes_is_noop(repo: Path) -> None:
     assert _git(repo, "rev-parse", "HEAD").stdout.strip() == before
 
 
+def test_commit_delta_lands_skill_only_py_on_main(repo: Path) -> None:
+    skill_py = ".claude/skills/x/y.py"
+    _write(repo, skill_py, "VALUE = 1\n")
+    _git(repo, "add", "--", skill_py)
+    plain = _git(repo, "commit", "-q", "-m", "plain", check=False)
+    assert plain.returncode != 0, "守衛未擋下 skill .py 的一般提交"
+    assert pull.commit_delta(repo, "abc1234") == 0
+    assert _head_changes(repo) == {f"A\t{skill_py}"}
+    _assert_clean_landing(repo)
+
+
 def test_commit_delta_ignores_non_claude_changes(repo: Path) -> None:
     _make_delta(repo)
     _write(repo, "other.txt", "unrelated\n")

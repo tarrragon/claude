@@ -5,10 +5,7 @@
 # ///
 """Tests for style_checker project calibration.
 
-執行：uv run --no-project --with pytest pytest .claude/skills/dart-style-guardian/scripts/test_style_checker.py
-
-命名為 test_style_checker.py 並與 style_checker.py 同置於 scripts/：本 skill 無獨立
-測試目錄，另建 tests/ 只為單一檔案會多一層路徑而不增加隔離性。
+執行：uv run --no-project --with pytest pytest .claude/skills/dart-style-guardian/tests/test_style_checker.py
 """
 
 import json
@@ -17,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 
 from style_checker import (  # noqa: E402
     DEFAULT_EXEMPT_MARKERS,
@@ -222,6 +219,97 @@ class TestExemptPatternConstruction:
     def test_markers_are_escaped(self):
         pattern = build_exempt_pattern(StyleConfig(exempt_markers=["a.b"]))
         assert pattern == r"a\.b"
+
+
+COLOR_LINE = "final c = Color(0xFF112233);\n"
+
+
+def _scan_with_raw_config(tmp_path, raw: bytes, body: str = COLOR_LINE):
+    """校準檔以原始位元組寫入，走 load_config 的正式讀檔路徑。"""
+    root = make_project(tmp_path, config=None)
+    (root / ".claude" / "project-integration" / "dart-style-guardian.json").write_bytes(raw)
+    return scan_file(write_dart(root, body))
+
+
+def _scan_with_config(tmp_path, config, body: str = COLOR_LINE):
+    return _scan_with_raw_config(tmp_path, json.dumps(config).encode("utf-8"), body)
+
+
+class TestInvalidCalibration:
+    """型別不符的欄位用預設值並在 stderr 指名，不得放行違規或拋例外。"""
+
+    def test_string_exempt_markers_does_not_exempt_per_character(self, tmp_path, capsys):
+        result = _scan_with_config(tmp_path, {"exempt_markers": "a/"})
+        assert [v.category for v in result.violations] == ["Color"]
+        assert result.exempt_count == 0
+        assert "exempt_markers" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "config,named",
+        [
+            ({"exempt_markers": 5}, "exempt_markers"),
+            ({"exempt_markers": [1]}, "exempt_markers"),
+            ({"exempt_markers": ["magic-exempt", 1]}, "exempt_markers"),
+            ({"exempt_markers": [" "]}, "exempt_markers"),
+            ({"exempt_markers": [""]}, "exempt_markers"),
+            ([], "頂層不是物件"),
+            ({"tokens": "x"}, "tokens"),
+            ({"tokens": {"spacing": 5}}, "tokens.spacing"),
+            ({"i18n": []}, "i18n"),
+            ({"i18n": {"accessor": 5}}, "i18n.accessor"),
+            ({"i18n": {"compliance_pattern": "("}}, "i18n.compliance_pattern"),
+            ({"i18n": {"compliance_pattern": " "}}, "i18n.compliance_pattern"),
+            ({"i18n": {"compliance_pattern": 5}}, "i18n.compliance_pattern"),
+        ],
+    )
+    def test_invalid_field_uses_default_and_names_it(self, tmp_path, capsys, config, named):
+        result = _scan_with_config(tmp_path, config)
+        assert [v.category for v in result.violations] == ["Color"]
+        assert named in capsys.readouterr().err
+
+    def test_non_utf8_file_falls_back_with_notice(self, tmp_path, capsys):
+        result = _scan_with_raw_config(tmp_path, b"\xff\xfe\x00")
+        assert [v.category for v in result.violations] == ["Color"]
+        assert "失敗" in capsys.readouterr().err
+
+    def test_invalid_token_key_keeps_the_valid_ones(self, tmp_path):
+        root = make_project(
+            tmp_path, config={"tokens": {"color": "AppPalette", "spacing": 5}}
+        )
+        cfg = load_config(root / "lib")
+        assert cfg.tokens == {
+            "color": "AppPalette", "spacing": None,
+            "font_size": None, "border_radius": None,
+        }
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            {"i18n": {"compliance_pattern": ""}},
+            {"i18n": {"accessor": ""}},
+            {"exempt_markers": ""},
+            {"tokens": ""},
+            {"tokens": None, "i18n": None, "exempt_markers": None},
+        ],
+    )
+    def test_empty_or_null_field_uses_default_silently(self, tmp_path, capsys, config):
+        result = _scan_with_config(tmp_path, config)
+        assert [v.category for v in result.violations] == ["Color"]
+        assert capsys.readouterr().err == ""
+
+
+class TestEmptyExemptMarkers:
+    MARKED = "final c = Color(0xFF112233); // magic-exempt: 色票\n"
+
+    def test_empty_list_disables_exemption(self, tmp_path):
+        result = _scan_with_config(tmp_path, {"exempt_markers": []}, self.MARKED)
+        assert [v.category for v in result.violations] == ["Color"]
+        assert result.exempt_count == 0
+
+    def test_omitted_field_exempts_the_same_line(self, tmp_path):
+        result = _scan_with_config(tmp_path, {}, self.MARKED)
+        assert result.violations == []
+        assert result.exempt_count == 1
 
 
 if __name__ == "__main__":

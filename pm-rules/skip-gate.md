@@ -189,8 +189,9 @@ incident-responder 分析和分類
 | 工作日誌 | `docs/work-logs/*`（不含 tickets/） | 版本工作日誌、執行記錄 |
 | Ticket 檔案 | `docs/work-logs/*/tickets/*` | Ticket 檔案（唯一位置） |
 | 待辦清單 | `docs/todolist.yaml` | 結構化版本索引 |
+| session 暫存區 | 專案外、系統暫存根下含 `scratchpad/` 目錄段的路徑 | 暫存檔可寫（含 `.dart`）；屬任何 git repo 者不適用本列；Bash 寫入用絕對路徑 |
 
-**禁止編輯**：
+**禁止編輯**（限專案內；`test/`、`lib/`、`*.dart` 的限制不受暫存區放行影響）：
 
 | 禁止範圍 | 說明 |
 |---------|------|
@@ -289,7 +290,8 @@ Subagent 的可編輯路徑見 decision-tree.md「代理人可編輯路徑對照
 
 ---
 
-**Last Updated**: 2026-12-04
+**Last Updated**: 2026-12-24
+**Version**: 2.9.0 - 規則 5 允許清單新增「session 暫存區」列（專案外 scratchpad 可寫）；專案內的 `test/`、`lib/`、`*.dart` 限制不變
 **Version**: 2.8.0 - 〈豁免情況〉新增「設定或靜態盤點檢查紅燈」列：訊息逐字指出違反值與位置、只改本分支的該值、不改檢查判準、重跑轉綠、票面記錄，五項皆成立才不派 incident-responder
 **Version**: 2.7.0 - 適用對象標註集中至頂部受眾宣告，移除 4 處分散重複標註
 **Purpose**: Skip-gate Prevention with Multi-Level Protection

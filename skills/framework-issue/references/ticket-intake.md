@@ -39,7 +39,7 @@
 對每個主題跑 `dedup`，關鍵字用單詞（含空白的組會被拆詞聯集，但雜訊隨之增加，一開始就給單詞可控制範圍）：
 
 ```bash
-python3 .claude/skills/framework-issue/scripts/section_comment.py dedup \
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py dedup \
   --keywords "hook" "fail-open" "exit" "靜默"
 ```
 

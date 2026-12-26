@@ -17,14 +17,130 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 from tests.test_create_auto_commit import (  # noqa: F401 (fixture 需在本檔可見)
     _commit_count,
+    _install_context_bundle_path_mocks,
     _make_args,
     _run_git,
     _single_created_ticket_id,
+    _write_source_ticket_for_bundle,
     git_repo,
     patch_paths_to_repo,
 )
+from tests.test_create_topic_autocommit import (  # noqa: F401  fixture
+    REGISTRY_REL,
+    TOPIC_REL,
+    _new_ticket_id,
+    topic_repo,
+)
+
+_RELATED_ID = "0.0.0-W1-999"
+
+
+def _commit_line(repo: Path, ticket_id: str, message: str, *extra: str) -> str:
+    paths = " ".join([str(repo / "tickets" / f"{ticket_id}.md"), *extra])
+    return f'ticket track commit {ticket_id} -m "chore({ticket_id}): {message}" -- {paths}'
+
+
+def _remedy(err: str) -> tuple:
+    """回傳（標題行, 其後的縮排命令清單）。"""
+    lines = err.splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("補救指令"))
+    commands = []
+    for ln in lines[start + 1:]:
+        if not ln.startswith("  "):
+            break
+        commands.append(ln[2:])
+    return lines[start], commands
+
+
+@pytest.fixture
+def failing_commit_repo(topic_repo, monkeypatch):
+    """repo 內提交固定失敗（替身），關聯票路徑指向 repo/tickets。"""
+    tickets_dir = topic_repo / "tickets"
+    _install_context_bundle_path_mocks(monkeypatch, tickets_dir)
+    monkeypatch.setattr(
+        "ticket_system.lib.ticket_builder.get_ticket_path",
+        lambda v, tid: tickets_dir / f"{tid}.md",
+    )
+    monkeypatch.setattr(
+        "ticket_system.lib.git_utils.auto_commit_ticket_md_with_retry",
+        lambda *a, **kw: {"status": "git_failed", "error": "CAS rejected", "attempts": 3},
+    )
+    return topic_repo
+
+
+class TestRemedyCommandsPerTicket:
+    def _run(self, capsys, **overrides) -> tuple:
+        from ticket_system.commands.create import EXIT_AUTO_COMMIT_FAILED, execute
+
+        assert execute(_make_args(**overrides)) == EXIT_AUTO_COMMIT_FAILED
+        return _remedy(capsys.readouterr().err)
+
+    @pytest.mark.parametrize(
+        "relation,status", [("source_ticket", "completed"), ("parent", "in_progress")]
+    )
+    def test_related_ticket_has_own_line(
+        self, failing_commit_repo, capsys, relation, status
+    ):
+        repo = failing_commit_repo
+        _write_source_ticket_for_bundle(repo / "tickets", _RELATED_ID, status=status)
+
+        title, commands = self._run(capsys, no_topic=True, **{relation: _RELATED_ID})
+
+        tid = _new_ticket_id(repo / "tickets", exclude=(_RELATED_ID,))
+        assert title == "補救指令，逐行執行（隔離索引提交；不要用裸 git commit）："
+        assert commands == [
+            _commit_line(repo, tid, "create Task Summary"),
+            _commit_line(repo, _RELATED_ID, f"link {tid}"),
+        ]
+
+    def test_without_relation_or_topic_single_line(self, failing_commit_repo, capsys):
+        _, commands = self._run(capsys, no_topic=True)
+
+        tid = _new_ticket_id(failing_commit_repo / "tickets")
+        assert commands == [
+            _commit_line(failing_commit_repo, tid, "create Task Summary")
+        ]
+
+    def test_existing_topic_joins_new_ticket_line(self, failing_commit_repo, capsys):
+        repo = failing_commit_repo
+
+        _, commands = self._run(capsys, topic="既有主題")
+
+        tid = _new_ticket_id(repo / "tickets")
+        assert commands == [
+            _commit_line(repo, tid, "create Task Summary", str(repo / TOPIC_REL))
+        ]
+
+    def test_new_topic_adds_registry_line(self, failing_commit_repo, capsys):
+        repo = failing_commit_repo
+
+        _, commands = self._run(capsys, new_topic="全新主題")
+
+        tid = _new_ticket_id(repo / "tickets")
+        assert commands == [
+            _commit_line(repo, tid, "create Task Summary", str(repo / TOPIC_REL)),
+            f'git add {repo / REGISTRY_REL} && git commit -m "chore({tid}): register topic"',
+        ]
+
+    def test_stale_lock_keeps_lock_guidance(self, patch_paths_to_repo, capsys):
+        repo = patch_paths_to_repo
+        lock = _main_lock(repo)
+        lock.write_text("deadbeef\n", encoding="utf-8")
+        _age(lock, 600)
+
+        from ticket_system.commands.create import EXIT_AUTO_COMMIT_FAILED, execute
+
+        assert execute(_make_args()) == EXIT_AUTO_COMMIT_FAILED
+        err = capsys.readouterr().err
+        title, commands = _remedy(err)
+        assert "鎖排除後" in title
+        assert f"鎖檔路徑：{lock}" in err
+        assert "鎖檔處置：" in err
+        assert len(commands) == 1
 
 
 def _main_lock(repo: Path) -> Path:

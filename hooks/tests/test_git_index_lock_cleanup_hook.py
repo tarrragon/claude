@@ -339,6 +339,34 @@ def test_stale_lock_cleaned_per_command_shape(two_repos, cmd_tpl):
     assert not lock.exists(), f"{cmd} 應清除 {lock}"
 
 
+_LS_PAYLOAD = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
+
+
+def test_removed_lock_message_goes_to_additional_context_without_decision(two_repos):
+    """真的移除鎖檔：additionalContext 有移除訊息，且不含任何決定。"""
+    mine, _ = two_repos
+    lock = _stale(mine)
+    r = _hook({**_LS_PAYLOAD, "cwd": str(mine)}, mine)
+    assert not lock.exists()
+    out = json.loads(r.stdout)
+    assert "decision" not in out
+    assert "permissionDecision" not in out["hookSpecificOutput"]
+    assert "自動移除過期的" in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_kept_nonempty_lock_warns_on_stderr_only(two_repos):
+    """對照：非 0 位元組舊鎖不移除，stdout 空、stderr 有警告。"""
+    mine, _ = two_repos
+    lock = _stale(mine)
+    lock.write_text("abc")
+    t = time.time() - 120
+    os.utime(lock, (t, t))
+    r = _hook({**_LS_PAYLOAD, "cwd": str(mine)}, mine)
+    assert lock.exists()
+    assert r.stdout == ""
+    assert "非 0 位元組" in r.stderr
+
+
 def test_dash_c_other_repo_without_flag_keeps_other_lock(two_repos):
     """對照（E1）：不帶 -C 時他 repo 的鎖不動。"""
     mine, other = two_repos

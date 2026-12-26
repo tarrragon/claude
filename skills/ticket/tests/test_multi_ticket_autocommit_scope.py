@@ -53,7 +53,7 @@ how:
   task_type: Implementation
   strategy: s
 children: {children}
-blockedBy: []
+blockedBy: {blocked}
 relatedTo: []
 spawned_tickets: []
 source_ticket: null
@@ -73,6 +73,12 @@ pa
 
 sol
 
+### 自檢結果
+
+- [x] 已自檢
+
+Phase 4 審查豁免：單行修正且無邏輯分支：測試 fixture
+
 ## Test Results
 
 tr
@@ -89,11 +95,12 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def _seed(tid: str, status: str, children: str = "[]", acc: str = _UNCHECKED,
-          extra: str = "") -> None:
+          extra: str = "", blocked: str = "[]") -> None:
     path = get_ticket_path(_VER, tid)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        _FM.format(tid=tid, status=status, children=children, acc=acc, extra=extra),
+        _FM.format(tid=tid, status=status, children=children, acc=acc, extra=extra,
+                   blocked=blocked),
         encoding="utf-8",
     )
 
@@ -115,7 +122,10 @@ def repo(tmp_path, monkeypatch):
     # 比照真實 consumer repo：hook-logs 已被 gitignore。identity_guard 會呼叫
     # mark_hook_entry 寫入 .claude/hook-logs/_liveness/<session>.jsonl；缺這行時
     # 「工作區乾淨」斷言依是否在 Claude session 內執行而定。
-    (tmp_path / ".gitignore").write_text(".claude/hook-logs/\n", encoding="utf-8")
+    # 結案與關票會清派發紀錄，在 .claude/ 留下鎖檔（本 repo 的 .gitignore 已忽略）
+    (tmp_path / ".gitignore").write_text(
+        ".claude/hook-logs/\n.claude/dispatch-active*\n", encoding="utf-8"
+    )
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-q", "-m", "seed")
     monkeypatch.setattr(git_utils, "_COMMIT_RETRY_BUDGET_SECONDS", 0.0)
@@ -345,3 +355,140 @@ def test_batch_complete_replays_into_date_section_when_others_edit_existing_line
     progress = [i for i, ln in enumerate(head) if "完成" in ln]
     assert len(progress) == 2
     assert all(idx_x < i < idx_sep for i in progress), head
+
+
+# --- 批次結案與關票的結案後處理（解鎖下游、清派發紀錄） ----------------------
+
+_DOWN = "0.0.0-W0-020"       # 前驅皆終態後應為 pending
+_DOWN_HELD = "0.0.0-W0-021"  # 另有未完成前驅，應仍為 blocked
+_CLOSE_ARGS = (
+    "--resolved-by", "none", "--reason", "cancelled_by_user", "--reason-note", "x",
+)
+
+
+def _commit_seed(repo: Path) -> None:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "downstream")
+
+
+def _seed_downstream(repo: Path, blocker: str) -> None:
+    _seed(_DOWN, "blocked", blocked=f"[{blocker}]")
+    _seed(_DOWN_HELD, "blocked", blocked=f"[{blocker}, {_PEND}]")
+    _commit_seed(repo)
+
+
+def _status(tid: str) -> str:
+    text = get_ticket_path(_VER, tid).read_text(encoding="utf-8")
+    return next(
+        ln.split(":", 1)[1].strip() for ln in text.splitlines() if ln.startswith("status:")
+    )
+
+
+def _tracker():
+    from ticket_system.lib.claude_lib_loader import load_claude_lib
+
+    return load_claude_lib("dispatch_tracker")
+
+
+def _record(repo: Path, description: str, ticket_id: str, **kwargs) -> None:
+    _tracker().record_dispatch(
+        repo, description, ticket_id=ticket_id, agent_id=f"id-{description}", **kwargs
+    )
+
+
+def _descriptions(repo: Path) -> set:
+    return {d["agent_description"] for d in _tracker().get_active_dispatches(repo)}
+
+
+@pytest.mark.parametrize("command", ["complete", "batch-complete"])
+def test_conclude_unblocks_downstream_and_clears_dispatch(
+    command, repo, monkeypatch, capsys
+):
+    _seed_downstream(repo, _DONE1)
+    _record(repo, "bound", _DONE1)
+    _record(repo, "unrelated", _PEND)
+    _record(repo, "running-no-ticket", "")
+    _record(repo, "other-session", _PEND, session_id="sess-other")
+    _record(repo, "isolated", _PEND, branch_name="worktree")
+    before = _commit_count(repo)
+
+    identity = ["--as", "tester"] if command == "complete" else []
+    rc = _run(monkeypatch, command, _DONE1, *identity)
+
+    cap = capsys.readouterr()
+    assert rc == 0, cap.out + cap.err
+    assert _status(_DOWN) == "pending"
+    assert _status(_DOWN_HELD) == "blocked"
+    assert _descriptions(repo) == {
+        "unrelated", "running-no-ticket", "other-session", "isolated",
+    }
+    assert _dirty(repo) == ""
+    assert _commit_count(repo) == before + 1, "解鎖的票應併入同一筆提交"
+    assert {_md(_DONE1), _md(_DOWN)} <= _head_files(repo)
+    assert _md(_DOWN_HELD) not in _head_files(repo)
+
+
+def test_batch_complete_unblocks_downstream_blocked_by_two_batch_tickets(
+    repo, monkeypatch, capsys
+):
+    """兩個前驅同批結案：後處理須在全部存檔之後，下游才看得到兩者皆完成。"""
+    _seed(_DOWN, "blocked", blocked=f"[{_DONE1}, {_DONE2}]")
+    _commit_seed(repo)
+
+    rc = _batch_complete(monkeypatch)
+
+    assert rc == 0, capsys.readouterr().err
+    assert _status(_DOWN) == "pending"
+    assert _md(_DOWN) in _head_files(repo)
+    assert _dirty(repo) == ""
+
+
+def test_batch_complete_skips_side_effects_for_failed_ticket(
+    repo, monkeypatch, capsys
+):
+    """驗收未勾的票未結案：下游不解鎖、派發紀錄保留。"""
+    _seed_downstream(repo, _TID)
+    _record(repo, "bound", _TID)
+
+    rc = _run(monkeypatch, "batch-complete", _TID)
+
+    assert rc == 2, capsys.readouterr().out
+    assert _status(_DOWN) == "blocked"
+    assert _descriptions(repo) == {"bound"}
+
+
+def test_close_unblocks_downstream_and_clears_dispatch(repo, monkeypatch, capsys):
+    _seed_downstream(repo, _OTHER)
+    _record(repo, "bound", _OTHER)
+    _record(repo, "unrelated", _PEND)
+    _record(repo, "running-no-ticket", "")
+    _record(repo, "other-session", _PEND, session_id="sess-other")
+    _record(repo, "isolated", _PEND, branch_name="worktree")
+    before = _commit_count(repo)
+
+    rc = _run(monkeypatch, "close", _OTHER, *_CLOSE_ARGS)
+
+    cap = capsys.readouterr()
+    assert rc == 0, cap.out + cap.err
+    assert _status(_DOWN) == "pending"
+    assert _status(_DOWN_HELD) == "blocked"
+    assert _descriptions(repo) == {
+        "unrelated", "running-no-ticket", "other-session", "isolated",
+    }
+    assert _dirty(repo) == ""
+    assert _commit_count(repo) == before + 1
+    assert {_md(_OTHER), _md(_DOWN)} <= _head_files(repo)
+    assert _md(_DOWN_HELD) not in _head_files(repo)
+
+
+def test_close_unblocks_blocked_child_in_same_commit(repo, monkeypatch, capsys):
+    _seed(_CHILD, "blocked", blocked=f"[{_OLD_PARENT}]",
+          extra=f"parent_id: {_OLD_PARENT}\n")
+    _commit_seed(repo)
+
+    rc = _run(monkeypatch, "close", _OLD_PARENT, *_CLOSE_ARGS)
+
+    assert rc == 0, capsys.readouterr().err
+    assert _status(_CHILD) == "pending"
+    assert {_md(_OLD_PARENT), _md(_CHILD)} <= _head_files(repo)
+    assert _dirty(repo) == ""

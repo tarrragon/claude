@@ -4,6 +4,7 @@
 涵蓋 10 個場景，包括三層閘門、掃描模式、邊界條件。
 """
 
+import json
 import pytest
 import sys
 from pathlib import Path
@@ -322,6 +323,8 @@ class TestCleanupScan:
         monkeypatch.setattr("worktree_manager.get_worktree_uncommitted_count", mock_get_uncommitted)
         monkeypatch.setattr("cleanup_command._is_branch_pushed", mock_is_pushed)
         monkeypatch.setattr("cleanup_command._is_branch_merged_to_base", mock_is_merged)
+        monkeypatch.setattr("cleanup_command.not_removable_reasons",
+                            lambda wt: [] if "W9-001" in wt["branch"] else ["票狀態為 in_progress"])
         monkeypatch.setattr("worktree_manager.get_worktree_list", mock_get_worktree_list)
         monkeypatch.setattr("cleanup_command.get_worktree_list", mock_get_worktree_list)
 
@@ -816,3 +819,387 @@ class TestDerivedDataCleanup:
         assert f"DerivedData 未移除：{derived['hit_xml']}" in msg
         assert "DerivedData 移除失敗" in capsys.readouterr().err
         assert derived["hit_xml"].exists()
+
+
+# ===== 可清判定 not_removable_reasons、--merged、--if-removable（3.11.0-W1-518）=====
+
+
+class _Lab:
+    """拋棄式 repo：以真實 git 建立各種狀態的 worktree；票狀態以替身提供。"""
+
+    def __init__(self, tmp_path):
+        self.tmp = tmp_path
+        self.root = tmp_path / "main"
+        self.state_file = tmp_path / "logroot" / ".claude" / "dispatch-active.json"
+        self.statuses = {}
+        self.root.mkdir()
+        _git(self.root, "init", "-b", "main")
+        (self.root / "a.txt").write_text("a")
+        (self.root / ".gitignore").write_text("scratch/\n")
+        _git(self.root, "add", ".")
+        _git(self.root, "commit", "-m", "init")
+
+    def add(self, seq, status="completed", commit=True, merge=True, branch=None):
+        ticket_id = f"0.1.1-W9-{seq:03d}"
+        branch = branch or f"feat/{ticket_id}"
+        wt = self.tmp / f"wt-{seq}"
+        _git(self.root, "worktree", "add", "-b", branch, str(wt), "main")
+        if commit:
+            (wt / f"f{seq}.txt").write_text("x")
+            _git(wt, "add", f"f{seq}.txt")
+            _git(wt, "commit", "-m", f"work {seq}")
+        if merge:
+            _git(self.root, "merge", "--no-ff", "-m", f"merge {seq}", branch)
+        self.statuses[ticket_id] = status
+        return {"ticket": ticket_id, "branch": branch, "path": wt}
+
+    def query(self, ticket_id):
+        status = self.statuses.get(ticket_id)
+        if status is None:
+            raise worktree_manager.TicketStatusUnavailable("查無此票")
+        return status
+
+    def dispatch(self, *entries, raw=None):
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        self.state_file.write_text(raw if raw is not None else json.dumps({"dispatches": list(entries)}))
+
+    def reasons(self, item):
+        worktree = {"path": str(item["path"]), "branch": item["branch"]}
+        return cleanup_command.not_removable_reasons(worktree)
+
+    def exists(self, item):
+        listed = _git(self.root, "branch", "--list", item["branch"]).strip()
+        return item["path"].exists(), bool(listed)
+
+
+@pytest.fixture
+def lab(tmp_path, monkeypatch):
+    lab = _Lab(tmp_path)
+    monkeypatch.chdir(lab.root)
+    for module in (worktree_manager, cleanup_command):
+        monkeypatch.setattr(module, "get_project_root", lambda: str(tmp_path / "logroot"))
+    monkeypatch.setattr(cleanup_command, "_query_ticket_status", lab.query, raising=False)
+    return lab
+
+
+def _run_cli(monkeypatch, *argv):
+    monkeypatch.setattr(sys, "argv", ["worktree_manager.py", "cleanup", *argv])
+    return worktree_manager.main()
+
+
+class TestNotRemovableReasons:
+    def test_all_conditions_met_is_removable(self, lab):
+        assert lab.reasons(lab.add(1)) == []
+
+    def test_closed_ticket_is_removable(self, lab):
+        assert lab.reasons(lab.add(1, status="closed")) == []
+
+    def test_new_worktree_without_commit_is_not_removable(self, lab, monkeypatch, capsys):
+        """正向對照：改前掃描列為建議清理。"""
+        item = lab.add(1, commit=False, merge=False)
+        assert lab.reasons(item) == ["分支沒有自己的提交、reflog 缺失或尚未併入 main"]
+        assert _run_cli(monkeypatch, "--merged") == 0
+        assert lab.exists(item) == (True, True)
+
+    def test_fast_forwarded_with_ticket_in_progress_is_not_removable(self, lab, monkeypatch, capsys):
+        item = lab.add(1, status="in_progress", merge=False)
+        _git(lab.root, "merge", "--ff-only", item["branch"])
+        assert lab.reasons(item) == ["票狀態為 in_progress"]
+        assert _run_cli(monkeypatch, "--merged") == 0
+        assert lab.exists(item) == (True, True)
+
+    def test_branch_without_ticket_id(self, lab):
+        item = lab.add(1, branch="worktree-agent-x")
+        assert lab.reasons(item) == ["分支沒有對應票號"]
+
+    def test_ticket_query_failure(self, lab):
+        item = lab.add(1)
+        lab.statuses.clear()
+        assert lab.reasons(item) == ["查票失敗：查無此票"]
+
+    def test_uncommitted_changes(self, lab):
+        item = lab.add(1)
+        (item["path"] / "dirty.txt").write_text("d")
+        assert lab.reasons(item) == ["1 個未 commit 變更"]
+
+    def test_half_removed_is_not_removable(self, lab):
+        item = lab.add(1)
+        (item["path"] / "a.txt").unlink()
+        assert lab.reasons(item) == ["1 個未 commit 變更"]
+
+    def test_unreadable_working_tree(self, lab, monkeypatch):
+        item = lab.add(1)
+
+        def fail(path):
+            raise worktree_manager.WorkingTreeStatusUnavailable("git status 失敗：boom")
+
+        monkeypatch.setattr(cleanup_command, "_check_working_tree_clean", fail)
+        assert lab.reasons(item) == ["讀不到工作區狀態：git status 失敗：boom"]
+
+    def test_missing_reflog(self, lab):
+        item = lab.add(1)
+        _git(lab.root, "reflog", "expire", "--expire=all", f"refs/heads/{item['branch']}")
+        assert lab.reasons(item) == ["分支沒有自己的提交、reflog 缺失或尚未併入 main"]
+
+    def test_lock_held_by_other(self, lab):
+        item = lab.add(1)
+        _git(lab.root, "worktree", "lock", "--reason", "claude agent x", str(item["path"]))
+        assert lab.reasons(item) == ["有鎖：claude agent x"]
+
+    def test_own_lock_is_removable_and_not_unlocked(self, lab):
+        item = lab.add(1)
+        _git(lab.root, "worktree", "lock", "--reason", f"claude agent x (pid {os.getppid()})", str(item["path"]))
+        assert lab.reasons(item) == []
+        assert "locked" in _git(lab.root, "worktree", "list", "--porcelain")
+
+    def test_unreadable_lock_state(self, lab, monkeypatch):
+        item = lab.add(1)
+        real = cleanup_command.run_git_command
+
+        def fake(args, cwd=None, timeout=10):
+            if args[:2] == ["worktree", "list"]:
+                return False, "boom"
+            return real(args, cwd=cwd, timeout=timeout)
+
+        monkeypatch.setattr(cleanup_command, "run_git_command", fake)
+        assert lab.reasons(item) == ["有鎖：讀不到鎖狀態（boom）"]
+
+    @pytest.mark.parametrize("key", ["work_checkout", "branch_name"])
+    def test_dispatch_in_turn(self, lab, key):
+        item = lab.add(1)
+        value = str(item["path"]) if key == "work_checkout" else item["branch"]
+        lab.dispatch({key: value, "ticket_id": item["ticket"], "turn_ended_at": None})
+        assert lab.reasons(item) == ["有派發指向此 worktree"]
+
+    def test_dispatch_ended_same_ticket_is_ignored(self, lab):
+        item = lab.add(1)
+        lab.dispatch({"work_checkout": str(item["path"]), "ticket_id": item["ticket"],
+                      "turn_ended_at": "2026-01-01T00:00:00+00:00"})
+        assert lab.reasons(item) == []
+
+    def test_dispatch_ended_other_ticket_still_blocks(self, lab):
+        item = lab.add(1)
+        lab.dispatch({"branch_name": item["branch"], "ticket_id": "0.1.1-W9-999",
+                      "turn_ended_at": "2026-01-01T00:00:00+00:00"})
+        assert lab.reasons(item) == ["有派發指向此 worktree"]
+
+    def test_unrelated_dispatch_is_ignored(self, lab):
+        item = lab.add(1)
+        lab.dispatch({"work_checkout": str(lab.root), "branch_name": "", "ticket_id": "0.1.1-W9-999"})
+        assert lab.reasons(item) == []
+
+    @pytest.mark.parametrize("raw", ["", "{broken", "[]", "{}", '{"dispatches": {}}', '{"dispatches": [1]}'])
+    def test_unparsable_dispatch_state(self, lab, raw):
+        item = lab.add(1)
+        lab.dispatch(raw=raw)
+        [reason] = lab.reasons(item)
+        assert reason.startswith("派發狀態讀不到：")
+
+    def test_dispatch_tracker_import_failure(self, lab, monkeypatch):
+        item = lab.add(1)
+        monkeypatch.setitem(sys.modules, "lib.dispatch_tracker", None)
+        [reason] = lab.reasons(item)
+        assert reason.startswith("派發狀態讀不到：")
+
+    def test_caller_inside_worktree(self, lab, monkeypatch):
+        item = lab.add(1)
+        (item["path"] / "scratch").mkdir()
+        monkeypatch.chdir(item["path"] / "scratch")
+        assert lab.reasons(item) == ["呼叫者在此 worktree 內"]
+
+    def test_multiple_reasons_are_all_listed(self, lab):
+        item = lab.add(1, status="pending")
+        (item["path"] / "dirty.txt").write_text("d")
+        assert lab.reasons(item) == ["票狀態為 pending", "1 個未 commit 變更"]
+
+
+def _record_main_checkout_style_dispatch(lab, item, work_checkout, branch_name=""):
+    """以 dispatch_tracker 寫出條目：非隔離派發記的是派發者 checkout，branch_name 不是分支名。"""
+    from lib import dispatch_tracker
+
+    dispatch_tracker.record_dispatch(
+        lab.state_file.parents[1], "agent", ticket_id=item["ticket"],
+        branch_name=branch_name, work_checkout=work_checkout)
+
+
+class TestSameTicketRunningDispatch:
+    """同票且回合未結束的派發一律擋下，不論它指向哪裡。"""
+
+    @pytest.mark.parametrize("location, branch_name", [
+        ("main", ""), ("empty", ""), ("elsewhere", ""), ("main", "worktree")])
+    def test_blocks_every_entry_point(self, lab, monkeypatch, capsys, location, branch_name):
+        item = lab.add(1)
+        value = {"main": str(lab.root), "empty": "", "elsewhere": str(lab.tmp / "other")}[location]
+        _record_main_checkout_style_dispatch(lab, item, value, branch_name)
+        assert lab.reasons(item) == ["有派發指向此 worktree"]
+        assert _run_cli(monkeypatch, "--merged") == 0
+        assert _run_cli(monkeypatch, item["ticket"], "--if-removable") == 0
+        assert lab.exists(item) == (True, True)
+
+
+class TestMainCheckoutIsNeverRemovable:
+    def _main_checkout_on_done_branch(self, lab, monkeypatch):
+        """主 checkout 停在已完成票、已併入的分支；呼叫者在另一個 worktree。"""
+        caller = lab.add(2, status="pending")
+        ticket_id = "0.1.1-W9-001"
+        branch = f"feat/{ticket_id}"
+        _git(lab.root, "checkout", "-b", branch)
+        (lab.root / "m.txt").write_text("m")
+        _git(lab.root, "add", "m.txt")
+        _git(lab.root, "commit", "-m", "m")
+        _git(lab.root, "branch", "-f", "main", branch)
+        lab.statuses[ticket_id] = "completed"
+        monkeypatch.chdir(caller["path"])
+        return {"ticket": ticket_id, "branch": branch, "path": lab.root}
+
+    def test_not_removable_from_another_worktree(self, lab, monkeypatch, capsys):
+        item = self._main_checkout_on_done_branch(lab, monkeypatch)
+        assert lab.reasons(item) == ["主 checkout 不可清除"]
+        assert _run_cli(monkeypatch, "--merged") == 0
+        assert _run_cli(monkeypatch, item["ticket"], "--if-removable") == 0
+        out = capsys.readouterr().out
+        assert "略過：主 checkout 不可清除" in out and "移除 worktree 失敗" not in out
+        assert lab.exists(item) == (True, True)
+
+
+class TestCleanupMerged:
+    def test_removes_removable_and_reports_skipped(self, lab, monkeypatch, capsys):
+        done = lab.add(1)
+        busy = lab.add(2, status="in_progress")
+        (done["path"] / "scratch" / "sub").mkdir(parents=True)
+        (done["path"] / "scratch" / "sub" / "note.txt").write_text("n")
+        assert not lab.state_file.exists()
+        assert _run_cli(monkeypatch, "--merged") == 0
+        out = capsys.readouterr().out
+        assert lab.exists(done) == (False, False)
+        assert lab.exists(busy) == (True, True)
+        assert done["ticket"] in out and "scratch/sub/note.txt" in out
+        assert busy["ticket"] in out and "票狀態為 in_progress" in out
+
+    def test_nothing_removable_is_zero(self, lab, monkeypatch, capsys):
+        lab.add(1, status="pending")
+        assert _run_cli(monkeypatch, "--merged") == 0
+        assert "票狀態為 pending" in capsys.readouterr().out
+
+    def test_no_worktree_is_zero(self, lab, monkeypatch, capsys):
+        assert _run_cli(monkeypatch, "--merged") == 0
+
+    def test_removal_failure_is_one_and_others_continue(self, lab, monkeypatch, capsys):
+        first, second = lab.add(1), lab.add(2)
+        real = cleanup_command._cleanup_execute
+
+        def fake(path, branch, unlock=False):
+            if branch == first["branch"]:
+                return False, "injected failure"
+            return real(path, branch, unlock)
+
+        monkeypatch.setattr(cleanup_command, "_cleanup_execute", fake)
+        assert _run_cli(monkeypatch, "--merged") == 1
+        assert lab.exists(second) == (False, False)
+
+    @pytest.mark.parametrize("extra", [
+        ["0.1.1-W9-001"], ["--branch", "x"], ["--force"], ["--unlock"], ["--if-removable"]])
+    def test_exclusive_flags_exit_two(self, lab, monkeypatch, capsys, extra):
+        item = lab.add(1)
+        assert _run_cli(monkeypatch, "--merged", *extra) == 2
+        assert lab.exists(item) == (True, True)
+
+
+class TestCleanupIfRemovable:
+    def test_removable_is_removed(self, lab, monkeypatch, capsys):
+        item, other = lab.add(1), lab.add(2)
+        assert _run_cli(monkeypatch, item["ticket"], "--if-removable") == 0
+        assert lab.exists(item) == (False, False)
+        assert lab.exists(other) == (True, True)
+
+    def test_not_removable_is_zero_and_kept(self, lab, monkeypatch, capsys):
+        item = lab.add(1)
+        lab.dispatch(raw="{broken")
+        assert _run_cli(monkeypatch, item["ticket"], "--if-removable") == 0
+        assert "略過：派發狀態讀不到" in capsys.readouterr().out
+        assert lab.exists(item) == (True, True)
+
+    def test_no_worktree_is_silent(self, lab, monkeypatch, capsys):
+        assert _run_cli(monkeypatch, "0.1.1-W9-404", "--if-removable") == 0
+        assert capsys.readouterr().out == ""
+
+    @pytest.mark.parametrize("argv", [["--if-removable"], ["--branch", "x", "--if-removable"]])
+    def test_without_ticket_id_exits_two(self, lab, monkeypatch, capsys, argv):
+        assert _run_cli(monkeypatch, *argv) == 2
+
+
+class TestScanUsesRemovableJudgement:
+    def test_passes_gates_but_not_removable_has_no_command(self, lab, monkeypatch, capsys):
+        item = lab.add(1, status="in_progress")
+        assert cmd_cleanup(None) == 0
+        out = capsys.readouterr().out
+        assert "需注意" in out and "票狀態為 in_progress" in out
+        assert "建議清理" not in out and "/worktree cleanup" not in out
+
+    def test_removable_is_suggested(self, lab, capsys):
+        item = lab.add(1)
+        assert cmd_cleanup(None) == 0
+        out = capsys.readouterr().out
+        assert "建議清理" in out and f"/worktree cleanup {item['ticket']}" in out
+
+
+class TestBranchDeleteFailure:
+    def _lock_packed_refs(self, lab, monkeypatch):
+        # 只替換模組層接縫；替換 time.sleep 會波及 subprocess 的等待輪詢（TEST-GPD-003）
+        monkeypatch.setattr(cleanup_command, "_sleep", lambda s: None)
+        lock = lab.root / ".git" / "packed-refs.lock"
+        lock.write_bytes(b"")
+        return lock
+
+    def test_packed_refs_lock_is_reported_without_force_delete(self, lab, monkeypatch):
+        item = lab.add(1)
+        self._lock_packed_refs(lab, monkeypatch)
+        ok, msg = cleanup_command._cleanup_execute(str(item["path"]), item["branch"])
+        assert not ok
+        assert f"分支鎖被占用，稍後重試 git branch -d {item['branch']}" in msg
+        assert "-D" not in msg
+
+    def test_retry_succeeds_after_lock_released(self, lab, monkeypatch):
+        item = lab.add(1)
+        lock = self._lock_packed_refs(lab, monkeypatch)
+        monkeypatch.setattr(cleanup_command, "_sleep", lambda s: lock.unlink(missing_ok=True))
+        ok, msg = cleanup_command._cleanup_execute(str(item["path"]), item["branch"])
+        assert ok, msg
+        assert lab.exists(item) == (False, False)
+
+    def test_retry_is_bounded(self, lab, monkeypatch):
+        item = lab.add(1)
+        self._lock_packed_refs(lab, monkeypatch)
+        waits = []
+        monkeypatch.setattr(cleanup_command, "_sleep", waits.append)
+        cleanup_command._cleanup_execute(str(item["path"]), item["branch"])
+        assert waits == [0.5, 0.5, 0.5]
+
+    def test_merged_to_main_but_refused_never_suggests_force(self, lab):
+        """呼叫者 HEAD 落後 main 時 branch -d 拒絕；分支已併入 main，不建議 -D。"""
+        item = lab.add(1)
+        _git(lab.root, "checkout", "-b", "old", "main~1")
+        ok, msg = cleanup_command._cleanup_execute(str(item["path"]), item["branch"])
+        assert not ok and "-D" not in msg and "已併入 main" in msg
+
+    def test_unmerged_keeps_current_message(self, lab):
+        item = lab.add(1, merge=False)
+        ok, msg = cleanup_command._cleanup_execute(str(item["path"]), item["branch"])
+        assert not ok and f"git branch -D {item['branch']}" in msg
+
+
+class TestLevel1HalfRemovedMessage:
+    """半刪 worktree 的 Level 1 訊息（3.10.0-W1-718 的對照測試）"""
+
+    def test_half_removed_message_has_count_and_path(self, lab, capsys):
+        item = lab.add(1)
+        (item["path"] / "a.txt").unlink()
+        cmd_cleanup(item["ticket"])
+        out = capsys.readouterr().out
+        assert "通過（1 個變更皆為已追蹤檔刪除，走半刪收尾路徑）" in out
+
+    def test_clean_message_unchanged(self, lab, capsys):
+        item = lab.add(1)
+        cmd_cleanup(item["ticket"])
+        out = capsys.readouterr().out
+        assert "Level 1 檢查：通過（無未 commit 變更）" in out and "半刪" not in out

@@ -36,7 +36,8 @@ from ticket_system.lib.constants import (
     STATUS_CLOSED,
     STATUS_SUPERSEDED,
 )
-from ticket_system.lib.field_validators import resolve_reference_version
+from ticket_system.lib.cycle_detector import find_wait_cycle
+from ticket_system.lib.field_validators import ancestor_hint, resolve_reference_version
 from ticket_system.lib.file_lock import file_lock
 from ticket_system.lib.terminal_parent_guard import terminal_parent_hint
 from ticket_system.lib.sibling_predecessor_guard import check_sibling_predecessors
@@ -175,26 +176,73 @@ def _execute_set_relation_field_remove(
     return [id_str for id_str in current_list if id_str not in referenced_ids]
 
 
+def _ticket_loader_for(version: str):
+    """票號 -> 票或 None；以票號自身的版本前綴載入，跨版本的環不在版本邊界斷開。"""
+    return lambda tid: load_ticket(resolve_reference_version(version, tid), tid)
+
+
 def _find_blocked_by_cycle(version: str, target_id: str, new_value: list[str]):
-    """以新的 blockedBy 值檢查是否成環，回傳環路清單或 None。
+    """以新的 blockedBy 值檢查是否成環（含父子等待），回傳環路文字或 None。"""
+    return find_wait_cycle(target_id, new_value, _ticket_loader_for(version))
 
-    重用 CycleDetector.has_cycle（與 create 的 blockedBy 驗證同一演算法）。
-    依賴逐票載入：目標票用待寫入的 new_value，其餘票以自身 ID 的版本前綴
-    （resolve_reference_version）載入，跨版本的環因此不會在版本邊界斷開。
-    載入不到的票視為無依賴（存在性已由 Step 2 檢查）。
-    """
-    from ticket_system.lib.cycle_detector import CycleDetector
 
-    def get_dependencies(ticket_id: str) -> list[str]:
-        if ticket_id == target_id:
-            return list(new_value)
-        ticket = load_ticket(resolve_reference_version(version, ticket_id), ticket_id)
-        if not ticket:
-            return []
-        return _normalize_ticket_id_list(ticket.get("blockedBy", []))
+def _reject_set_blocked_by(action: str, errno: str, hint: str) -> int:
+    print(format_error(ErrorEnvelope(
+        component="set-blocked-by", action=action, errno=errno, hint=hint,
+    )))
+    return 1
 
-    has_cycle, cycle_path = CycleDetector.has_cycle(target_id, get_dependencies)
-    return cycle_path if has_cycle else None
+
+def _removed_ids(current_list: list[str], new_value: list[str]) -> list[str]:
+    """寫入後不再存在的相異項目，保持原順序。"""
+    return list(dict.fromkeys(i for i in current_list if i not in new_value))
+
+
+def _check_blocked_by_removal(
+    args: argparse.Namespace,
+    current_list: list[str],
+    new_value: list[str],
+    referenced_ids: list[str],
+) -> int:
+    """防護：--remove 超額移除、未確認的清空。通過回傳 0。"""
+    removed = _removed_ids(current_list, new_value)
+    unchanged_note = f"{args.ticket_id} 的 blockedBy 未修改"
+    if getattr(args, "remove", False) and len(removed) > len(set(referenced_ids)):
+        return _reject_set_blocked_by(
+            "validate_remove", "BLOCKED_BY_REMOVE_MISMATCH",
+            f"實際會移除的項目多於指定項目：{', '.join(removed)}；{unchanged_note}",
+        )
+    if removed and not new_value and not getattr(args, "confirm_empty", False):
+        return _reject_set_blocked_by(
+            "validate_empty", "BLOCKED_BY_EMPTY_UNCONFIRMED",
+            f"會清空既有依賴：{', '.join(current_list)}。"
+            f"確認清空請加 --confirm-empty；{unchanged_note}",
+        )
+    return 0
+
+
+def _check_blocked_by_write(
+    version: str, target_ticket: dict, target_id: str, new_value: list[str]
+) -> int:
+    """覆寫與 --add 的寫入前檢查：祖先依賴、循環、兄弟前驅數。通過回傳 0。"""
+    unchanged_note = f"{target_id} 的 blockedBy 未修改"
+    hint = ancestor_hint(
+        target_id, new_value, _ticket_loader_for(version), unchanged_note
+    )
+    if hint:
+        return _reject_set_blocked_by("validate_ancestor", "BLOCKED_BY_ANCESTOR", hint)
+    cycle = _find_blocked_by_cycle(version, target_id, new_value)
+    if cycle:
+        return _reject_set_blocked_by(
+            "validate_cycle", "BLOCKED_BY_CYCLE",
+            f"設定依賴會產生循環：{cycle}；{unchanged_note}",
+        )
+    if _reject_multi_sibling(
+        version, target_id, new_value, target_ticket.get("parent_id"),
+        "set-blocked-by", unchanged_note,
+    ):
+        return 1
+    return 0
 
 
 def _reject_multi_sibling(
@@ -302,23 +350,14 @@ def _execute_set_relation_field(
         else:
             new_value = _execute_set_relation_field_replace(referenced_ids)
 
-        # Step 4.5：blockedBy 寫入前循環偵測（--remove 只會拆環，不檢查）
-        if field_name == "blockedBy" and not is_remove_mode:
-            cycle_path = _find_blocked_by_cycle(version, target_id, new_value)
-            if cycle_path:
-                print(format_error(ErrorEnvelope(
-                    component="set-blocked-by",
-                    action="validate_cycle",
-                    errno="BLOCKED_BY_CYCLE",
-                    hint=(
-                        f"設定依賴會產生循環：{' → '.join(cycle_path)}；"
-                        f"{target_id} 的 blockedBy 未修改"
-                    ),
-                )))
+        # Step 4.5：blockedBy 寫入前檢查（--remove 只會拆環，只檢查移除量與清空）
+        if field_name == "blockedBy":
+            if not is_remove_mode and _check_blocked_by_write(
+                version, target_ticket, target_id, new_value
+            ):
                 return 1
-            if _reject_multi_sibling(
-                version, target_id, new_value, target_ticket.get("parent_id"),
-                "set-blocked-by", f"{target_id} 的 blockedBy 未修改",
+            if _check_blocked_by_removal(
+                args, current_list, new_value, referenced_ids
             ):
                 return 1
 
@@ -343,6 +382,9 @@ def _execute_set_relation_field(
         print(f"  新值：{', '.join(new_value)}")
     else:
         print(f"  新值：（空）")
+    removed = _removed_ids(current_list, new_value)
+    if field_name == "blockedBy" and removed:
+        print(f"  移除：{', '.join(removed)}")
 
     if field_name == "blockedBy" and not is_remove_mode:
         hint_blocked_by_ana(version, referenced_ids, target_id)

@@ -31,10 +31,10 @@
 **使用方式**：
 ```bash
 # 查看糾正歷史
-python .claude/hooks/archived/agent_dispatch_recovery.py history 10
+uv run --no-project .claude/hooks/archived/agent_dispatch_recovery.py history 10
 
 # 查看統計資訊
-python .claude/hooks/archived/agent_dispatch_recovery.py stats
+uv run --no-project .claude/hooks/archived/agent_dispatch_recovery.py stats
 ```
 
 ### 測試套件

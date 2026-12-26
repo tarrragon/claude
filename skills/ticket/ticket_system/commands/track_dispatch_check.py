@@ -41,7 +41,7 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 # dispatch-active.json 屬跨 agent 協調狀態，root 解析改用
 # get_ticket_state_root()（非 get_project_root()）——linked worktree 內
@@ -244,7 +244,6 @@ _RELEASE_REFUSAL_MESSAGES = {
     "not_found": "找不到 agent_handle 或 agent_id 為 {key} 的派發條目",
     "other_session": "{key} 的派發條目屬其他 session，只能釋放本 session 的條目",
     "ambiguous": "本 session 有多筆條目符合 {key}，請改用 agent_id 指定",
-    "has_ticket": "{key} 的派發條目綁定票 {ticket}，請在該票完成時以 `ticket track complete` 清除",
     "isolated": (
         "{key} 為 isolation=worktree 派發，isolated-subagent-main-write-guard 依此條目"
         "判定隔離代理人身分，不可釋放"
@@ -271,65 +270,189 @@ def _log_release(message: str) -> None:
         logger.info(message)
 
 
-def _execute_release(key: str, dispatch_file: Path) -> int:
-    """`--release <key>`：釋放本 session 的無票派發條目。
-
-    Returns:
-        0: 已釋放；1: 拒絕（條目保留）；2: 狀態檔讀取或格式錯誤、session_id 取不到。
-    """
+def _prepare_release(dispatch_file: Path) -> Optional[Tuple[Any, str]]:
+    """釋放前檢查。回傳 (dispatch_tracker, session_id)；不可釋放時寫 stderr 回傳 None。"""
     if dispatch_file.exists():
         try:
             data = json.loads(dispatch_file.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as e:
             sys.stderr.write(f"[FAIL] dispatch-active.json 無法讀取，不釋放: {e}\n")
-            return 2
+            return None
         if not isinstance(data, dict) or not isinstance(data.get("dispatches"), list):
             sys.stderr.write("[FAIL] dispatch-active.json 結構不符，不釋放\n")
-            return 2
+            return None
 
     session_id = _resolve_session_id()
     if not session_id:
         sys.stderr.write("[FAIL] 取不到目前 session_id，無法確認條目歸屬，不釋放\n")
-        return 2
+        return None
 
     dispatch_tracker = _load_dispatch_tracker()
     if dispatch_tracker is None:
         sys.stderr.write("[FAIL] dispatch_tracker 模組不可用，不釋放\n")
+        return None
+    return dispatch_tracker, session_id
+
+
+def _log_released_entry(entry: Dict[str, Any], session_id: str) -> None:
+    _log_release(
+        "[dispatch-check --release] 已釋放："
+        f"agent={entry.get('agent_description', '(unknown)')} "
+        f"agent_handle={entry.get('agent_handle') or '(empty)'} "
+        f"agent_id={entry.get('agent_id') or '(empty)'} "
+        f"ticket={entry.get('ticket_id') or '(no ticket)'} session_id={session_id}"
+    )
+
+
+def _warn_uncommitted_files(entries: List[Dict[str, Any]]) -> None:
+    """列出已釋放綁票條目的宣告檔案中仍有未提交變更者（只提醒，不影響結束碼）。"""
+    from ticket_system.commands.track_activity import _path_matches, list_dirty_files
+
+    declared = [
+        str(path).split("::", 1)[0]  # 條目的 files 可能帶 ::read／::write 後綴
+        for entry in entries
+        if entry.get("ticket_id")
+        for path in entry.get("files") or []
+    ]
+    if not declared:
+        return
+    uncommitted = [
+        dirty
+        for dirty in list_dirty_files(cwd=str(get_ticket_state_root()))
+        if any(_path_matches(dirty, path) for path in declared)
+    ]
+    if uncommitted:
+        print(
+            "[WARN] 已釋放條目的宣告檔案有未提交變更，守衛不再以這些條目保護它們："
+            + ", ".join(uncommitted)
+        )
+
+
+def _execute_release(key: str, dispatch_file: Path) -> int:
+    """`--release <key>`：釋放本 session 回合已結束的單一派發條目。
+
+    Returns:
+        0: 已釋放；1: 拒絕（條目保留）；2: 狀態檔讀取或格式錯誤、session_id 取不到。
+    """
+    prepared = _prepare_release(dispatch_file)
+    if prepared is None:
         return 2
+    dispatch_tracker, session_id = prepared
 
     status, entries = dispatch_tracker.release_dispatch(
         get_ticket_state_root(), key, session_id
     )
     if status == dispatch_tracker.RELEASE_OK:
-        entry = entries[0]
-        _log_release(
-            "[dispatch-check --release] 已釋放："
-            f"agent={entry.get('agent_description', '(unknown)')} "
-            f"agent_handle={entry.get('agent_handle') or '(empty)'} "
-            f"agent_id={entry.get('agent_id') or '(empty)'} session_id={session_id}"
-        )
+        _log_released_entry(entries[0], session_id)
         print(
             f"[OK] 已釋放 {key} 的派發條目；之後以 SendMessage 恢復該代理人時會重新登記"
         )
         print(f"[WARN] {_RELEASE_BACKGROUND_WARNING}")
+        _warn_uncommitted_files(entries)
         return 0
 
-    ticket = entries[0].get("ticket_id", "") if entries else ""
     template = _RELEASE_REFUSAL_MESSAGES.get(status, "釋放失敗（{key}）：" + status)
-    print(f"[REFUSED] {template.format(key=key, ticket=ticket)}")
+    print(f"[REFUSED] {template.format(key=key)}")
     return 1
+
+
+def _execute_release_ticket(ticket_id: str, dispatch_file: Path) -> int:
+    """`--release-ticket <ticket_id>`：釋放本 session 該票所有回合已結束的條目。
+
+    Returns:
+        0: 至少釋放一筆；1: 沒有釋放任何一筆（無該票條目或全部保留）；
+        2: 同 `_execute_release`。
+    """
+    prepared = _prepare_release(dispatch_file)
+    if prepared is None:
+        return 2
+    dispatch_tracker, session_id = prepared
+
+    released, kept = dispatch_tracker.release_ticket_dispatches(
+        get_ticket_state_root(), ticket_id, session_id
+    )
+    if not released and not kept:
+        print(f"[REFUSED] 找不到票 {ticket_id} 的派發條目")
+        return 1
+    for entry in released:
+        _log_released_entry(entry, session_id)
+        print(f"[OK] 已釋放 {entry.get('agent_description', '(unknown)')}")
+    for status, entry in kept:
+        name = entry.get("agent_description", "(unknown)")
+        print(f"[KEPT] {_RELEASE_REFUSAL_MESSAGES[status].format(key=name)}")
+    if not released:
+        return 1
+    print("[INFO] 之後以 SendMessage 恢復已釋放的代理人時會重新登記")
+    print(f"[WARN] {_RELEASE_BACKGROUND_WARNING}")
+    _warn_uncommitted_files(released)
+    return 0
+
+
+def _release_idle_entry(
+    dispatch_tracker: Any, entry: Dict[str, Any], session_id: str
+) -> bool:
+    """釋放單筆無票條目並印出 [OK] 或 [KEPT]（附理由）；回傳是否已釋放。"""
+    name = entry.get("agent_description", "(unknown)")
+    agent_id = entry.get("agent_id")
+    if not agent_id:
+        print(f"[KEPT] {name} 沒有 agent_id，無法指定條目")
+        return False
+    status, hits = dispatch_tracker.release_dispatch(
+        get_ticket_state_root(), agent_id, session_id
+    )
+    if status != dispatch_tracker.RELEASE_OK:
+        template = _RELEASE_REFUSAL_MESSAGES.get(status, "釋放失敗（{key}）：" + status)
+        print(f"[KEPT] {template.format(key=name)}")
+        return False
+    _log_released_entry(hits[0], session_id)
+    print(f"[OK] 已釋放 {name}")
+    return True
+
+
+def _execute_release_idle(dispatch_file: Path) -> int:
+    """`--release-idle`：逐筆釋放本 session 沒有票號的閒置條目。
+
+    回合是否結束、是否隔離派發由 `release_dispatch` 判定，此處不另寫一份。
+
+    Returns:
+        0: 已逐筆處理（含沒有可釋放者）；2: 同 `_execute_release`。
+    """
+    prepared = _prepare_release(dispatch_file)
+    if prepared is None:
+        return 2
+    dispatch_tracker, session_id = prepared
+
+    candidates = [
+        entry
+        for entry in dispatch_tracker.get_active_dispatches(get_ticket_state_root())
+        if isinstance(entry, dict)
+        and entry.get("session_id") == session_id
+        and not entry.get("ticket_id")
+    ]
+    if not candidates:
+        print("[INFO] 本 session 沒有無票的派發條目")
+        return 0
+
+    released = [
+        _release_idle_entry(dispatch_tracker, entry, session_id) for entry in candidates
+    ]
+    if any(released):
+        print("[INFO] 之後以 SendMessage 恢復已釋放的代理人時會重新登記")
+        print(f"[WARN] {_RELEASE_BACKGROUND_WARNING}")
+    return 0
 
 
 def execute_dispatch_check(args: argparse.Namespace) -> int:
     """執行 dispatch-check 命令。
 
     `--prune`：清理「[STALE] 且 session 不存在」的條目後再評估活躍派發。
-    `--release <key>`：釋放本 session 的無票派發條目（見 `_execute_release`），
-    不做活躍派發評估。
+    `--release <key>`／`--release-ticket <ticket_id>`：釋放本 session 回合已結束的
+    派發條目（見 `_execute_release`、`_execute_release_ticket`），不做活躍派發評估。
+    `--release-idle`：批次釋放本 session 無票的閒置條目（見 `_execute_release_idle`）。
 
     Returns:
         0: 無活躍派發（含清理後歸零）；1: 有活躍派發；2: IO/格式錯誤。
-        `--release` 的結束碼見 `_execute_release`。
+        三個釋放旗標的結束碼見對應函式。
     """
 
     dispatch_file = get_ticket_state_root() / _DISPATCH_ACTIVE_RELPATH
@@ -337,6 +460,11 @@ def execute_dispatch_check(args: argparse.Namespace) -> int:
     release_key = getattr(args, "release", None)
     if release_key:
         return _execute_release(release_key, dispatch_file)
+    release_ticket = getattr(args, "release_ticket", None)
+    if release_ticket:
+        return _execute_release_ticket(release_ticket, dispatch_file)
+    if getattr(args, "release_idle", False):
+        return _execute_release_idle(dispatch_file)
 
     if not dispatch_file.exists():
         print("[PASS] 無活躍派發，可繼續")
@@ -442,16 +570,35 @@ def register_dispatch_check(
             "寫入 .claude/hook-logs/dispatch-check-prune/（3-F M-6）"
         ),
     )
-    p.add_argument(
+    release_group = p.add_mutually_exclusive_group()
+    release_group.add_argument(
         "--release",
         metavar="AGENT_HANDLE_OR_ID",
         default=None,
         help=(
-            "明示放棄恢復某個本 session 的無票代理人：移除其派發條目並留下釋放紀錄；"
+            "明示放棄恢復某個本 session 的代理人：移除其派發條目並留下釋放紀錄；"
             "之後以 SendMessage 恢復該代理人時條目會重新登記。"
-            "有票號條目請用 complete；isolation=worktree 與回合進行中的條目拒絕。"
+            "isolation=worktree 與回合進行中的條目拒絕。"
             "代理人仍有背景工作時，背景工作完成而恢復後，條目要等它第一次呼叫 Bash"
             "才重新登記；只用 Edit／Write 的期間守衛看不到它"
+        ),
+    )
+    release_group.add_argument(
+        "--release-ticket",
+        metavar="TICKET_ID",
+        default=None,
+        help=(
+            "一次釋放本 session 該票所有回合已結束的派發條目，判準與恢復方式同"
+            " --release；不符條件者保留並列出"
+        ),
+    )
+    release_group.add_argument(
+        "--release-idle",
+        action="store_true",
+        default=False,
+        help=(
+            "一次釋放本 session 所有沒有票號、回合已結束、非 isolation=worktree 的"
+            "派發條目，恢復方式同 --release；不符條件者保留並列出"
         ),
     )
     return p

@@ -2,13 +2,13 @@
 
 本檔是 `SKILL.md` 的依據：看板各區塊的資料來源、版面、狀態判定與讀取約定。調整看板或看板顯示異常時查閱。啟用、關閉與協調票來源見 `SKILL.md`。
 
-版面以線分組：最上方是「用戶待辦」群組，其下每條線一個可折疊群組，底部是「各 session」與「合併閘門最近紀錄」兩個同樣可折疊的區塊（見〈版面：以線分組的可折疊群組〉）。
+版面以線分組：最上方是摘要行與「用戶待辦」群組，其下每條線一個可折疊群組（沒有群組的待開線、請關閉線為固定列，見〈線的結論狀態〉），底部是「各 session」與「合併閘門最近紀錄」兩個同樣可折疊的區塊（見〈版面：以線分組的可折疊群組〉）。
 
 | 內容 | 資料來源（相對 repo root，另註明者除外） |
 |------|---------------------------|
 | 用戶待辦 | 協調票 Solution 段的用戶待辦行與完成行（U1），加上各線等用戶（U2，判定同 `line_status` 的等用戶段）；格式權威是 multi-session-orchestration 的 `references/line-continuity.md` §2〈用戶待辦〉，見〈版面〉 |
 | 線與佇列 | 協調票（協調票解析 CLI 回傳的現行協調票，見 SKILL.md〈協調票來源〉）的 Solution 段落（自 `## Solution` 起到下一個 `## ` 標題前）中的現行佇列行，每條線一個群組，依線號排序；線目標顯示在群組標題的第二行 |
-| 佇列票即時狀態 | 群組內佇列列的每個票號旁標 `〔status〕`，`→`（依序）與 `∥`（並行）原樣保留，票號後的註記接在狀態後；狀態只讀主 checkout（`git worktree list` 第一筆）的票檔 frontmatter，讀不到時標 `unknown`。不讀各 worktree 的票檔：ticket CLI 在 worktree 中也把票務寫回主 repo，worktree 內的票檔是分支開出當下的舊副本 |
+| 佇列票即時狀態 | 群組內佇列列的每個票號旁標 `〔status〕`，`→`（依序）與 `∥`（並行）原樣保留，票號後的註記接在狀態後；狀態只讀主 checkout（`git worktree list` 第一筆）的票檔 frontmatter，讀不到時標 `unknown`。找檔順序：先票號版號的目錄，再協調票的版本目錄（票搬到後續版本時票號不變）。不讀各 worktree 的票檔：ticket CLI 在 worktree 中也把票務寫回主 repo，worktree 內的票檔是分支開出當下的舊副本 |
 | 佇列票摘要 | 佇列細節（見〈版面〉）列出的 title，與狀態同一次讀取主 checkout 票檔 frontmatter 的 `title:`；讀不到時標 `（讀不到 title）` |
 | 派發中代理人 | 主 checkout 的 `.claude/dispatch-active.json` 的 `dispatches` 陣列，列在所屬線的群組內，見〈派發中代理人〉 |
 | 各 session | `~/.claude/sessions/*.json`（家目錄取自 `HOME`），見下節 |
@@ -17,9 +17,10 @@
 
 ## 版面：以線分組的可折疊群組
 
-每個群組（用戶待辦、線群組、其他、各 session、合併閘門）畫在一個圓角框線（`borderStyle="round"`）的 Box 內，框線左右共占 2 欄。框內先是標題，標題的第一行（標題列）是一個按鍵，按下（Pane 取得焦點後以 Enter 或點擊）即切換展開與收合；收合時框內只有標題，展開時標題之後接內容，內容縮排 2 欄。標題列一律為主題鍵 `suggestion` 色的粗體，與內容各行的狀態色區分；主題鍵的實際顏色隨 Claude Code 主題變化（深色主題為淺藍、淺色主題為較深的藍），不用 ANSI 藍是因為它在黑底終端機上不明顯。
+每個群組（用戶待辦、線群組、其他、各 session、合併閘門）畫在一個圓角框線（`borderStyle="round"`）的 Box 內，框線左右共占 2 欄。框內先是標題，標題的第一行（標題列）是一個按鍵，按下（Pane 取得焦點後以 Enter 或點擊）即切換展開與收合；收合時框內只有標題，展開時標題之後接內容，內容縮排 2 欄。標題列一律為主題鍵 `suggestion` 色的粗體（線群組的結論狀態方括號除外，見下），與內容各行的狀態色區分；主題鍵的實際顏色隨 Claude Code 主題變化（深色主題為淺藍、淺色主題為較深的藍），不用 ANSI 藍是因為它在黑底終端機上不明顯。
 
-- **用戶待辦**：畫在更新時間之下、所有提示行與線群組之上，標題只有一行 `▾ 用戶待辦（N）`，預設展開。內容每項一行，U1 在前、U2 在後：
+- **摘要行**：畫在更新時間之下、用戶待辦群組之上，內容與規則見〈頂端摘要行〉
+- **用戶待辦**：畫在摘要行（沒有摘要行時為更新時間）之下、所有提示行與線群組之上，標題只有一行 `▾ 用戶待辦（N）`，預設展開。內容每項一行，U1 在前、U2 在後：
 
   ```text
   <事項>｜<鍵>                      U1，不帶鍵的待辦行寫「主控」
@@ -30,10 +31,10 @@
   - U1 依各鍵最後一次寫入待辦行的順序；同一個鍵以最後一行為準，最後一行是完成行就不列。U2 依線號，各線內依 S1、S3、S2
   - S2（session 停下來等用戶）為要人處理的洋紅粗體，其他各行不上色
   - 沒有任何一項時不畫群組，只畫一行淡色的 `用戶待辦：無`（session 狀態讀不到時為 `用戶待辦：無（session 狀態讀不到，S2 未判）`）；協調票讀不到時不畫（判不出有沒有待辦，由「解析失敗」提示說明）
-- **線群組的標題**分三行，不以 `｜` 分隔，收合時 `▾` 改為 `▸`；沒有目標或沒有活動計數時省略該行。session 狀態的判定見〈各 session 狀態〉最後一點：
+- **線群組的標題**分三行，不以 `｜` 分隔，收合時 `▾` 改為 `▸`；沒有目標或沒有活動計數時省略該行。方括號是線的結論狀態（不是 session 的 busy、idle），判定、文字與顏色見〈線的結論狀態〉：
 
   ```text
-  ▾ L<n> <session 名稱>［<session 狀態>］[［收線寫法］|［佇列無票號］][［閒置無進度 <n> 分］][［待 compact］|［待 clear］][［/compact 後已恢復 HH:MM］]
+  ▾ L<n> <session 名稱或（未標 session）>［<結論文字>］[［收線寫法］|［佇列無票號］][［閒置無進度 <n> 分］][［待 compact］|［待 clear］][［/compact 後已恢復 HH:MM］]
   目標：<目標>
   <活動計數>
   ```
@@ -41,7 +42,8 @@
   - `［收線寫法］`：票序為附說明的收線寫法（如 `（無）（全數終態）`、`無（…）`，`lanes.ts` 的 `endedForm` 為 with-note，經 `Lane.ended` 帶到看板）時標示，與 `line_status` 的過期項「收線寫法」同一類；標此標示時不再標［佇列無票號］
   - `［佇列無票號］`：現行佇列行的票序不含任何票號時標示：只有非票號文字（如寫錯的收線記號 `（結束了）`、說明文字 `等主控通知`），或票序為空（冒號後空白、只有 `→`、`∥`）。這類線沒有佇列列，沒有此標示時看板上只剩標題列、看不出佇列寫錯。判定為 `lanes.ts` 的 `isQueueWithoutTicket`，與 `line_status` 的過期項「佇列無票號」同一個函式；含票號的票序（含票號夾說明文字）不標
   - `［閒置無進度 <n> 分］`：線停擺的訊號，`<n>` 為閒置分鐘數（無條件捨去）。以下全部成立才標：不是附說明的收線寫法；佇列行有 session 名稱且該 session 存活；session 的 `status` 為 `idle` 且有 `statusUpdatedAt`；`讀取時間 - statusUpdatedAt` 超過門檻；佇列有未 completed 的票；沒有任何等用戶項（S1、S2、S3，與「用戶待辦」群組同一個函式）；佇列內未 completed 的票都沒有等候標記（`**等候**：`，判讀見 `multi-session-orchestration` 的 `line-continuity.md` §2〈等候〉）。busy 中的線不判：`statusUpdatedAt` 只在狀態轉換時更新，busy 期間停在轉入 busy 的時間（實測 2026-12-04）。判定為 `waiting.ts` 的 `laneIdleNoProgress`，與 `line_status` 的過期項「閒置無進度」同一個函式；門檻預設 30 分鐘，可由 `multi-session.json` 的 `idleNoProgressMinutes` 覆寫（SKILL.md〈閒置無進度門檻（選用設定）〉），與協調票同一輪讀取（`readers.ts` 的 `readLanes`，帶在 `LanesResult.idleThresholdMinutes`）
-  - `［閒置無進度 <n> 分］` 之後的標記與徽章見〈context 用量〉的〈線標題的標記與徽章〉；皆無時標題列只到 `［狀態］`
+  - `［閒置無進度 <n> 分］` 之後的標記與徽章見〈context 用量〉的〈線標題的標記與徽章〉；皆無時標題列只到 `［<結論文字>］`
+  - 方括號與結論文字依結論狀態上色並粗體，標題列其餘文字維持 `suggestion` 色粗體
 - **活動計數**：依序為 `N 派發中`、`N 閘門`、`等你處理`、`N 排隊`，只列不為零的項目，以 ` · ` 分隔。各項與展開後的內容一一對應：
   - `派發中`：群組內派發列的數目
   - `閘門`：階段為 `閘門` 的派發列，加上閘門票列（佇列中某張票的 `feat/<票號>` 分支正持有合併閘門；同組已有該票標閘門的派發列時不重複列，同樣以完整票號比對，沒有票號的派發不參與）
@@ -78,6 +80,54 @@
 - 提示行排在用戶待辦之下、線群組之上：協調票讀不到（「解析失敗」）或沒有現行佇列行（「協調票尚無現行佇列行」）、派發紀錄讀不到或格式錯誤、session 狀態讀取失敗、目前沒有派發中的代理人
 - 群組多到超出 Pane 高度時 Pane 可捲動；fullscreen 且夠寬時 Pane 停靠在側邊
 
+## 線的結論狀態
+
+每條線有一個結論狀態，回答佇列做完沒、現在等誰、收線了沒。判定、文字與摘要行只在 `hooks/verdict.ts` 實作一份，看板與 `line_status` 共用；顏色在 `hooks/statusColor.ts`。結論由協調票、佇列票與 session 狀態推得，線不需要手寫標記。
+
+**線的集合**：有現行佇列行的線；加上沒有現行佇列行、但有未清除的目標行或未配對開線待辦的線號（session 狀態讀不到時不列後一類）。
+
+**用語**：
+
+| 詞 | 定義 |
+|----|------|
+| 終態 | 票為 `completed` 或 `closed`；讀不到（`unknown` 或查無）當作未終態 |
+| 收線 | 最後一行票序為收線記號（`endedForm` 非 null，含附說明的寫法） |
+| 存活 | 行內 session 名稱在本 repo 存活的 session 中 |
+| 待辦鍵 | 以 `L<n>-` 開頭即屬該線，線號比對到連字號為止；`L<n>-開線`、`L<n>-開線-<序>` 為開線待辦，`L<n>-關閉`、`L<n>-關閉-<序>` 為關閉待辦，其他以 `L<n>-` 開頭者為該線的一般待辦；不以 `L<n>-` 開頭與不帶鍵的待辦不屬任何線 |
+
+**八種狀態**（依序判定，先命中者為準）：
+
+| 序 | 文字 | 條件 | 顏色 |
+|----|------|------|------|
+| 1 | `待開線・請開 session` | session 狀態讀得到，且符合其一：(a) 沒有現行佇列行；(b) 有現行佇列行、未收線、佇列有未終態的票，且行內沒寫名稱或名稱不存活 | `magenta` |
+| 2 | `已收線・請關閉` | session 狀態讀得到、收線、行內名稱存活，且該名稱不是任何未收線的線的行內名稱 | `magenta` |
+| 3 | `已收線` | 收線的其餘情形（含 session 狀態讀不到） | `gray` |
+| 4 | `等你：<事由>`，多項時 `等你：<第一項事由>（另 <N> 項）` | 有等用戶項（S1、S3、S2），或有未配對、屬該線且不是開線待辦的用戶待辦；事由順序為等用戶項在前、用戶待辦在後 | `magenta` |
+| 5 | `等主控：<事項>`，沒有事項時 `等主控` | 佇列中未終態的票有等候標記，對象為主控 | `yellow` |
+| 6 | `停擺` | 閒置無進度成立（`laneIdleNoProgress`），且佇列有未終態的票 | `red` |
+| 7 | `佇列做完・待收線` | 佇列有票號且全部終態 | `yellow` |
+| 8 | `進行中 <已終態張數>／<票號張數>` | 其餘（含等候對象是他線）；只讀最後一行佇列行，票號去重，不顯示百分比 | `green` |
+
+- 未收線、行內名稱存活而開線待辦未寫完成行時，該待辦不使該線判為 1 或 4
+- session 狀態讀不到時不判 1、2，未收線的線照 4 至 8 判
+- 看板上的事由與事項超過 20 個字元時取前 20 個字元加 `…`；`line_status` 印全文
+
+**沒有群組的線**：
+
+- 狀態 1 且沒有現行佇列行：與線群組同樣框線、不可展開，第一行 `L<n>（未開）［待開線・請開 session］`，有目標時第二行 `目標：<目標>`
+- 整段為收線記號且狀態 2：同樣框線、不可展開，只有一行 `L<n> <session 名稱>［已收線・請關閉］`
+- 以上兩類與線群組一起依線號排序。附說明的收線寫法照畫成線群組，結論為 2 或 3
+- 整段為收線記號且狀態 3：在所有線之後、「其他」群組之前畫一行淡色 `已收線（<N>）：L<a>、L<b>…`（`truncate-end`）；沒有這種線時不畫
+
+### 頂端摘要行
+
+`要你動手：` 之後依序接 `開 <a> 個 session`（狀態 1 的線數）、`關閉 <b> 個 session`（狀態 2）、`等你 <c> 條線`（狀態 4）、`其他待辦 <d> 件`，以「 · 」分隔，只列不為零的項，`magenta` 粗體。
+
+- **其他待辦**是未配對待辦中沒有被前三項涵蓋者，每個待辦只計一次：開線待辦所屬線為狀態 1、關閉待辦所屬線為狀態 2、非開線待辦所屬線為狀態 4 時視為已涵蓋，其餘一律計入（含已收線的線的 `L<n>-compact`、session 已存活的開線待辦、不屬任何線的待辦）
+- 四項皆 0 且 session 狀態讀得到時不畫
+- session 狀態讀不到時：有項目則行尾接 `（session 狀態讀不到，開關 session 未判）`，沒有項目則整行為 `要你動手：session 狀態讀不到，開關 session 未判`
+- 協調票讀不到時不畫摘要行，也不畫〈線的結論狀態〉的固定列與已收線折行
+
 ## 各 session 狀態（`~/.claude/sessions/*.json`）
 
 Claude Code 為每個執行中的 session 寫一個 `<pid>.json`，含 `sessionId`、`name`、`cwd`、`status`（`busy`／`idle`，執行 shell 命令時為 `shell`，停下來等用戶時為 `waiting` 並附 `waitingFor`）、`statusUpdatedAt`（epoch 毫秒）與 `procStart`（行程啟動時間）。
@@ -88,9 +138,9 @@ Claude Code 為每個執行中的 session 寫一個 `<pid>.json`，含 `sessionI
   - `procStart` 是 UTC，格式同 `ps -o lstart`（如 `Mon Oct 19 09:09:02 2026`）；不帶 `TZ=UTC` 的 `ps` 輸出本機時間，無法逐字比對（2026-10-19 以 2.1.303 的真實 session 對照：UTC 輸出與 `procStart` 逐字相同，本機 CST 輸出晚 8 小時）。比對前兩者都去頭尾空白並壓縮連續空白
   - 無從比對時退回只看 exit code：狀態檔沒有 `procStart`、或任一方不符上述格式（例如 Claude Code 改了 `procStart` 的格式）。這時 pid 重複使用不會被辨識出來
   - `ps` 本身無法執行時視為存活
-- 排序：`waiting`、`busy` 與 `shell`（同組，組內依名稱）、`idle`，其他狀態值排最後；狀態一律原樣顯示。`waiting` 以洋紅粗體顯示（要人處理，見〈版面〉的五色狀態；黃色留給閘門）
+- 排序：`waiting`、`busy` 與 `shell`（同組，組內依名稱）、`idle`，其他狀態值排最後；狀態一律原樣顯示。`waiting` 以洋紅粗體顯示（要人處理，見〈版面〉的五色狀態；五色狀態中黃色留給閘門；線的結論狀態另有配色，見〈線的結論狀態〉）
 - 每列：`<name>｜<status>[：<waitingFor>]｜<距 statusUpdatedAt 的時間>[｜ctx <百分比>%（<距量測的時間>）]`，時間以最近一次讀取的時刻計。用量字尾見下方〈context 用量〉；沒有用量檔的 session 不加
-- 線群組標題列的 `［狀態］`：以協調票現行佇列行括號內的 session 名稱比對存活 session 的 `name`（同名多筆取最新一筆），比對不到標 `離線`；sessions 目錄讀不到時標 `狀態不明`
+- 線的結論狀態以協調票現行佇列行括號內的 session 名稱比對存活 session 的 `name`（同名多筆取最新一筆）判定存活；線群組標題列不顯示 session 的 `status`（見〈線的結論狀態〉）
 
 這是 Claude Code 的內部檔案，官方沒有文件承諾格式。Claude Code 升版後除了〈驗證〉的指令，還要以真實的 sessions 目錄對照一次（檔案欄位、status 值，以及 `procStart` 是否仍與 `TZ=UTC ps -p <pid> -o lstart=` 逐字相同）。
 
@@ -110,11 +160,11 @@ Claude Code 為每個執行中的 session 寫一個 `<pid>.json`，含 `sessionI
   | 收線或不屬於任何線 | 不判定 | 不判定 |
 
   門檻依據：583 盤點的兩次實際 compact 在 45% 與 33%；主控長駐，compact 屬例外處理
-- **線標題的標記與徽章**（`laneContextLabel`）：線群組標題列 `［狀態］` 之後依序接：
-  - 標記：判定為待 compact 標 `［待 compact］`、待 clear 標 `［待 clear］`。以佇列行括號內的 session 名稱找存活 session（同〈各 session 狀態〉的比對），再以其 `sessionId` 取用量檔；名稱為「主控」套主控門檻，其他套一般線門檻。「持有 in_progress 票」指該線佇列中有票在主 checkout 為 `in_progress`。收線的線不在看板上，不會被標
+- **線標題的標記與徽章**（`laneContextLabel`）：線群組標題列的結論狀態與佇列、閒置標示之後依序接：
+  - 標記：判定為待 compact 標 `［待 compact］`、待 clear 標 `［待 clear］`。以佇列行括號內的 session 名稱找存活 session（同〈各 session 狀態〉的比對），再以其 `sessionId` 取用量檔；名稱為「主控」套主控門檻，其他套一般線門檻。「持有 in_progress 票」指該線佇列中有票在主 checkout 為 `in_progress`。收線的線不判定，不會被標
   - 恢復開工徽章：用量檔的 `phase` 為 `resumed` 且距今不超過 10 分鐘（`RESUME_BADGE_MS`，含 10 分鐘）時標 `［/<compact|clear> 後已恢復 HH:MM］`，時間為進入 resumed 的本機時間；`compacted`（compact 完成但尚未開工）不標。徽章讓主控在恢復開工通知之外，回頭看板時仍看得到哪條線剛恢復
   - 沒有 session 名稱、session 不存活、沒有用量檔、用量缺席（compact 後下一次回應前）時都不標
-- **`line_status` 的 context 段**（`laneContextStatus`）：未收線的線在依據之後接 `｜<context 段>`，標記與徽章取 `laneContextLabel`（與線標題同一份），另加 `phase` 段（不受徽章 10 分鐘限制）。與看板不同，沒有用量檔明寫 `ctx 無用量檔`，用量檔存在但解析不成立寫 `ctx 用量檔解析失敗：<原因>`（`usageReaders.ts` 的 `readContextUsageStates` 回傳原因；看板只取成立的記錄）。各寫法的判讀與主控接續動作見 `multi-session-orchestration` 的 `references/line-continuity.md` §3〈context 段的判讀〉
+- **`line_status` 的 context 段**（`laneContextStatus`）：未收線的線在依據之後接 `｜<context 段>`，該行順序為 `L<n>（名稱）：<結論文字>｜<接續狀態>｜<依據>｜<context 段>`；標記與徽章取 `laneContextLabel`（與線標題同一份），另加 `phase` 段（不受徽章 10 分鐘限制）。與看板不同，沒有用量檔明寫 `ctx 無用量檔`，用量檔存在但解析不成立寫 `ctx 用量檔解析失敗：<原因>`（`usageReaders.ts` 的 `readContextUsageStates` 回傳原因；看板只取成立的記錄）。各寫法的判讀與主控接續動作見 `multi-session-orchestration` 的 `references/line-continuity.md` §3〈context 段的判讀〉
 - **清理**：每個 session 在 `session.end`（任何 reason）刪自己的用量檔，`/clear` 刪的是舊 id 的檔；看板每小時掃一次 context 目錄，刪除 mtime 超過 24 小時且不屬於存活 session 的檔。刪除前檢查路徑直接位於 context 目錄下、檔名符合 `[A-Za-z0-9_-]+\.json`，不符就不刪（`isDeletableUsagePath`）。`$.fs` 沒有刪除操作，以 `rm -f` 刪除
 
 ## 派發中代理人（`.claude/dispatch-active.json`）
@@ -160,11 +210,11 @@ Claude Code 為每個執行中的 session 寫一個 `<pid>.json`，含 `sessionI
 
 - 行首即 `**L`，n 必須是數字；清單項（`- **L7 …`）、表格內、以反引號引用範本的說明行都不算
 - 同一條線有多行時只取最後一行，較早的行是歷史，其票號不出現在看板
-- 最後一行的票序整段寫 `（無）` 或 `（結束）` 表示這條線結束，看板不顯示該線；收線記號後面再接說明（如 `（無）— 說明`、`無（…）`）不算收線，看板照常顯示並在標題列標 `［收線寫法］`，`line_status` 列為過期項「收線寫法」（判定在 `lanes.ts` 的 `endedForm`，看板與工具共用）
+- 最後一行的票序整段寫 `（無）` 或 `（結束）` 表示這條線結束，看板不畫該線的群組（請關閉的固定列與已收線折行見〈線的結論狀態〉）；附說明的收線寫法（收線記號後面再接說明，如 `（無）— 說明`、`無（…）`）結論狀態仍判為收線（2 或 3），看板照畫線群組並標 `［收線寫法］`，`line_status` 列為過期項「收線寫法」（判定在 `lanes.ts` 的 `endedForm`，看板與工具共用）
 - 最後一行的票序不是收線記號、也不含任何票號（如 `（結束了）`、`等主控通知`，或票序為空）時不當成收線；看板該線沒有佇列列（`layout.ts` 的 `queueRowSegments` 沒有票號即不畫），標題列標 `［佇列無票號］`，`line_status` 列為過期項「佇列無票號」（兩端同一個判定：`lanes.ts` 的 `isQueueWithoutTicket`，輸入為 `parseQueue` 的 token）
 - 括號內的 session 名稱原樣顯示；行內沒寫時顯示「（未標 session）」
 
-畫面能分辨兩種空狀態：「協調票尚無現行佇列行」（票檔讀得到但 Solution 內沒有任何現行佇列行）與「解析失敗」（票檔讀不到）。
+畫面能分辨兩種空狀態：「協調票尚無現行佇列行」（票檔讀得到但 Solution 內沒有任何現行佇列行；全部線都收線時仍有現行佇列行，不印）與「解析失敗」（票檔讀不到）。
 
 ### 線目標行（由主控寫在協調票）
 
@@ -174,7 +224,7 @@ Claude Code 為每個執行中的 session 寫一個 `<pid>.json`，含 `sessionI
 
 - 判定與現行佇列行相同：同樣只掃 Solution，行首即 `**L`、n 為數字；清單項、表格內、以反引號引用範本的行不算
 - 同一條線有多行時只取最後一行；最後一行寫 `（無）` 或留空表示清除，該線不顯示目標；清除後再寫新的目標行即恢復顯示
-- 目標只顯示在有現行佇列行的線上，為該線群組標題的第二行：`目標：<目標>`；沒有現行佇列行或已結束的線，目標行不顯示
+- 目標顯示在線群組標題的第二行 `目標：<目標>`，以及沒有現行佇列行的待開線固定列第二行；已收線的固定列與折行不顯示目標
 
 ## line_status 工具（模型可呼叫）
 
@@ -186,6 +236,7 @@ plugin 在 `session.start` 以 `$.tool.register` 註冊 `mcp__line-board__line_s
 | 可見範圍 | plugin 載入的 session 都看得到，代理人 session 也看得到（實測 2026-10-31，Explore 代理人可呼叫）。工具唯讀、無副作用，不限只給主控 |
 | 讀取 | 每次呼叫都重讀，不取 Pane 的 snapshot：Pane 只在設定成立時定時刷新，且最多落後一個刷新間隔 |
 | 失敗 | 協調票 0 張、多張或解析失敗、協調票檔或 session 讀不到時回傳說明原因的文字，不 deny，模型才讀得到「為何判不出」 |
+| 結論狀態 | 標題行之後印與看板同一個摘要行（不顯示時不印）；未收線各線一行含結論文字，沒有佇列行的待開線各一行 `L<n>：待開線・請開 session｜目標：<目標>`（沒有目標時不接目標段），依線號排序；狀態 2 的線各一行，印在 `已收線：` 行之前，`已收線：` 只列狀態 3。判定與看板同一個 `laneVerdicts` |
 | 等用戶 | 票面標記（S1）在 `readers.ts` 讀佇列票 status 的同一次讀檔中解析（`TicketStatus.waiting`），看板與工具共用該讀取；判定在 `waiting.ts`，`line_status` 的輸出在 `continuity.ts`。訊號定義的權威是 `line-continuity.md` §2〈等用戶〉 |
 | 閒置無進度 | 等候標記與等用戶標記同一次讀檔解析（`TicketStatus.holding`）；過期項的判定取看板線標題同一個函式（`waiting.ts` 的 `laneIdleNoProgress`），判定時間取 `lineStatusReport` 的選用輸入 `nowMs`（工具每次呼叫取 `$.clock.now()`），未提供時不判。輸出 `- L<n> 閒置無進度：session idle 已 <n> 分鐘（門檻 <m> 分鐘），佇列仍有 <k> 張未完成的票，且沒有等用戶或等候標記` |
 | 來源紀錄 | 合併各 checkout 的 `.claude/hook-logs/session-source-diagnostic/diagnostic.log`（worktree 內啟動的 session 寫入該 worktree 的檔），同一 sessionId 取時間最晚的一筆 |
@@ -203,20 +254,21 @@ plugin 在 `session.start` 以 `$.tool.register` 註冊 `mcp__line-board__line_s
 | `hooks/resumeFlow.ts` | 恢復開工通知的流程：持有判定狀態（`pendingResume`、`lastResumed`，跨 `/clear` 保留）、寫 phase → `session.send` 給主控（開關 `IS_RESUME_NOTICE_SEND_ENABLED`）→ 寫送出紀錄檔 |
 | `hooks/readers.ts` | 一輪 snapshot 所需各項的讀取：專案設定、checkout 清單、協調票與閒置無進度門檻、票檔 status 與 title、session 狀態檔與 pid 存活、派發紀錄、合併閘門紀錄；讀檔與命令一律經 `$`，各項失敗只影響該項 |
 | `hooks/usageReaders.ts` | context 用量檔的讀取與清理：存活 session 的用量檔讀取（含解析失敗原因，供 `line_status`）、孤兒用量檔掃除、單檔刪除前的路徑檢查與 `rm -f`（`session.end` 經 `usageWriter.ts` 也走這裡） |
-| `hooks/lanesView.tsx` | 線群組的繪製（標題三行、派發列、閘門票列，各依五色狀態上色；佇列列與佇列細節由 `queueView.tsx` 繪製後排在其後）與各群組共用的可折疊外框（框線、主題鍵 `suggestion` 色粗體標題列、內容）；設定提示的繪製 |
+| `hooks/verdict.ts` | 線的結論狀態判定、結論文字、摘要件數與摘要行文字（看板與 `line_status` 共用） |
+| `hooks/lanesView.tsx` | 待開線與請關閉的固定列、已收線折行；線群組的繪製（標題三行、派發列、閘門票列，各依五色狀態上色；佇列列與佇列細節由 `queueView.tsx` 繪製後排在其後）與各群組共用的可折疊外框（框線、主題鍵 `suggestion` 色粗體標題列、內容）；設定提示的繪製 |
 | `hooks/queueView.tsx` | 線群組內的佇列列與佇列細節（細節按鍵、逐張的短票號／狀態／title），兩者共用的佇列票上色（`queueColorOf`）；細節的展開狀態鍵 `laneDetailId`。`Elements`、`ToggleGroup` 只以 `import type` 取自 `lanesView.tsx`，兩檔之間沒有執行期循環匯入 |
 | `hooks/dispatchView.tsx` | 由 snapshot 推出派發列，以及派發紀錄讀取失敗等提示行 |
 | `hooks/{sessions,mergeGate}View.tsx` | 底部兩區塊的內容：各 session、合併閘門最近紀錄 |
-| `hooks/userTodosView.tsx` | 用戶待辦群組的繪製：以 `waiting.ts` 判 U2、`userTodos.ts` 組成各行，S2 洋紅粗體；沒有任何一項時為一行「用戶待辦：無」 |
+| `hooks/userTodosView.tsx` | 頂端摘要行與用戶待辦群組的繪製：以 `waiting.ts` 判 U2、`userTodos.ts` 組成各行，S2 洋紅粗體；沒有任何一項時為一行「用戶待辦：無」 |
 | 各 `*View.tsx` 共通 | 元素（`Box`、`Text`、`Button`，型別 `Elements`）由 register.tsx 以 `$.ui.resolve(e)` 取得後經 `boardPane.tsx` 傳入；各區塊的繪製函式以元素與 snapshot（`ReadyBoard`）為參數 |
 | `hooks/parse.ts` | 純函式的匯出彙總：register.tsx、boardPane.tsx、usageWriter.ts、resumeFlow.ts、readers.ts、usageReaders.ts 與各 `*View.tsx` 只從這裡取用，本身不含實作 |
 | `hooks/shared.ts` | 各 domain 共用：專案設定解析、票號前綴與票檔位置、frontmatter 狀態與 title 解析、checkout 路徑判定、距今時間、本機時間格式 |
 | `hooks/lanes.ts` | 線與佇列：現行佇列行與線目標行解析（每線取最後一行）、票序拆分與格式化 |
-| `hooks/sessions.ts` | 各 session：狀態檔篩選／解析／排序、pid 存活比對（procStart）、本 repo 判定、線列 session 狀態 |
+| `hooks/sessions.ts` | 各 session：狀態檔篩選／解析／排序、pid 存活比對（procStart）、本 repo 判定、依名稱找 session |
 | `hooks/mergeGate.ts` | 合併閘門：紀錄篩選與欄位解析、短分支名、閘門持有者判定、結果顏色 |
 | `hooks/dispatch.ts` | 派發中代理人：派發紀錄解析、流程階段推導、派發列；審查類代理人清單 `REVIEW_AGENTS` |
 | `hooks/layout.ts` | 版面：以線分組、活動計數、預設展開、手動切換的展開狀態、群組標題列與內容各行的顯示文字、佇列列的分段（供逐票上色） |
-| `hooks/statusColor.ts` | 五色狀態：派發階段、佇列票與 session 狀態歸成哪一種狀態，以及各狀態的顏色 |
+| `hooks/statusColor.ts` | 五色狀態：派發階段、佇列票與 session 狀態歸成哪一種狀態，以及各狀態的顏色；線結論狀態的顏色 |
 | `hooks/continuity.ts` | 各線接續狀態：SessionStart 來源紀錄解析、每條線的接續狀態判定、過期偵測、`line_status` 的輸出文字（判讀規則唯一實作；等用戶段與閒置無進度取 `waiting.ts`） |
 | `hooks/waiting.ts` | 等用戶偵測：S1 票面標記解析、S2 session 等待中、S3 佇列行註記，各線的等用戶項（看板 U2 與 `line_status` 共用同一函式）；等候標記解析、閒置無進度判定（看板線標題與 `line_status` 過期項共用 `laneIdleNoProgress`）與門檻設定解析；票檔原文組成佇列票狀態（`ticketStatusOf`） |
 | `hooks/userTodos.ts` | 用戶待辦：協調票的待辦行與完成行配對（U1）、用戶待辦群組各行的顯示文字（U1 + U2） |

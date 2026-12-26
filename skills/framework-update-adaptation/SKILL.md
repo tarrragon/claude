@@ -2,7 +2,7 @@
 name: framework-update-adaptation
 description: "Aligns a consumer project after a framework sync-pull: reads the last-adapted version, lists the delta, classifies each item with judgment questions, files tickets per class. Triggers: 框架更新適應, sync-pull 後, 框架 delta, 本地特化被覆寫, 上游廢除."
 metadata:
-  version: 1.1.1
+  version: 1.1.2
 ---
 
 # 框架更新適應
@@ -83,7 +83,7 @@ git diff --name-status "$A" "$B" -- .claude/
 git log --format='%h %s' "$A..$B" -- .claude/ | grep -v '^[0-9a-f]* chore(sync)'   # 期間本專案自己的 commit
 ```
 
-A 或 B 為空時，代表本地沒有寫入該版號的紀錄，改向用戶確認起點。最後一條列出的 commit 是本專案自己的變更，它們碰到的檔案要從清單剔除（`git show --name-only <hash>` 查）。這條過濾依賴 sync-pull 的 commit 規範：pull 的 commit 訊息以 `chore(sync)` 開頭。本專案若沒照這個規範寫，先用 `git log --format='%h %s' "$A..$B" -- .claude/VERSION` 找出 pull 的 commit，再人工剔除。本專案就是框架主控方時，期間的 commit 全是自己的，本地 git 分不出上游 delta，只能用 canonical 的兩個來源。
+A 或 B 為空時，代表本地沒有寫入該版號的紀錄，改向用戶確認起點。最後一條列出的 commit 是本專案自己的變更，它們碰到的檔案要從清單剔除（`git show --name-only <hash>` 查；合併 commit 要帶 `-m --first-parent`，否則不列檔案）。這條過濾依賴 sync-pull 的 commit 規範：pull 的 commit 訊息以 `chore(sync)` 開頭。本專案若沒照這個規範寫，先用 `git log --format='%h %s' "$A..$B" -- .claude/VERSION` 找出 pull 的 commit，再人工剔除。本專案就是框架主控方時，期間的 commit 全是自己的，本地 git 分不出上游 delta，只能用 canonical 的兩個來源。
 
 ### Step 3：逐項分類
 

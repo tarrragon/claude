@@ -83,8 +83,47 @@ export type ContextUsageRecord = {
   measuredAt: number
 }
 
+/** 線的結論狀態，依判定順序（verdict.ts，先命中者為準）。 */
+export type LaneVerdictKind =
+  | 'to-open'
+  | 'ended-close'
+  | 'ended'
+  | 'waiting-user'
+  | 'waiting-coordinator'
+  | 'stalled'
+  | 'done-unended'
+  | 'in-progress'
+
+/**
+ * 一條線的結論：reason 為事由（等你的第一項）或事項（等主控）全文，無則 null；extraReasons 為等你的其餘事由件數；
+ * done／total 為最後一行佇列行的已終態張數／票號張數（票號去重）；hasQueueLine 為協調票有沒有該線的現行佇列行。
+ */
+export type LaneVerdict = {
+  lane: number
+  session: string | null
+  goal: string | null
+  kind: LaneVerdictKind
+  reason: string | null
+  extraReasons: number
+  done: number
+  total: number
+  hasQueueLine: boolean
+}
+
+/** 頂端摘要行的件數：要開、要關的 session 數、等你的線數、其他待辦件數。 */
+export type UserActionSummary = { open: number; close: number; waiting: number; other: number; isSessionsReadable: boolean }
+
 /** line_status 工具的判讀結果：各線接續狀態（依線號）、過期項、等用戶（與過期項分列，等用戶不代表過期）。 */
-export type LineStatusReport = { lanes: LaneContinuity[]; stale: StaleItem[]; todos: UserTodo[]; waiting: WaitingItem[] }
+export type LineStatusReport = {
+  lanes: LaneContinuity[]
+  stale: StaleItem[]
+  todos: UserTodo[]
+  waiting: WaitingItem[]
+  /** 各線的結論狀態（含沒有佇列行的待開線），依線號。 */
+  verdicts: LaneVerdict[]
+  /** 頂端摘要行；不顯示時為 null。 */
+  summary: string | null
+}
 
 /**
  * 協調票解析 CLI（multi-session-orchestration 的 scripts/coordination_ticket.py --json）的讀取結果：
@@ -110,6 +149,8 @@ export type LanesResult =
       lines: LaneLine[]
       /** 仍待用戶處理的待辦（U1，parseUserTodos）。 */
       todos: UserTodo[]
+      /** 全部未清除的目標行（含沒有佇列行的線）；hot reload 前的舊 snapshot 沒有此欄，視同空。 */
+      goals?: { lane: number; goal: string }[]
       /**
        * 閒置無進度的門檻（分鐘，waiting.ts parseIdleThresholdMinutes）：與協調票同一輪讀取，看板與 line_status 都取這個值。
        * hot reload 前的舊 snapshot 沒有此欄（undefined），視同預設值。

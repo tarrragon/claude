@@ -1,7 +1,7 @@
 // 狀態配色：依「輪到誰處理」把佇列票、派發列與 session 歸成五種狀態，各狀態一色（用戶 UI 裁定，2026-10-20）。
 // 不碰 $（無檔案、無行程），讓 *.test.ts 能直接驗證；各 *View.tsx 經 parse.ts 取用後設在 Text 的 color。
 
-import type { DispatchStage } from '../types'
+import type { DispatchStage, LaneVerdictKind } from '../types'
 
 /**
  * 看板的五種狀態：待辦（pending，還沒開始）、進行中（in_progress 但沒有派發中的代理人，等子票或 PM 收尾）、
@@ -47,4 +47,20 @@ export function queueTicketState(status: string | undefined, stages: readonly Di
 /** session 的狀態：waiting（停下來等用戶）為要人處理，其他 status 回傳 null。 */
 export function sessionState(status: string): BoardState | null {
   return status === 'waiting' ? '要人處理' : null
+}
+
+/** 線的結論狀態依輪到誰上色：用戶洋紅、主控與待收線黃、停擺紅、進行中綠、收線灰。 */
+const VERDICT_COLORS: Readonly<Record<LaneVerdictKind, string>> = {
+  'to-open': 'magenta',
+  'ended-close': 'magenta',
+  ended: 'gray',
+  'waiting-user': 'magenta',
+  'waiting-coordinator': 'yellow',
+  stalled: 'red',
+  'done-unended': 'yellow',
+  'in-progress': 'green',
+}
+
+export function verdictColor(kind: LaneVerdictKind): string {
+  return VERDICT_COLORS[kind]
 }

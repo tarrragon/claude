@@ -2,7 +2,7 @@
 name: test-assertion-design
 description: "Assertion design judgment for flaky tests and async resource cleanup (Dart pack). Use when writing tests, reviewing assertions, diagnosing flaky or hanging tests, or judging timing/float/cache assertions. Do NOT use for API syntax or refactoring."
 metadata:
-  version: 1.10.1
+  version: 1.10.2
 ---
 
 # Test Assertion Design

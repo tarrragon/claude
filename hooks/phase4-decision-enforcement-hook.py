@@ -1246,20 +1246,47 @@ def main() -> int:
         sys.stderr.write("[phase4-decision-enforcement] 同鏈寫入偵測失敗，略過拆分提示: {}\n".format(exc))
         chain_written = set()
 
+    cli_takes_over = bool(chain_written) and _cli_takes_over(
+        command, input_data.get("cwd") or None, logger
+    )
+
     # 多 ID 寫法逐一判定；任一阻擋即 exit 2（其餘仍照常輸出）
     exit_code = 0
     for ticket_id, mode in targets:
         stale = mode == "residual_gate" and ticket_id in chain_written
-        if _check_ticket(ticket_id, mode, event_name, effort, logger, stale) == 2:
+        if _check_ticket(
+            ticket_id, mode, event_name, effort, logger, stale, stale and cli_takes_over
+        ) == 2:
             exit_code = 2
     return exit_code
 
 
-def _check_ticket(ticket_id, mode, event_name, effort, logger, chain_written=False) -> int:
-    """chain_written：同鏈在 complete 之前寫過本票正文，輸出須附拆分提示。"""
+def _cli_takes_over(command: str, session_dir: Optional[str], logger) -> bool:
+    """CLI 所在 checkout 是否會自行做結案檢查；匯入或判定失敗回 False（照舊阻擋）。"""
+    try:
+        from acceptance_checkers.completion_blockers import cli_enforces_blockers
+
+        return cli_enforces_blockers(command, session_dir)
+    except Exception as exc:  # noqa: BLE001 — 判不出來照舊阻擋
+        logger.warning("同鏈交接判定失敗，照舊阻擋: %s", exc, exc_info=True)
+        sys.stderr.write(
+            "[phase4-decision-enforcement] 同鏈交接判定失敗，照舊阻擋: {}\n".format(exc)
+        )
+        return False
+
+
+def _check_ticket(
+    ticket_id, mode, event_name, effort, logger, chain_written=False, cli_takes_over=False
+) -> int:
+    """chain_written：同鏈在 complete 之前寫過本票正文，輸出須附拆分提示。
+
+    cli_takes_over：技術債務一項交給 CLI 判定，不在此阻擋。
+    """
     if chain_written:
         logger.info("ticket=%s complete 前有同鏈正文寫入，附拆分提示", ticket_id)
-    rc = _scan_ticket(ticket_id, mode, event_name, effort, logger, chain_written)
+    rc = _scan_ticket(
+        ticket_id, mode, event_name, effort, logger, chain_written, cli_takes_over
+    )
     if rc is None:
         if chain_written:
             emit_hook_output(event_name or "PreToolUse", additional_context=CHAIN_WRITE_HINT)
@@ -1267,11 +1294,15 @@ def _check_ticket(ticket_id, mode, event_name, effort, logger, chain_written=Fal
     return rc
 
 
-def _with_hint(msg: str, chain_written: bool) -> str:
+def _with_hint(msg: str, chain_written: bool, note: str = "") -> str:
+    if note:
+        msg = note + "\n\n" + msg
     return msg + "\n\n" + CHAIN_WRITE_HINT if chain_written else msg
 
 
-def _scan_ticket(ticket_id, mode, event_name, effort, logger, chain_written) -> Optional[int]:
+def _scan_ticket(
+    ticket_id, mode, event_name, effort, logger, chain_written, cli_takes_over=False
+) -> Optional[int]:
     """對單一 (ticket_id, mode) 執行掃描與輸出，回傳 0 或 2。
 
     回傳 None：事件相符但未輸出任何訊息，呼叫端可補拆分提示。事件不符的
@@ -1319,9 +1350,15 @@ def _scan_ticket(ticket_id, mode, event_name, effort, logger, chain_written) -> 
         )
     )
 
+    handover_note = ""
     if mode == "residual_gate":
         debt = find_untracked_tech_debt(lines)
-        if debt:
+        if debt and cli_takes_over:
+            from acceptance_checkers.completion_blockers import CLI_HANDOVER_NOTE
+
+            handover_note = CLI_HANDOVER_NOTE
+            logger.info("ticket=%s %s（技術債務 hits=%d）", ticket_id, handover_note, len(debt))
+        elif debt:
             sys.stderr.write(
                 TECH_DEBT_UNFILED_MESSAGE.format(ticket_id=ticket_id) + "\n"
                 + "\n".join("  line {}: 「{}」".format(h.line_no, h.text) for h in debt) + "\n"
@@ -1336,7 +1373,10 @@ def _scan_ticket(ticket_id, mode, event_name, effort, logger, chain_written) -> 
         # 降為警告走 additionalContext，模型看得到，不受 effort 抑制。
         msg = format_block_message(ticket_id, blocked, exempted_hits)
         msg = "[PC-093 警告：complete 前不阻擋] 以下延後話術請建後續版本票或補豁免標記\n" + msg
-        emit_hook_output(event_name or "PreToolUse", additional_context=_with_hint(msg, chain_written))
+        emit_hook_output(
+            event_name or "PreToolUse",
+            additional_context=_with_hint(msg, chain_written, handover_note),
+        )
         logger.info("residual_gate blocked-class hits=%d 降為警告放行", len(blocked))
         return 0
 
@@ -1353,14 +1393,16 @@ def _scan_ticket(ticket_id, mode, event_name, effort, logger, chain_written) -> 
         if warned or info or markers:
             logger.info("effort=low，抑制 warn/info audit 輸出（warned=%d info=%d markers=%d）",
                         len(warned), len(info), len(markers))
-        return None
-
-    if warned or info or markers:
+    elif warned or info or markers:
         msg = format_warn_info_message(warned, info, markers)
         if msg:
             emit_hook_output(event_name or "PostToolUse",
-                             additional_context=_with_hint(msg, chain_written))
+                             additional_context=_with_hint(msg, chain_written, handover_note))
             return 0
+    if handover_note:
+        emit_hook_output(event_name or "PreToolUse",
+                         additional_context=_with_hint(handover_note, chain_written))
+        return 0
     return None
 
 

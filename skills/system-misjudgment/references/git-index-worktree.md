@@ -9,7 +9,7 @@
 | 實際機制 | hook 的 `git status` 或並行 session 的 git 操作 refresh index 時會短暫建立鎖，與你的操作競爭；唯讀命令也會觸發 |
 | 檢查方法 | 先重試一次；反覆失敗時 `ls -la .git/index.lock` 看建立時間，`ps -axo pid,etime,command \| grep "[g]it "` 看是否有 git 程序仍在跑 |
 | 正向對照 | 鎖檔存在期間，`ps` 能找到持鎖的 git 程序；找不到且鎖檔建立已久，才是殘留 |
-| 判讀標準 | 有活著的 git 程序 → 等待重試；無程序且鎖檔超過約 10 秒 → 殘留，才清除 |
+| 判讀標準 | 有活著的 git 程序 → 等待重試；無程序且鎖檔超過約 10 秒 → 殘留，由主線程清除，代理人停手回報 |
 | 來源 | `IMP-046` |
 
 ## GW-2 合併報 `Unable to write index`，被讀成合併已部分完成

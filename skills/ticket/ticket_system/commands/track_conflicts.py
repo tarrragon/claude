@@ -14,7 +14,10 @@ commit 超出宣告範圍，主導缺漏是「宣告實作檔、漏宣告伴生�
   3. 與 pm-registry 的 files 欄位交叉比對（僅採 FRESH session 宣告，STALE
      殘留 entry 排除），兩源不一致時 stderr 警告（issue #77 premortem 1：
      registry 與票面漂移需可觀測）
-  4. exit code 表達判定：0 無衝突 / 1 有衝突（registry 警告不影響 exit code）
+  4. exit code 表達判定：0 無衝突 / 1 有衝突 / 2 有指名的票未參與比對
+     （registry 警告不影響 exit code）
+  5. --for/--among 指名的票不受版本範圍限制，依票檔載入；查無此票、票檔
+     讀取失敗或狀態不參與比對時指名輸出，不得以「無衝突」呈現
 
 registry 讀取一律經 `.claude/lib/pm_registry` 的 `get_registry_paths` +
 `read_registry`，不重寫第三份讀取路徑（lazy import 經
@@ -28,7 +31,7 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ticket_system.commands.track_sessions import _build_rows
 from ticket_system.lib.claude_lib_loader import (
@@ -38,8 +41,10 @@ from ticket_system.lib.claude_lib_loader import (
 )
 from ticket_system.lib import file_contention
 from ticket_system.lib.command_tracking_messages import TrackMessages
+from ticket_system.lib.parser import YAMLParseError, parse_frontmatter
 from ticket_system.lib.paths import get_project_root
 from ticket_system.lib.ticket_loader import list_tickets
+from ticket_system.lib.ticket_ops import find_ticket_path_by_id
 from ticket_system.lib.version import get_active_versions
 
 FORMAT_TABLE = "table"
@@ -207,14 +212,96 @@ def _gather_tickets(
     return aggregated
 
 
+def _read_named_ticket(
+    ticket_id: str,
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """依票號讀票檔 frontmatter；回傳 (票, "") 或 (None, 未比對原因)。"""
+    try:
+        path = find_ticket_path_by_id(ticket_id)
+        if path is None:
+            return None, "查無此票"
+        frontmatter, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, YAMLParseError) as exc:
+        return None, f"票檔讀取失敗（{type(exc).__name__}）"
+    if not isinstance(frontmatter, dict) or not frontmatter:
+        return None, "票檔讀取失敗（沒有 frontmatter）"
+    return {**frontmatter, "id": ticket_id}, ""
+
+
+def _load_named(
+    ids: List[str], tickets: List[Dict[str, Any]]
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    """補載掃描範圍外的指名票，並挑出不參與比對者。
+
+    版本以票檔內容為準，不由票號推定。
+
+    Returns:
+        (補載的票, 未參與比對清單 [{id, reason}])
+    """
+    scanned = {t.get("id"): t for t in tickets}
+    added: List[Dict[str, Any]] = []
+    unresolved: List[Dict[str, str]] = []
+    for ticket_id in dict.fromkeys(ids):
+        ticket = scanned.get(ticket_id)
+        if ticket is not None and "_yaml_error" in ticket:
+            ticket = None  # 解析失敗的票沒有可用欄位，重讀以取得原因
+        is_outside = ticket is None
+        if is_outside:
+            ticket, reason = _read_named_ticket(ticket_id)
+            if ticket is None:
+                unresolved.append({"id": ticket_id, "reason": reason})
+                continue
+        status = ticket.get("status")
+        if status not in _CONFLICT_STATUSES:
+            reason = f"狀態為 {status}，只比對 pending 與 in_progress"
+            unresolved.append({"id": ticket_id, "reason": reason})
+        elif is_outside:
+            added.append(ticket)
+    return added, unresolved
+
+
+def _load_version_peers(
+    targets: List[Dict[str, Any]], tickets: List[Dict[str, Any]]
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    """載入 --for 指定票所屬版本的其他票（已在清單內的票號不重複）。
+
+    版本載入失敗時，指定票列為未比對（未與同版本的票比對）。
+    """
+    known = {t.get("id") for t in tickets + targets}
+    peers: List[Dict[str, Any]] = []
+    failed: List[Dict[str, str]] = []
+    for target in targets:
+        version = target.get("version")
+        if not version:
+            continue
+        try:
+            loaded = list_tickets(str(version)) or []
+        except (OSError, ValueError) as exc:
+            reason = f"版本 {version} 的票載入失敗（{type(exc).__name__}）"
+            failed.append({"id": target["id"], "reason": reason})
+            continue
+        for ticket in loaded:
+            if ticket.get("id") not in known:
+                known.add(ticket.get("id"))
+                peers.append(ticket)
+    return peers, failed
+
+
 # ---------------------------------------------------------------------------
 # 渲染
 # ---------------------------------------------------------------------------
 
-def _render_table(conflicts: List[Dict[str, Any]]) -> str:
+def _render_table(
+    conflicts: List[Dict[str, Any]], has_unresolved: bool = False
+) -> str:
     lines: List[str] = ["=== File Conflicts ==="]
     if not conflicts:
-        lines.append("（無衝突）")
+        # 有票未比對時字面不得含「無衝突」，避免被讀成可並行
+        lines.append(
+            "（已比對的票沒有同檔；另有票未比對，見 stderr）"
+            if has_unresolved
+            else "（無衝突）"
+        )
         return "\n".join(lines)
     for c in conflicts:
         tag = " [heuristic]" if c["heuristic_only"] else ""
@@ -256,8 +343,11 @@ def _drop_directory_level_hits(
 def _render_json(
     conflicts: List[Dict[str, Any]],
     contention: Optional[List[Dict[str, Any]]] = None,
+    unresolved: Optional[List[Dict[str, str]]] = None,
 ) -> str:
     payload: Dict[str, Any] = {"conflicts": conflicts}
+    if unresolved is not None:
+        payload["unresolved"] = unresolved
     if contention:
         payload["contention"] = contention
     return json.dumps(payload, ensure_ascii=False, indent=2)
@@ -273,6 +363,7 @@ def execute_conflicts(args: argparse.Namespace) -> int:
     Returns:
         0: 無衝突
         1: 偵測到衝突（registry 警告不影響此判定）
+        2: --for/--among 有指名的票未參與比對（其餘衝突照列，優先於 1）
     """
     fmt = getattr(args, "format", FORMAT_TABLE) or FORMAT_TABLE
     explicit_version = getattr(args, "version", None)
@@ -290,14 +381,21 @@ def execute_conflicts(args: argparse.Namespace) -> int:
     # 針對性模式改走 find_targeted_conflicts（O(k·n) 而非全量 O(n^2)），
     # 不再對全量結果事後過濾（原 _filter_for/_filter_among 已隨此變更移除，
     # 過濾邊界改由 compute_targeted_conflicts 的 both_sides 參數直接決定）。
+    unresolved: Optional[List[Dict[str, str]]] = None
     if among_arg:
-        among_ids = {i.strip() for i in among_arg.split(",") if i.strip()}
+        among_ids = [i.strip() for i in among_arg.split(",") if i.strip()]
+        added, unresolved = _load_named(among_ids, tickets)
+        tickets = tickets + added
         conflicts = find_targeted_conflicts(
-            tickets, among_ids, project_root, both_sides=True
+            tickets, set(among_ids), project_root, both_sides=True
         )
         if not include_heuristic:
             conflicts = _drop_directory_level_hits(conflicts, project_root)
     elif for_ticket:
+        added, unresolved = _load_named([for_ticket], tickets)
+        peers, failed = _load_version_peers(added, tickets)
+        unresolved += failed
+        tickets = tickets + added + peers
         conflicts = find_targeted_conflicts(
             tickets, {for_ticket}, project_root, both_sides=False
         )
@@ -321,12 +419,18 @@ def execute_conflicts(args: argparse.Namespace) -> int:
         conflicts, project_root, getattr(args, "since_days", None)
     )
     if fmt == FORMAT_JSON:
-        print(_render_json(conflicts, contention))
+        print(_render_json(conflicts, contention, unresolved))
     else:
-        print(_render_table(conflicts))
+        print(_render_table(conflicts, bool(unresolved)))
         for line in file_contention.render_contention_lines(contention):
             print(line)
 
+    for item in unresolved or []:
+        sys.stderr.write(
+            f"[track conflicts] {item['id']} 未比對：{item['reason']}\n"
+        )
+    if unresolved:
+        return 2
     return 1 if conflicts else 0
 
 
@@ -387,14 +491,20 @@ def register_conflicts(
         dest="for_ticket",
         default=None,
         metavar="TICKET_ID",
-        help="僅列出指定票與其他 pending/in_progress 票的衝突對（與 --among 互斥，--among 優先）",
+        help=(
+            "僅列出指定票與其他 pending/in_progress 票的衝突對（指定票不受版本"
+            "範圍限制；未能比對時結束碼 2；與 --among 互斥，--among 優先）"
+        ),
     )
     p.add_argument(
         "--among",
         dest="among_tickets",
         default=None,
         metavar="ID1,ID2,...",
-        help="僅比對指定票組彼此之間（逗號分隔，不含票組外的票）",
+        help=(
+            "僅比對指定票組彼此之間（逗號分隔，不含票組外的票；不受版本範圍"
+            "限制；有票未能比對時結束碼 2）"
+        ),
     )
     p.add_argument(
         "--since-days",

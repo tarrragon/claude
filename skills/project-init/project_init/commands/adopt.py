@@ -5,12 +5,20 @@
 """
 
 import difflib
+import importlib.util
+import json
 import shutil
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import ModuleType
+
+import yaml
+
+# 與 sync-pull 共用的 sync-preserve.yaml 解析（.claude/lib/，非本套件，以檔案路徑載入）
+PRESERVE_MODULE_PATH = Path(__file__).resolve().parents[4] / "lib" / "sync_pull_preserve.py"
 
 EXIT_OK = 0
 EXIT_CONFLICT = 2
@@ -108,19 +116,36 @@ def _install(project_root: Path, framework_root: Path) -> None:
         shutil.copy2(framework_root / rel, target)
 
 
+def _load_preserve_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("_adopt_sync_pull_preserve", PRESERVE_MODULE_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _read_existing_preserve(preserve_file: Path) -> set[str]:
-    """讀既有 sync-preserve.yaml 的 preserve 清單（格式以 sync_pull_preserve 為準）."""
-    if not preserve_file.is_file():
-        return set()
-    lines = preserve_file.read_text(encoding="utf-8").splitlines()
-    return {
-        line.strip()[2:].strip()
-        for line in lines
-        if line.strip().startswith("- ")
-    }
+    """讀既有 sync-preserve.yaml 的 preserve 清單（解析與 sync-pull 共用）.
+
+    Raises:
+        OSError / ValueError / TypeError / yaml.YAMLError: 讀不到或解析不了。
+    """
+    entries = _load_preserve_module().load_preserve_list(preserve_file.parent)
+    if not all(isinstance(entry, str) for entry in entries):
+        raise ValueError(f"preserve 含非字串項目: {sorted(entries, key=repr)}")
+    return entries
 
 
-def _register_preserve(project_root: Path, custom: list[str]) -> list[str]:
+def _format_entry(entry: str) -> str:
+    """原樣寫入後讀得回同一字串就不加引號，否則以雙引號字串寫入."""
+    try:
+        if yaml.safe_load(f"- {entry}") == [entry]:
+            return entry
+    except (yaml.YAMLError, ValueError):
+        pass  # 不加引號就讀不了（含形似日期但數值不合法），落到下方加引號
+    return json.dumps(entry, ensure_ascii=False)
+
+
+def _register_preserve(project_root: Path, custom: list[str], existing: set[str]) -> list[str]:
     """把專案自訂檔（相對 .claude/）併入 sync-preserve.yaml，回傳本次登記的清單."""
     prefix = f"{CLAUDE_DIR}/"
     preserve_file = project_root / CLAUDE_DIR / PRESERVE_FILE_NAME
@@ -131,8 +156,8 @@ def _register_preserve(project_root: Path, custom: list[str]) -> list[str]:
     }
     if not new_entries:
         return []
-    merged = sorted(_read_existing_preserve(preserve_file) | new_entries)
-    body = "preserve:\n" + "".join(f"  - {entry}\n" for entry in merged)
+    merged = sorted(existing | new_entries)
+    body = "preserve:\n" + "".join(f"  - {_format_entry(entry)}\n" for entry in merged)
     preserve_file.write_text(body, encoding="utf-8")
     return sorted(new_entries)
 
@@ -141,7 +166,8 @@ def run_adopt(project_root: Path, source: str) -> int:
     """導入框架。
 
     Returns:
-        0 = 完成導入；2 = 有同名衝突或 settings 類同名檔而中止；1 = clone 失敗。
+        0 = 完成導入；2 = 有同名衝突或 settings 類同名檔而中止；
+        1 = clone 失敗，或既有 sync-preserve.yaml 無法解析。
     """
     with tempfile.TemporaryDirectory(prefix="project-init-adopt-") as tmp:
         framework_root = Path(tmp) / "framework"
@@ -151,8 +177,16 @@ def run_adopt(project_root: Path, source: str) -> int:
         _print_report(report, project_root, framework_root)
         if report.conflicts or report.settings:
             return EXIT_CONFLICT
+        try:
+            # 安裝前先讀：解析不了時不得寫入任何檔
+            existing = _read_existing_preserve(project_root / CLAUDE_DIR / PRESERVE_FILE_NAME)
+        except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+            sys.stderr.write(
+                f"[adopt] 無法解析 {CLAUDE_DIR}/{PRESERVE_FILE_NAME}：{exc}；未做任何變更\n"
+            )
+            return EXIT_ERROR
         _install(project_root, framework_root)
-        registered = _register_preserve(project_root, report.custom)
+        registered = _register_preserve(project_root, report.custom, existing)
         print(f"[adopt] 自訂檔留在原位並登記到 sync-preserve.yaml: {len(registered)}")
         for entry in registered:
             print(f"  {entry}")

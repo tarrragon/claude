@@ -98,3 +98,33 @@ def test_new_version_file_is_denied(tmp_path: Path) -> None:
     """pre 為空（新增檔案）不是版本 bump。"""
     findings = _run_on_main(_staged("pubspec.yaml", "", PUBSPEC_PRE), tmp_path)
     assert [f.severity for f in findings] == ["deny"]
+
+
+SKILL_INIT = ".claude/skills/x/pkg/__init__.py"
+INIT_PRE = '"""pkg."""\n__version__ = "1.0.0"\nNAME = "a"\n'
+
+
+def test_skill_dunder_version_only_is_allowed(tmp_path: Path) -> None:
+    post = INIT_PRE.replace('"1.0.0"', '"1.0.1"')
+    assert _run_on_main(_staged(SKILL_INIT, INIT_PRE, post), tmp_path) == []
+
+
+def test_skill_dunder_version_with_other_change_is_denied(tmp_path: Path) -> None:
+    post = INIT_PRE.replace('"1.0.0"', '"1.0.1"').replace('"a"', '"b"')
+    findings = _run_on_main(_staged(SKILL_INIT, INIT_PRE, post), tmp_path)
+    assert [f.severity for f in findings] == ["deny"]
+
+
+@pytest.mark.parametrize(
+    "rel_path",
+    [
+        "src/pkg/__init__.py",
+        ".claude/lib/__init__.py",
+        ".claude/hooks/pkg/__init__.py",
+    ],
+)
+def test_dunder_version_outside_skills_is_denied(tmp_path: Path, rel_path: str) -> None:
+    post = INIT_PRE.replace('"1.0.0"', '"1.0.1"')
+    findings = _run_on_main(_staged(rel_path, INIT_PRE, post), tmp_path)
+    assert [f.severity for f in findings] == ["deny"]
+    assert "worktree create" in findings[0].message

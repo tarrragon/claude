@@ -14,7 +14,81 @@
 空間複雜度：O(V)，用於遞迴棧和訪問追蹤
 """
 # 防止直接執行此模組
-from typing import Dict, List, Optional, Set, Any, Tuple
+import re
+from typing import Callable, Dict, List, Optional, Set, Any, Tuple
+
+from ticket_system.constants import TERMINAL_STATUSES
+
+LoadFn = Callable[[str], Optional[Dict[str, Any]]]
+
+# 子票 ID 的最後一段 `.N`；版本號的點後接 `-W`，不會命中
+_CHILD_SUFFIX = re.compile(r"\.\d+$")
+
+
+def _as_id_list(value: Any) -> List[str]:
+    if isinstance(value, str):
+        return [part.strip() for part in value.split(",") if part.strip()]
+    return list(value) if isinstance(value, list) else []
+
+
+def _parent_of(ticket_id: str, ticket: Optional[Dict[str, Any]]) -> Optional[str]:
+    """票檔存在時只看 parent_id（已移出父票者為空）；不存在（建票當下）才以前綴推定。"""
+    if ticket:
+        return ticket.get("parent_id")
+    if _CHILD_SUFFIX.search(ticket_id):
+        return _CHILD_SUFFIX.sub("", ticket_id)
+    return None
+
+
+def ancestor_ids(ticket_id: str, load_fn: LoadFn) -> List[str]:
+    """由近到遠回傳祖先票號。"""
+    ancestors: List[str] = []
+    parent = _parent_of(ticket_id, load_fn(ticket_id))
+    while parent and parent != ticket_id and parent not in ancestors:
+        ancestors.append(parent)
+        parent = (load_fn(parent) or {}).get("parent_id")
+    return ancestors
+
+
+def find_wait_cycle(
+    target_id: str, new_blocked_by: List[str], load_fn: LoadFn
+) -> Optional[str]:
+    """以寫入後的值找互相等待的環，回傳環路文字或 None。
+
+    等待邊為 blockedBy 加上未終態的 children（父票等子票完成）。
+    目標票尚未登記在父票 children 時仍視為其 child（建票當下）。
+    """
+    parents = ancestor_ids(target_id, load_fn)[:1]
+
+    def blockers(ticket_id: str) -> List[str]:
+        if ticket_id == target_id:
+            return list(new_blocked_by)
+        return _as_id_list((load_fn(ticket_id) or {}).get("blockedBy"))
+
+    def open_children(ticket_id: str) -> List[str]:
+        children = _as_id_list((load_fn(ticket_id) or {}).get("children"))
+        if ticket_id in parents and target_id not in children:
+            children.append(target_id)
+        return [
+            child for child in children
+            if (load_fn(child) or {}).get("status") not in TERMINAL_STATUSES
+        ]
+
+    has_cycle, path = CycleDetector.has_cycle(
+        target_id, lambda tid: blockers(tid) + open_children(tid)
+    )
+    return _format_wait_cycle(path, blockers) if has_cycle else None
+
+
+def _format_wait_cycle(
+    path: List[str], blockers: Callable[[str], List[str]]
+) -> str:
+    """環路文字；父票等子票的邊（不在 blockedBy 內）另行標示。"""
+    text = path[0]
+    for waiter, awaited in zip(path, path[1:]):
+        arrow = " → " if awaited in blockers(waiter) else " →（等子票）"
+        text += arrow + awaited
+    return text
 
 
 class CycleDetector:

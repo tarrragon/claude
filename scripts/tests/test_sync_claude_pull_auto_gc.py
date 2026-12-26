@@ -96,3 +96,57 @@ def test_error_message_distinguishes_network_and_corruption():
     bad = scp.BaseBlobReadError("a" * 40, "x", b"fatal: bad object " + b"b" * 40)
     assert "網路" in str(net) and "clone 損壞" not in str(net)
     assert "clone 損壞" in str(bad)
+
+
+def _fake_git(returncode: int, stderr: str):
+    def fake(args, cwd=None):
+        return subprocess.CompletedProcess(["git", *args], returncode, "", stderr)
+    return fake
+
+
+def test_disable_auto_gc_reports_config_failure(tmp_path, monkeypatch, capsys):
+    """git config 回非 0：每個鍵各寫一行 stderr（含鍵名與原因），不拋例外。"""
+    lib = sys.modules["lib.sync_pull_merge"]
+    monkeypatch.setattr(lib, "run_git", _fake_git(1, "fatal: boom\n"))
+    lib._disable_auto_gc(tmp_path)
+    assert capsys.readouterr().err == "".join(
+        f"[sync-pull] 無法關閉暫存 clone 的 {key}（fatal: boom）；"
+        "大量讀取時 clone 可能損壞，屆時依錯誤訊息處置\n"
+        for key in ("gc.auto", "maintenance.auto")
+    )
+
+
+def test_disable_auto_gc_is_silent_on_success(tmp_path, monkeypatch, capsys):
+    """對照：git config 成功時不寫任何 stderr。"""
+    lib = sys.modules["lib.sync_pull_merge"]
+    monkeypatch.setattr(lib, "run_git", _fake_git(0, ""))
+    lib._disable_auto_gc(tmp_path)
+    assert capsys.readouterr().err == ""
+
+
+def test_pending_base_error_reports_clone_corruption():
+    msg = str(scp.PendingBaseBlobReadError("a" * 40, "x", b"fatal: bad object abc"))
+    assert msg == (
+        f"無法讀取 pending base {'a' * 12} 的 x（fatal: bad object abc）；"
+        "判定為暫存 clone 損壞（非網路問題，單純重跑通常無效）；"
+        "處置：以 GIT_CONFIG_COUNT 等環境變數關閉 gc.auto 與 "
+        "maintenance.auto 後重跑 sync-pull（見 tarrragon/claude#143）；"
+        "本次未套用任何變更"
+    )
+
+
+@pytest.mark.parametrize("detail", [
+    "fatal: unable to access 'https://h/': Could not resolve host",
+    "fatal: remote error: upload-pack: not our ref abc",
+])
+def test_pending_base_error_keeps_network_or_rewrite_message(detail):
+    msg = str(scp.PendingBaseBlobReadError("a" * 40, "x", detail.encode()))
+    assert msg == (
+        f"無法讀取 pending base {'a' * 12} 的 x（{detail}）；"
+        "處置：網路或 remote 暫時不可達 -> 確認後重跑 sync-pull；"
+        "若 pending base 已不存在於上游（上游改寫歷史）-> 重跑仍會失敗，"
+        "且不要執行 --resolve-done（它會把不存在的 SHA 升為 base）："
+        "先確認同步範圍內已無衝突標記，再從 .claude/.sync-state.json 刪除 "
+        "pending_base_sha 與 pending_delta_files 兩個欄位後重跑，"
+        "本次以舊 base 合併；本次未套用任何變更"
+    )

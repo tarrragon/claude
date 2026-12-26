@@ -10,12 +10,26 @@ Unit tests for wrap-skill-yaml-consistency-hook.py
   - 使用 tmp_path 建立 fake project root + 各檔案內容變體
 """
 
+import ast
 import importlib.util
+import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+
+def _additional_context(stdout: str) -> str:
+    """解析 hook stdout 的 additionalContext；無輸出時返回空字串。"""
+    if not stdout.strip():
+        return ""
+    specific = json.loads(stdout)["hookSpecificOutput"]
+    assert specific["hookEventName"] == "PreToolUse"
+    assert "permissionDecision" not in specific
+    return specific.get("additionalContext", "")
 
 
 # ============================================================================
@@ -159,8 +173,10 @@ class TestMainDecision:
         )
         out = capsys.readouterr()
         assert code == 0
-        assert "AC3 Version 回退" in out.err
-        assert "映射檔" not in out.err
+        context = _additional_context(out.out)
+        assert "AC3 Version 回退" in context
+        assert "映射檔" not in context
+        assert "AC3 Version 回退" not in out.err
 
     def test_check_exception_allows(self, hook_module, tmp_path, capsys):
         code = self._run_main(
@@ -168,7 +184,9 @@ class TestMainDecision:
             check_exc=RuntimeError("boom"),
         )
         assert code == 0
-        assert "boom" in capsys.readouterr().err
+        out = capsys.readouterr()
+        assert "boom" in out.err
+        assert out.out == ""
 
     def test_unwatched_file_skips(self, hook_module, tmp_path):
         code = self._run_main(hook_module, tmp_path, "docs/other.md")
@@ -272,7 +290,7 @@ class TestTargetRoot:
         code = self._run(hook_module, monkeypatch, main_root,
                          wt / ".claude" / "config" / "wrap-triggers.yaml")
         assert code == 0
-        assert "AC3 Version 回退" in capsys.readouterr().err
+        assert "AC3 Version 回退" in _additional_context(capsys.readouterr().out)
 
     def test_main_checkout_file_behavior_unchanged(self, hook_module, tmp_path, monkeypatch, capsys):
         """反向對照：file_path 在主 checkout 時讀主 checkout（2.0.0 = HEAD），無警告。"""
@@ -280,7 +298,9 @@ class TestTargetRoot:
         code = self._run(hook_module, monkeypatch, main_root,
                          main_root / ".claude" / "config" / "wrap-triggers.yaml")
         assert code == 0
-        assert capsys.readouterr().err == ""
+        out = capsys.readouterr()
+        assert out.err == ""
+        assert out.out == ""
 
     def test_other_repo_file_falls_back_to_session_root(self, hook_module, tmp_path, monkeypatch, capsys):
         """跨 repo：file_path 在他 repo 時回退 session 根；他 repo 的 yaml 不被讀（main 無回退，無警告）。"""
@@ -293,4 +313,135 @@ class TestTargetRoot:
         code = self._run(hook_module, monkeypatch, main_root,
                          other / ".claude" / "config" / "wrap-triggers.yaml")
         assert code == 0
-        assert "AC3 Version 回退" not in capsys.readouterr().err
+        assert capsys.readouterr().out == ""
+
+
+# ============================================================================
+# 子行程端到端：與 settings.json 註冊命令同形（uv run --quiet），真實 git repo
+# ============================================================================
+
+YAML_REL = ".claude/config/wrap-triggers.yaml"
+SKILL_REL = ".claude/skills/wrap-decision/SKILL.md"
+SUBPROCESS_TIMEOUT_SECONDS = 60
+HEAD_YAML_VERSION = "1.2.0"
+HEAD_SKILL_VERSION = "2.3.0"
+NON_UTF8_BYTES = b"\xff\xfe\n"
+# -S 停用 site-packages，保證 pyyaml 不可匯入
+NO_SITE_COMMAND = [sys.executable, "-S"]
+REGISTERED_COMMAND = ["uv", "run", "--quiet"]
+
+
+def _yaml_bytes(version: str) -> bytes:
+    return f'version: "{version}"\n'.encode()
+
+
+def _skill_bytes(version: str) -> bytes:
+    return f"# SKILL\n\n**Version**: {version}\n".encode()
+
+
+def _run_subprocess(repo: Path, command: list, yaml_now: bytes, skill_now: bytes, target: str):
+    """建立 HEAD 版本的暫存 repo，覆寫工作區版本後以子行程執行 hook。"""
+    for rel, data in (
+        (YAML_REL, _yaml_bytes(HEAD_YAML_VERSION)),
+        (SKILL_REL, _skill_bytes(HEAD_SKILL_VERSION)),
+    ):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_bytes(data)
+    (repo / "CLAUDE.md").write_text("x\n", encoding="utf-8")
+    git = TestTargetRoot()._git
+    git(repo, "init", "-q")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "init")
+    (repo / YAML_REL).write_bytes(yaml_now)
+    (repo / SKILL_REL).write_bytes(skill_now)
+
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(repo))
+    env.pop("HOOK_TEST_ISOLATION", None)
+    payload = {"tool_name": "Edit", "tool_input": {"file_path": str(repo / target)}}
+    result = subprocess.run(
+        [*command, str(HOOK_PATH)],
+        input=json.dumps(payload), cwd=repo, env=env,
+        capture_output=True, text=True, timeout=SUBPROCESS_TIMEOUT_SECONDS,
+    )
+    # -s 執行時作為改前／改後對照紀錄
+    print(f"rc={result.returncode} stdout={result.stdout!r} stderr={result.stderr!r}")
+    for log in sorted(repo.glob(".claude/hook-logs/**/*.log")):
+        for line in log.read_text(encoding="utf-8").splitlines():
+            if "AC3" in line:
+                print(f"log[{log.relative_to(repo)}] {line}")
+    return result
+
+
+@pytest.mark.parametrize("command", [REGISTERED_COMMAND, NO_SITE_COMMAND], ids=["uv", "no-site"])
+class TestSubprocessOutput:
+    @pytest.mark.parametrize(
+        "yaml_version, skill_version, target, expected",
+        [
+            ("1.1.0", HEAD_SKILL_VERSION, YAML_REL, [(YAML_REL, "1.1.0", "1.2.0")]),
+            (HEAD_YAML_VERSION, "2.0.0", SKILL_REL, [(SKILL_REL, "2.0.0", "2.3.0")]),
+            ("1.1.0", "2.0.0", YAML_REL,
+             [(YAML_REL, "1.1.0", "1.2.0"), (SKILL_REL, "2.0.0", "2.3.0")]),
+        ],
+        ids=["yaml-regress", "skill-regress", "both-regress"],
+    )
+    def test_regress_reaches_model(
+        self, tmp_path, command, yaml_version, skill_version, target, expected
+    ):
+        result = _run_subprocess(
+            tmp_path.resolve(), command,
+            _yaml_bytes(yaml_version), _skill_bytes(skill_version), target,
+        )
+        assert result.returncode == 0
+        context = _additional_context(result.stdout)
+        lines = context.splitlines()
+        assert lines[0] == f"[WRAP Consistency] 偵測到 {len(expected)} 項一致性警告："
+        for line, (rel, current, head) in zip(lines[1:-1], expected):
+            assert line.startswith("  - AC3 Version 回退：")
+            assert rel in line and f"{current} < HEAD {head}" in line
+        assert lines[-1] == "[WRAP Consistency] 建議：修正 version 使其不低於 git HEAD。"
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize(
+        "yaml_now, skill_now, target",
+        [
+            (_yaml_bytes(HEAD_YAML_VERSION), _skill_bytes(HEAD_SKILL_VERSION), YAML_REL),
+            (_yaml_bytes("1.3.0"), _skill_bytes("2.4.0"), YAML_REL),
+            (_yaml_bytes("1.1.0"), _skill_bytes(HEAD_SKILL_VERSION), "CLAUDE.md"),
+        ],
+        ids=["same-version", "higher-version", "unwatched-file"],
+    )
+    def test_no_regress_is_silent(self, tmp_path, command, yaml_now, skill_now, target):
+        result = _run_subprocess(tmp_path.resolve(), command, yaml_now, skill_now, target)
+        assert result.returncode == 0
+        assert result.stdout == ""
+        assert result.stderr == ""
+
+    def test_check_exception_stays_on_stderr(self, tmp_path, command):
+        result = _run_subprocess(
+            tmp_path.resolve(), command,
+            NON_UTF8_BYTES, _skill_bytes(HEAD_SKILL_VERSION), YAML_REL,
+        )
+        assert result.returncode == 0
+        assert result.stdout == ""
+        assert "check_version_no_regress 例外（放行）" in result.stderr
+
+
+# ============================================================================
+# 相依宣告：無未使用的匯入、PEP 723 不含 pyyaml
+# ============================================================================
+
+class TestDeclaredDependencies:
+    def test_no_unused_imports(self):
+        tree = ast.parse(HOOK_PATH.read_text(encoding="utf-8"))
+        imported = {
+            (alias.asname or alias.name).split(".")[0]
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.Import, ast.ImportFrom))
+            for alias in node.names
+        }
+        used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        assert "re" in imported & used  # 正向對照：蒐集器確實看得到匯入與使用
+        assert imported - used == set()
+
+    def test_script_metadata_declares_no_dependencies(self):
+        assert "# dependencies = []" in HOOK_PATH.read_text(encoding="utf-8").splitlines()

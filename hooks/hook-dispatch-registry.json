@@ -1,5 +1,5 @@
 {
-  "_comment": "Bash 事件 hook 分派清單：新增 Bash 的 PreToolUse/PostToolUse hook 時在對應 group 的 hooks 加一項（path 自專案根；timeout 秒，缺省 60）。重型 hook 排最後。mcp__dart__run_tests 與不帶 matcher 的註冊不經分派器，維持在 settings.json。",
+  "_comment": "hook 分派清單：新增 Bash 的 PreToolUse/PostToolUse/PostToolUseFailure hook 或 UserPromptSubmit hook 時，在本檔對應 group 的 hooks 加一項（path 自專案根；timeout 秒，缺省 60）。重型 hook 排最後。不經分派器、維持在 settings.json 的只剩 mcp__dart__run_tests 與其他未列入本檔的事件。UserPromptSubmit 分組的 hook 要擋下訊息時，以結束碼 2 結束並把理由寫到 stderr；頂層 decision 欄位合併時不保留。",
   "groups": {
     "PreToolUse:Bash": {
       "budget": 380,
@@ -19,6 +19,10 @@
         },
         {
           "path": ".claude/skills/version-release/hooks/version-release-guard-hook.py"
+        },
+        {
+          "path": ".claude/skills/teaching-sync/hooks/blog-issue-write-guard-hook.py",
+          "timeout": 10
         },
         {
           "path": ".claude/skills/ticket/hooks/acceptance-gate-hook.py"
@@ -206,6 +210,59 @@
         },
         {
           "path": ".claude/skills/worktree/hooks/worktree-merge-reminder-hook.py",
+          "timeout": 30
+        }
+      ]
+    },
+    "UserPromptSubmit": {
+      "budget": 60,
+      "hooks": [
+        {
+          "path": ".claude/hooks/command-entrance-gate-hook.py",
+          "timeout": 30
+        },
+        {
+          "path": ".claude/hooks/prompt-submit-hook.py",
+          "timeout": 30
+        },
+        {
+          "path": ".claude/hooks/language-guard-hook.py",
+          "timeout": 30
+        },
+        {
+          "path": ".claude/skills/ticket/hooks/handoff-prompt-reminder-hook.py",
+          "timeout": 30
+        },
+        {
+          "path": ".claude/hooks/parallel-suggestion-hook.py",
+          "timeout": 30
+        },
+        {
+          "path": ".claude/hooks/dispatch-stall-reminder-hook.py",
+          "timeout": 30
+        },
+        {
+          "path": ".claude/hooks/process-skip-guard-hook.py",
+          "timeout": 30
+        },
+        {
+          "path": ".claude/hooks/dispatch-count-guard-hook.py",
+          "timeout": 30
+        },
+        {
+          "path": ".claude/hooks/auq-option-pattern-detector-hook.py",
+          "timeout": 30
+        },
+        {
+          "path": ".claude/skills/wrap-decision/hooks/wrap-decision-tripwire-hook.py",
+          "timeout": 30
+        },
+        {
+          "path": ".claude/hooks/session-registry-heartbeat-hook.py",
+          "timeout": 30
+        },
+        {
+          "path": ".claude/hooks/hook-nonblocking-error-relay-hook.py",
           "timeout": 30
         }
       ]

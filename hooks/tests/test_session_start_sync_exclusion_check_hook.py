@@ -12,7 +12,11 @@ Ticket：0.19.1-W1-031
 """
 
 import importlib.util
+import json
+import os
 from pathlib import Path
+
+import pytest
 
 
 HOOK_PATH = (
@@ -198,3 +202,76 @@ def test_drift_suggestion_for_nested_name_from_lib():
     section = load_hook_module().build_gitignore_drift_section([".skill-sync-base"])
     assert f"`{required_gitignore_entry('.skill-sync-base')}`" in section
     assert ".claude/**/.skill-sync-base" in section
+
+
+# ---------------------------------------------------------------------------
+# 9. 讀取或掃描失敗時通報「這次沒有完成檢查」
+# ---------------------------------------------------------------------------
+def _run_main(monkeypatch, capsys, project_root):
+    hook = load_hook_module()
+    monkeypatch.setattr(hook, "get_project_root", project_root)
+    monkeypatch.setattr(hook, "read_json_from_stdin", lambda logger: {})
+    monkeypatch.setattr(hook, "cleanup_expired", lambda *a, **k: 0)
+    rc = hook.main()
+    captured = capsys.readouterr()
+    return rc, json.loads(captured.out), captured.err
+
+
+def _clean_project(tmp_path: Path) -> Path:
+    from lib.sync_exclude_manifest import required_gitignore_entry
+    hook = load_hook_module()
+    (tmp_path / ".claude").mkdir()
+    _make_gitignore(tmp_path, "\n".join(
+        required_gitignore_entry(n) for n in sorted(hook.GITIGNORE_EXPECTED)) + "\n")
+    return tmp_path
+
+
+def _assert_unchecked(rc, output, err, item, error_type):
+    message = (
+        f"[sync-exclusion-check] 這次沒有完成檢查：{item}（{error_type}）。"
+        "這不代表沒有未排除的檔。"
+    )
+    assert rc == 0
+    assert message in err
+    assert output["hookSpecificOutput"]["additionalContext"].startswith(message)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root 不受權限位元限制")
+def test_unlistable_claude_dir_is_reported(tmp_path, monkeypatch, capsys):
+    root = _clean_project(tmp_path)
+    (root / ".claude").chmod(0o300)
+    try:
+        result = _run_main(monkeypatch, capsys, lambda: root)
+    finally:
+        (root / ".claude").chmod(0o755)
+    _assert_unchecked(*result, "掃描 .claude/ 根目錄", "PermissionError")
+
+
+def test_missing_claude_dir_is_reported(tmp_path, monkeypatch, capsys):
+    root = _clean_project(tmp_path)
+    (root / ".claude").rmdir()
+    result = _run_main(monkeypatch, capsys, lambda: root)
+    _assert_unchecked(*result, "掃描 .claude/ 根目錄", "NotADirectoryError")
+
+
+def test_non_utf8_gitignore_is_reported_before_warnings(tmp_path, monkeypatch, capsys):
+    root = _clean_project(tmp_path)
+    (root / ".gitignore").write_bytes(b"\xff\xfe")
+    (root / ".claude" / "unknown-state.json").write_text("{}", encoding="utf-8")
+    rc, output, err = _run_main(monkeypatch, capsys, lambda: root)
+    _assert_unchecked(rc, output, err, ".gitignore 交叉驗證", "UnicodeDecodeError")
+    assert "unknown-state.json" in output["hookSpecificOutput"]["additionalContext"]
+
+
+def test_project_root_failure_is_reported(monkeypatch, capsys):
+    def boom():
+        raise RuntimeError("no root")
+
+    result = _run_main(monkeypatch, capsys, boom)
+    _assert_unchecked(*result, "取得專案根目錄", "RuntimeError")
+
+
+def test_clean_project_output_unchanged(tmp_path, monkeypatch, capsys):
+    root = _clean_project(tmp_path)
+    rc, output, err = _run_main(monkeypatch, capsys, lambda: root)
+    assert (rc, output, err) == (0, {"suppressOutput": True}, "")

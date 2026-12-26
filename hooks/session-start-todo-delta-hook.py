@@ -17,25 +17,25 @@ SessionStart 事件觸發時，讀取本地 todo pending 登記檔（見
 訊號的產生或消滅——訊號完全由 `section_comment.py` 的寫入端
 （cmd_init／cmd_add／cmd_update）增量維護。
 
-退化行為（狀態遺失或損毀）：`pending_entries()` 回傳 None 時，本 hook
-**選擇全列沉默**而非全列重印。全列重印需要重建完整 baseline，即呼叫
-`todo --json`，違反本 hook 的成本前提（見上段）；沉默的代價是遺失期間
-新增的列不會被通報，直到下一次寫入端呼叫重新建立 pending 項目。這是
-成本約束下的必然選擇，非任意偏好——若日後通道重裁允許 SessionStart 路徑
-呼叫 `todo --json`，才有條件重新評估「全列重印」方向。
+退化行為（狀態遺失或損毀）：不重建 baseline、不全列重印（需呼叫
+`todo --json`，違反上段的成本前提），改以 stderr 與 additionalContext 說明
+「這次沒有完成檢查」，並附重建命令（`todo --rebuild-pending`，由使用者明示
+執行）。登記檔損毀一律通報；登記檔不存在只在 owned-issues 登記檔存在時
+通報（沒用過 framework-issue 的專案本來就沒有這個檔）。
 
 誤報定義：見 `todo_pending_registry` 模組 docstring「誤報定義」段——本
 登記檔可能落後於 canonical 真實狀態（繞過本 CLI 的直接編輯不會被偵測），
 這是已知限制，不是本 hook 的判定錯誤。
 
-失敗語意：fail-open。登記檔讀取失敗、任何例外，一律靜默略過
-（`suppressOutput: true`），僅寫入 hook-logs，不阻擋 session 啟動。
+失敗語意：fail-open，結束碼一律 0，不阻擋 session 啟動。登記檔讀取失敗、
+或登記檔模組存在但匯入失敗時通報「這次沒有完成檢查」；模組不存在（沒有
+安裝 framework-issue）時沉默。
 """
 
 import json
 import sys
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -51,6 +51,10 @@ from lib.hook_io import is_subagent_environment  # noqa: E402
 EXIT_SUCCESS = 0
 
 FRAMEWORK_ISSUE_SCRIPTS_DIR = ".claude/skills/framework-issue/scripts"
+REBUILD_HINT = (
+    f"重建命令：python3 {FRAMEWORK_ISSUE_SCRIPTS_DIR}/section_comment.py "
+    "todo --rebuild-pending"
+)
 
 # 同 session-start-issue-check-hook.py：只在真正的新 session 開始執行，
 # compact/clear 屬同一 session 內的 context 事件，非新 session。
@@ -62,19 +66,49 @@ def _suppressed_output() -> str:
     return json.dumps({"suppressOutput": True}, ensure_ascii=False)
 
 
-def _load_pending_entries(project_root: Path, logger):
-    """讀取 todo pending 登記檔，回傳項目清單；缺檔／損毀回傳 None（見
-    檔頭「退化行為」說明，呼叫端應據此選擇全列沉默）。"""
+def _context_output(context: str) -> str:
+    """帶 additionalContext 的 SessionStart JSON 輸出。"""
+    return json.dumps(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": context,
+            },
+            "suppressOutput": False,
+        },
+        ensure_ascii=False,
+    )
+
+
+def _unchecked_message(reason: str) -> str:
+    return f"[todo-delta] 這次沒有完成檢查：{reason}。這不代表沒有待處理列。"
+
+
+def _load_pending_entries(
+    project_root: Path, logger
+) -> Tuple[List[Dict], Optional[str]]:
+    """回傳 `(待處理項目, 未完成檢查訊息)`；訊息為 None 代表不需通報。"""
     scripts_dir = project_root / FRAMEWORK_ISSUE_SCRIPTS_DIR
     sys.path.insert(0, str(scripts_dir))
     try:
+        import owned_issues_registry  # noqa: PLC0415
         import todo_pending_registry  # noqa: PLC0415
-    except ImportError as exc:
-        logger.info("todo_pending_registry 模組載入失敗，退化為全列沉默: %s", exc)
-        return None
-    return todo_pending_registry.pending_entries(
-        project_root=get_shared_state_root(project_root)
-    )
+    except Exception as exc:  # noqa: BLE001 — SyntaxError 等同樣屬載入失敗
+        if not (scripts_dir / "todo_pending_registry.py").exists():
+            logger.info("未安裝 framework-issue，略過: %s", exc)
+            return [], None
+        logger.info("登記檔模組載入失敗: %s", exc)
+        return [], _unchecked_message(f"登記檔模組載入失敗（{type(exc).__name__}）")
+
+    state_root = get_shared_state_root(project_root)
+    status = todo_pending_registry.load_status(state_root)
+    if status == "ok":
+        return todo_pending_registry.pending_entries(state_root) or [], None
+    if status == "missing" and not owned_issues_registry.registry_path(project_root).exists():
+        logger.info("登記檔不存在且沒有擁有登記檔，略過")
+        return [], None
+    label = "不存在" if status == "missing" else "損毀"
+    return [], _unchecked_message(f"待處理登記檔{label}") + REBUILD_HINT
 
 
 def _build_context(entries: List[Dict]) -> str:
@@ -114,11 +148,12 @@ def main() -> int:
         return EXIT_SUCCESS
 
     project_root = get_project_root()
-    entries = _load_pending_entries(project_root, logger)
+    entries, unchecked = _load_pending_entries(project_root, logger)
 
-    if entries is None:
-        logger.info("登記檔缺失或損毀，退化為全列沉默（不重建 baseline，避免呼叫 todo --json）")
-        print(_suppressed_output())
+    if unchecked:
+        sys.stderr.write(unchecked + "\n")
+        logger.warning(unchecked)
+        print(_context_output(unchecked))
         return EXIT_SUCCESS
 
     if not entries:
@@ -127,16 +162,7 @@ def main() -> int:
         return EXIT_SUCCESS
 
     logger.info("待處理項目 %d 筆", len(entries))
-    print(json.dumps(
-        {
-            "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": _build_context(entries),
-            },
-            "suppressOutput": False,
-        },
-        ensure_ascii=False,
-    ))
+    print(_context_output(_build_context(entries)))
     return EXIT_SUCCESS
 
 

@@ -28,10 +28,36 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from lib import denial_hint
 from lib.hook_base import get_shared_state_root
 
 
 _VALID_EFFORT_LEVELS = ("low", "medium", "high")
+
+# 阻擋理由組裝失敗時的固定文字
+BLOCK_REASON_FALLBACK = "此命令被擋下，理由產生失敗，見 hook 日誌。不要換寫法重試。"
+
+
+def build_text_or_fallback(
+    builder: Callable[[], str],
+    fallback: str,
+    hook_name: str,
+    logger: Optional[logging.Logger],
+) -> str:
+    """回傳 builder()；拋例外時寫 stderr 與日誌並回傳 fallback。
+
+    用途限於「判定完成後」的文字組裝：組訊息的例外若往外拋，呼叫端的
+    fail-open 會把已判定的阻擋翻成放行（IMP-LLM-008）。不可用來包住判定。
+    """
+    try:
+        return builder()
+    except Exception as exc:
+        message = "[{}] 訊息組裝失敗，改用固定文字: {}: {}".format(
+            hook_name, type(exc).__name__, exc)
+        sys.stderr.write(message + "\n")
+        if logger is not None:
+            logger.error(message)
+        return fallback
 
 
 def read_hook_input() -> dict:
@@ -47,7 +73,9 @@ def read_hook_input() -> dict:
         tool_input = input_data.get("tool_input", {})
     """
     try:
-        return json.load(sys.stdin)
+        payload = json.load(sys.stdin)
+        denial_hint.note_event(payload)
+        return payload
     except json.JSONDecodeError:
         return {}
     except Exception:
@@ -80,7 +108,9 @@ def read_json_from_stdin(logger: logging.Logger) -> Optional[dict]:
             return None
 
         # 解析 JSON
-        return json.loads(input_text)
+        payload = json.loads(input_text)
+        denial_hint.note_event(payload)
+        return payload
 
     except json.JSONDecodeError as e:
         logger.info("JSON 解析跳過（stdin 含控制字元）: {}".format(e))
@@ -133,6 +163,12 @@ def create_pretooluse_output(
         )
         write_hook_output(output)
     """
+    if decision == "deny":
+        # 判定已完成；附加提醒失敗時沿用原理由（IMP-LLM-008）
+        reason = build_text_or_fallback(
+            lambda: "\n\n".join(filter(None, [reason, denial_hint.take_hint("reason")])),
+            reason, "denial-hint", None)
+
     output: dict[str, Any] = {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -883,6 +919,13 @@ def generate_hook_output(
             'permissionDecision': 'allow',
             'permissionDecisionReason': '工具不在檢查範圍'}}
     """
+    if permission_decision == "deny":
+        # 判定已完成；附加提醒失敗時沿用原理由（IMP-LLM-008）
+        permission_decision_reason = build_text_or_fallback(
+            lambda: "\n\n".join(filter(None, [
+                permission_decision_reason, denial_hint.take_hint("reason")])),
+            permission_decision_reason, "denial-hint", None)
+
     output = {
         "hookSpecificOutput": {
             "hookEventName": hook_event_name

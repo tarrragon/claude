@@ -33,6 +33,25 @@ def test_path_open_read_modes_not_write():
         assert opaque == 0, call
 
 
+def test_partial_write_targets_reports_known_directory():
+    """目標只知前半段時回報目錄下的代表檔名；_ast_analyze 仍維持三元組。"""
+    source = "open('.claude/lib/' + input(), 'w')"
+    assert bash_write_targets._partial_write_targets(source) == [
+        ([(".claude/lib/__unknown__.md", False)], True)]
+    assert len(bash_write_targets._ast_analyze(source)) == 3
+
+
+@pytest.mark.parametrize("source", ["open(input(), 'w')", "open('li' + input(), 'w')"])
+def test_partial_write_targets_without_directory_is_uncovered(source):
+    assert bash_write_targets._partial_write_targets(source) == [([], False)]
+
+
+def test_deep_nesting_is_treated_as_unparsable():
+    source = "open(%s, 'w')" % " + ".join(["a"] * 3000)
+    assert bash_write_targets._ast_analyze(source) is None
+    assert bash_write_targets._partial_write_targets(source) == []
+
+
 def test_non_path_receiver_open_not_write():
     """file.open 等非路徑接收者不判。"""
     _t, opaque, _s = bash_write_targets._ast_analyze("import sys\nf = sys.stdin\nf.open('a')")

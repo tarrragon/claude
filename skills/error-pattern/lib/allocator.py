@@ -45,6 +45,7 @@
 
 import contextlib
 import datetime
+import os
 import re
 import subprocess
 import sys
@@ -84,6 +85,10 @@ UNASSESSED_BODY = "未評估"
 # ticket 目錄相對 claude_dir 上層的預設路徑段（見 _default_tickets_root）。
 _TICKETS_SUBPATH = ("docs", "work-logs")
 
+_GIT_TIMEOUT_SECONDS = 10
+# 本行程已警告過的降級類別：一次配號會呼叫 git 多次，同類只報一行。
+_warned_git_kinds: set = set()
+
 
 def identify_project_code(registry_path, repo_toplevel) -> str:
     """以 git toplevel basename 反查 registry `dir` 取得專案代號 `code`。
@@ -106,24 +111,71 @@ def identify_project_code(registry_path, repo_toplevel) -> str:
     )
 
 
+def _warn_git_degraded(kind: str, detail: str = "") -> None:
+    """git 失敗的降級警告：stderr 一行並寫日誌（quality-baseline 規則 4）。"""
+    if kind in _warned_git_kinds:
+        return
+    _warned_git_kinds.add(kind)
+    reason = f"{kind}（{detail}）" if detail else kind
+    message = f"allocator: {reason}；只看自身 checkout 且鎖不跨 worktree，並行配號可能撞號"
+    sys.stderr.write(f"[WARNING] {message}\n")
+    try:
+        from lib.hook_logging import setup_hook_logging
+
+        setup_hook_logging("error-pattern-allocator").warning(message)
+    except (ImportError, OSError) as exc:
+        sys.stderr.write(f"[WARNING] allocator: 降級警告未寫入日誌檔（{exc}）\n")
+
+
 def _git_output(claude_dir, *args: str):
-    """在 `claude_dir` 上層跑 git，回傳 stdout；git 不可用或非 repo 回 None。"""
+    """在 `claude_dir` 上層跑 git，回傳 stdout；失敗時警告並回 None。
+
+    回 None 時呼叫端降級為只看自身 checkout，不阻斷配號。
+    """
     try:
         result = subprocess.run(
             ["git", "-C", str(Path(claude_dir).resolve().parent), *args],
             capture_output=True,
             text=True,
             check=True,
+            timeout=_GIT_TIMEOUT_SECONDS,
+            env={**os.environ, "LC_ALL": "C"},  # 訊息不隨語系翻譯，才比對得到
         )
-    except (OSError, subprocess.CalledProcessError):
-        return None  # 非 git 環境：呼叫端降級為只看自身 checkout，不阻斷配號
-    return result.stdout
+    except FileNotFoundError:
+        _warn_git_degraded("非 git 環境", "找不到 git")
+    except subprocess.CalledProcessError as exc:
+        stderr = (exc.stderr or "").strip()
+        not_repo = exc.returncode == 128 and "not a git repository" in stderr
+        detail = stderr.splitlines()[0] if stderr else f"結束碼 {exc.returncode}"
+        _warn_git_degraded("非 git 環境" if not_repo else "git 失敗", detail)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        _warn_git_degraded("git 失敗", str(exc))
+    else:
+        return result.stdout
+    return None
 
 
 def _git_common_dir(claude_dir):
-    """各 worktree 共用的 git common dir；非 git 環境回 None。"""
-    out = _git_output(claude_dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    return Path(out.strip()) if out and out.strip() else None
+    """各 worktree 共用的 git common dir；取不到時回 None。
+
+    不用 `--path-format`（需 git 2.31+）：相對輸出以 git 的執行目錄 resolve。
+    """
+    out = _git_output(claude_dir, "rev-parse", "--git-common-dir")
+    if out is None:
+        return None
+    lines = out.strip().splitlines()
+    if len(lines) != 1:
+        _warn_git_degraded("git 失敗", f"git-common-dir 輸出 {len(lines)} 行")
+        return None
+    return (Path(claude_dir).resolve().parent / lines[0]).resolve()
+
+
+def _lock_path(claude_dir) -> Path:
+    """配號鎖檔位置：git common dir（各 worktree 共用），取不到時退回 error-patterns 目錄。"""
+    common_dir = _git_common_dir(claude_dir)
+    if common_dir is not None:
+        return common_dir / "error-pattern-allocator.lock"
+    return Path(claude_dir) / "error-patterns" / ".allocator.lock"
 
 
 def _all_claude_dirs(claude_dir) -> list:
@@ -203,6 +255,9 @@ def _max_num_in_ticket_references(
 
     `tickets_root` 不存在時回傳 0，不丟例外——此掃描屬盡力而為的輔助資訊，
     缺目錄不應阻斷配號。
+
+    邊界：只掃呼叫端給的 `tickets_root`（預設為自身 checkout），不掃其他
+    worktree 的票面；那些編號由佔位檔掃描與共用鎖涵蓋。
     """
     if not tickets_root.is_dir():
         return 0
@@ -297,12 +352,7 @@ def _allocation_lock(claude_dir):
     續行，不阻斷單 process 呼叫——與 `ticket_system.lib.file_lock.
     create_id_allocation_lock` 同一降級哲學（見模組 docstring 依賴選型說明）。
     """
-    # 鎖放 git common dir（各 worktree 共用）；非 git 環境退回 error-patterns 目錄。
-    common_dir = _git_common_dir(claude_dir)
-    if common_dir is not None:
-        lock_path = common_dir / "error-pattern-allocator.lock"
-    else:
-        lock_path = Path(claude_dir) / "error-patterns" / ".allocator.lock"
+    lock_path = _lock_path(claude_dir)
     if fcntl is None:
         _warn_allocation_lock_degraded("fcntl 不可用（非 POSIX 平台）")
         yield

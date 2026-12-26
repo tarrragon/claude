@@ -25,6 +25,9 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
 
 # 動態載入 hook module（檔名含連字號，無法直接 import）
 _HOOKS_DIR = Path(__file__).parent.parent
@@ -409,6 +412,8 @@ def test_worktree_style_path_outside_project_root_still_exempted(monkeypatch, ca
     main_root = _make_fake_project(tmp_path / "main-repo")
     worktree_worklog_dir = tmp_path / "worktree-a" / "docs" / "work-logs" / "v1"
     worktree_worklog_dir.mkdir(parents=True)
+    # 須屬某個 checkout，否則在豁免判定前就以專案外略過，本測試失去鑑別力
+    (tmp_path / "worktree-a" / ".git").mkdir()
 
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(main_root))
     payload = {
@@ -485,6 +490,69 @@ def test_uc_registry_import_failure_fails_open(monkeypatch, capsys, tmp_path):
     captured = capsys.readouterr()
     assert "uc_registry" in captured.err
     assert "跳過驗證" in captured.err
+
+
+# ----------------------------------------------------------------------------
+# 專案外且不屬任何 checkout 的檔不檢查（3.11.0-W1-811）
+# ----------------------------------------------------------------------------
+
+def _plain_git(*args) -> None:
+    subprocess.run(["git", *args], check=True, capture_output=True)
+
+
+def _init_empty_repo(root: Path) -> Path:
+    root.mkdir(parents=True)
+    _plain_git("init", "-q", str(root))
+    _plain_git("-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t",
+               "commit", "-q", "--allow-empty", "-m", "init")
+    return root
+
+
+def _write_undefined_uc(monkeypatch, project: Path, file_path: Path) -> int:
+    return _run_hook(
+        monkeypatch, project,
+        {"file_path": str(file_path), "content": "# UC-999\n"}, tool_name="Write",
+    )
+
+
+def test_outside_checkout_file_is_silent_and_logged(monkeypatch, capsys, tmp_path):
+    project = _make_fake_project(tmp_path / "project")
+    target = tmp_path / "scratch" / "analysis.py"
+    logger = MagicMock()
+    monkeypatch.setattr(_hook, "setup_hook_logging", lambda name: logger)
+    assert _write_undefined_uc(monkeypatch, project, target) == 0
+    assert _is_silent(capsys.readouterr())
+    logger.info.assert_any_call("outside_checkout file=%s", str(target))
+
+
+@pytest.mark.parametrize("kind", ["project", "linked_worktree", "separate_repo"])
+def test_checkout_or_project_file_still_reminded(monkeypatch, capsys, tmp_path, kind):
+    project = _make_fake_project(tmp_path / "project")
+    if kind == "project":
+        target = project / "lib" / "a.py"
+    elif kind == "linked_worktree":
+        repo = _init_empty_repo(tmp_path / "repo")
+        _plain_git("-C", str(repo), "worktree", "add", "-q", str(tmp_path / "linked"))
+        target = tmp_path / "linked" / "a.py"
+    else:
+        target = _init_empty_repo(tmp_path / "scratch" / "other") / "a.py"
+    assert _write_undefined_uc(monkeypatch, project, target) == 0
+    assert "UC-999" in _context(capsys.readouterr())
+
+
+def test_judgement_failure_still_reminds_and_warns(monkeypatch, capsys, tmp_path):
+    project = _make_fake_project(tmp_path / "project")
+    logger = MagicMock()
+    monkeypatch.setattr(_hook, "setup_hook_logging", lambda name: logger)
+
+    def _boom(path, project_root):
+        raise OSError("boom")
+
+    monkeypatch.setattr(_hook, "is_outside_checkouts", _boom)
+    target = tmp_path / "scratch" / "analysis.py"
+    assert _write_undefined_uc(monkeypatch, project, target) == 0
+    assert "UC-999" in _context(capsys.readouterr())
+    assert any("outside_checkout" in str(c.args[0]) for c in logger.warning.call_args_list)
 
 
 # ----------------------------------------------------------------------------

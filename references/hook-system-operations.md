@@ -274,6 +274,12 @@ if __name__ == "__main__":
 | 不以 `sys.exit(1)` 表達業務結果 | 正常結束 `return 0`；失敗時拋出 Exception，由 `run_hook_safely` 寫日誌、寫 stderr 摘要並回傳 exit 1 |
 | 日誌不寫 stdout | stdout 是 runtime 解析的輸出管道（JSON 或注入 context 的文字），日誌寫進去會破壞輸出；用 `setup_hook_logging()`，檔案日誌加 stderr |
 | import 期失敗不吞成 exit 0 | 以 `try/except ImportError: sys.exit(0)` 包住 import，會讓 runtime 判為成功、不留任何紀錄，讀取端也看不到；讓例外照常拋出，或印出原因後以 exit 1 結束 |
+| 阻擋型守衛：輔助功能的依賴在該功能的 try 內匯入 | 提示、統計這類輔助功能新增的匯入與 `sys.path` 設定，放進該功能自己的 try 內；匯入失敗時只少這項功能，並寫 stderr 與檔案日誌。主判定的依賴維持檔頭匯入：缺了它本來就無法判定，要讓失敗留下 runtime 紀錄 |
+
+**import 期失敗時，阻擋型守衛不會阻擋**。只有 exit 2 會擋下操作，import 期崩潰的 exit 1 是 non-blocking error，操作照常執行；`fail_closed=True` 也無效，因為 `run_hook_safely` 還沒開始執行。**Why**：檔頭的每一個匯入，都是整支守衛失效的一個來源。**Consequence**：實例：一支會擋派發的守衛為了多印一則提示，在檔頭匯入另一個套件的模組；該模組損壞時，違規派發的結束碼由 2 變成 1，原有的阻擋全部失效，而提示函式自己的例外處理管不到檔頭。**Action**：替阻擋型守衛新增匯入時，先分辨它服務輔助功能還是主判定，再以子程序執行 hook，讓該依賴真的無法匯入，餵入一個應被擋的輸入：
+
+- 輔助功能的依賴：確認結束碼仍為 2，阻擋沒有受影響。
+- 主判定的依賴：此時無法判定，結束碼不會是 2。確認結束碼非 0，且 stderr 有錯誤紀錄；再依 `multi-session-orchestration` skill 的 `references/behavior-change-checkpoints.md` §7 分級。
 
 **`__main__` CLI 工具規則**（不經過 Hook 系統的 CLI 測試入口）：
 
@@ -342,9 +348,29 @@ uv run --with pytest python -m pytest .claude/lib/tests/ -v
 
 1. 以修改前版本跑 fixture，確認它產生預期的輸出（阻擋訊息、提醒或日誌行）。沒有產生時，fixture 不成立，回頭檢查上表兩項，不進下一步。
 2. 以同一 fixture、同一環境變數跑修改後版本。
-3. 兩次輸出不同，才可記為執行期證據；把兩次輸出的差異寫進票面 Test Results。
+3. 兩次輸出不同，才可記為執行期證據；把兩次輸出的差異寫進票面 Test Results。票面宣告行為不變時，依〈行為不變的重構〉。
 
-本節的「修改前後輸出不同」與 ticket CLI 建票時產生的防護類 hook 驗收模板（「本 session 實地觸發確認」條目）所要求的證據相同。
+本節的「修改前後輸出不同」與 ticket CLI 建票時產生的防護類 hook 驗收模板（「本 session 實地觸發確認」條目）所要求的證據相同；票面宣告行為不變時例外，依下方〈行為不變的重構〉。
+
+#### 行為不變的重構
+
+**適用條件**：票面 what 寫明行為不變。沒有寫明時，兩次輸出相同不算證據。
+
+**Why**：行為不變的重構沒有「只有修改後分支才會產生的輸出」，修改前後的輸出本來就該相同。相同本身無法分辨「行為沒變」與「跑到的是舊版」或「兩次都沒讀到輸入」，需要另外兩項佐證。
+
+**Action**：
+
+| 項目 | 做法 |
+|------|------|
+| 輸入含正向對照 | 同一組輸入至少含一個會觸發判定的輸入。兩次輸出都是空白時，「相同」沒有意義，不算證據 |
+| 版本證明 | 對修改後版本跑的那個檔案執行 `git hash-object <檔案路徑>`，票面附路徑與雜湊值 |
+| 日誌行 | hook-logs/ 日誌行仍要貼。閘門只認日誌行，只寫輸出相同與雜湊值會被擋下 |
+
+填寫範例：
+
+```
+[x] 當次執行環境下的觸發驗證結果：what 宣告行為不變；以三組輸入（應擋一、應放行二）跑修改前後版本，輸出與結束碼逐字相同，日誌行見 Test Results；修改後版本 .claude/hooks/<檔名>，git hash-object 為 <40 碼>
+```
 
 ### 配置外部化
 
@@ -595,7 +621,9 @@ subprocess.run(
 
 ---
 
-**Last Updated**: 2026-12-04
+**Last Updated**: 2026-12-24
+**Version**: 1.3.1 — 〈輸出規範〉的匯入失敗確認分兩類：輔助功能的依賴確認仍為 exit 2，主判定的依賴確認非 0 且 stderr 有紀錄並分級
+**Version**: 1.3.0 — 〈輸出規範〉補阻擋型守衛的匯入規則：import 期失敗時守衛不會阻擋；輔助功能的依賴在該功能的 try 內匯入，主判定的依賴維持檔頭匯入
 **Version**: 1.2.0 — 〈模組化開發規範〉新增〈執行期驗證的 fixture 建置要件〉：專案根須以 `CLAUDE_PROJECT_DIR` 加 `HOOK_TEST_ISOLATION=1` 指向 fixture（linked worktree 內 worktree 判定優先）、fixture 不放在 hook 的放行路徑（如 scratchpad）；比對修改後版本前先以修改前版本做正向對照
 **Version**: 1.1.0 — 〈輸出規範〉依 2026-11 runtime 實測改寫：exit 1 是 runtime 保存的錯誤紀錄而非需避開的 bug；新增失敗三層次與負責層表（執行期例外由 run_hook_safely、進程級失敗由 runtime 記錄加框架讀取端轉告、業務提醒由 hook 本身）；import 期失敗不吞成 exit 0；日誌不寫 stdout；與品質基線規則 4 的關係改為一致
 **Version**: 1.0.0 — 從 hook-system-methodology.md 外移（hook 家族整併）：per-hook 程式碼詳解、Event 選擇決策流程、模組化開發規範、跨平台部署規範、Hook 設計完整決策樹與反模式清單；emoji 全數清理為純文字

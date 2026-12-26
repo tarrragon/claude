@@ -235,7 +235,7 @@ Q5: 需要留在專案 git 但不跨專案同步嗎？
 | `sync-preserve.yaml` | 保留本地特化檔案，但接收遠端更新通知 | 類型 B 的子集，用於「可接收更新提示但不自動覆蓋」的檔案 |
 | `EXCLUDE_NAME_PREFIXES` (push) | 前綴匹配變體檔名 | 類型 D 的安全網，避免漏排變體 |
 | `EXCLUDE_SUFFIXES` (push) | 副檔名匹配 | 類型 D 的安全網（`.pem`、`.key` 等） |
-| `required_gitignore_entries()` | `.gitignore` 必要條目：`GITIGNORE_EXPECTED` 推導的條目，加上不屬同步範圍的 `GITIGNORE_EXTRA_ENTRIES`（`coverage/`、`.claude/tool-results/`） | SessionStart 的 gitignore 檢查與 `project-init onboard` 都讀這個函式，兩邊不各留清單；類型 A/B/C 新增名稱後兩邊同時要求 |
+| `required_gitignore_entries()` | `.gitignore` 必要條目：`GITIGNORE_EXPECTED` 推導的條目，加上不屬同步範圍的 `GITIGNORE_EXTRA_ENTRIES`（`coverage/`、`.claude/tool-results/`、`/scratch/`） | SessionStart 的 gitignore 檢查與 `project-init onboard` 都讀這個函式，兩邊不各留清單；類型 A/B/C 新增名稱後兩邊同時要求 |
 
 ---
 

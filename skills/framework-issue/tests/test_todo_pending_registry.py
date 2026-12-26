@@ -241,3 +241,54 @@ def test_old_wrapping_would_land_in_main_repo_for_same_input(cwd_in_linked_workt
     old_root = get_shared_state_root(passed_root)
     assert old_root.resolve() == main
     assert old_root.resolve() != passed_root.resolve()
+
+
+# --- 區段維度：同一 (issue, owner) 的不同 comment 互不影響 ---
+
+
+def _tickets(root):
+    return sorted(e["source_ticket"] for e in registry.pending_entries(root))
+
+
+def test_sync_keeps_other_section_rows(tmp_path):
+    rows_a = [_row(來源票="A1"), _row(來源票="A2")]
+    registry.sync_section_rows(33, "o", rows_a, "t1", tmp_path, comment_id=11)
+    registry.sync_section_rows(33, "o", [_row(來源票="B1")], "t1", tmp_path, comment_id="12")
+    assert _tickets(tmp_path) == ["A1", "A2", "B1"]
+
+    rows_a = [_row(來源票="A1", 狀態="已裁票"), _row(來源票="A2")]
+    result = registry.sync_section_rows(33, "o", rows_a, "t2", tmp_path, comment_id="11")
+
+    assert result == (0, 1)
+    assert _tickets(tmp_path) == ["A2", "B1"]
+
+
+def test_sync_legacy_entries(tmp_path):
+    """沒有 comment_id 的舊項目：來源票在這次的列中（不論狀態）才被取代。"""
+    legacy = [_row(來源票=t) for t in ("L1", "L2", "L3")]
+    registry.sync_section_rows(33, "o", legacy, "t0", tmp_path)
+
+    rows = [_row(來源票="L1"), _row(來源票="L2", 狀態="已裁票")]
+    result = registry.sync_section_rows(33, "o", rows, "t1", tmp_path, comment_id=11)
+
+    assert result == (0, 1)
+    entries = {e["source_ticket"]: e.get("comment_id") for e in registry.pending_entries(tmp_path)}
+    assert entries == {"L1": "11", "L3": None}
+
+
+# --- load_status ---
+
+
+@pytest.mark.parametrize("content,expected", [
+    (None, "missing"),
+    (b"{bad", "corrupt"),
+    (b"\xff\xfe", "corrupt"),
+    (b'{"schema_version": 999, "pending": []}', "corrupt"),
+    (b'{"schema_version": 1, "pending": []}', "ok"),
+])
+def test_load_status(tmp_path, content, expected):
+    if content is not None:
+        path = registry.registry_path(tmp_path)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(content)
+    assert registry.load_status(tmp_path) == expected

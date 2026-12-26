@@ -370,15 +370,17 @@ def _log_prepared_decision(ticket_id: str, prepared: PreparedState) -> None:
         sys.stderr.write(f"[dispatch] 判定紀錄寫入失敗（不影響派發）：{error}\n")
 
 
-def _directory_declaration_block_message(ticket: dict, ticket_id: str, version: str) -> Optional[str]:
+def _directory_declaration_block_message(
+    ticket: dict, ticket_id: str, version: str, action: str = "dispatch 拒絕輸出骨架"
+) -> Optional[str]:
     """目錄級寫入宣告硬擋判定（PC-BAL-040）。
 
-    dispatch 是派發鏈最晚且 PM 在場的攔截點，對無 `::read` 的目錄級寫入
-    宣告拒絕輸出骨架（create/set-where 層只發 WARNING，因建票時檔案未必
-    可知；dispatch 時機已知曉具體路徑，應硬擋）。
+    claim／batch-claim／dispatch 共用：對無 `::read` 的目錄級寫入宣告一律
+    拒絕（create/set-where 層只發 WARNING，因建票時檔案未必可知；認領與
+    派發時機已知曉具體路徑，應硬擋）。`action` 是呼叫端被拒絕的動作名稱。
 
     Returns:
-        None：無目錄級寫入宣告，可正常輸出骨架
+        None：無目錄級寫入宣告，可繼續
         str：命中時的錯誤訊息（含每個目錄下其他活躍票的受影響清單）
     """
     from ticket_system.lib.file_conflict import files_intersect, is_directory_declaration, write_files
@@ -399,7 +401,7 @@ def _directory_declaration_block_message(ticket: dict, ticket_id: str, version: 
 
     lines = [
         "[BLOCKED] where.files 含目錄級寫入宣告（結尾 '/' 或指向既有目錄），"
-        "未帶 ::read 標記，dispatch 拒絕輸出骨架（PC-BAL-040）：",
+        f"未帶 ::read 標記，{action}（PC-BAL-040）：",
     ]
     for dp in dir_paths:
         lines.append(f"  - {dp}")
@@ -413,6 +415,14 @@ def _directory_declaration_block_message(ticket: dict, ticket_id: str, version: 
             lines.append(f"    受影響（同目錄下已有其他活躍票宣告寫入）: {', '.join(affected)}")
     lines.append("請改列精確路徑，或若僅需唯讀存取請加註 ::read（如 'path::read'）。")
     return "\n".join(lines)
+
+
+def _print_if_directory_declared(ticket: dict, ticket_id: str, version: str) -> bool:
+    """命中目錄級寫入宣告時印出訊息並回傳 True。"""
+    message = _directory_declaration_block_message(ticket, ticket_id, version)
+    if message:
+        print(message)
+    return bool(message)
 
 
 def _touches_hook_protection_scope(ticket: dict) -> bool:
@@ -552,12 +562,18 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
         if not ticket:
             print(format_error(ErrorMessages.TICKET_NOT_FOUND, ticket_id=args.ticket_id))
             return 1
+        if _print_if_directory_declared(ticket, args.ticket_id, version):
+            return 1
         prepared = _evaluate_prepared(ticket)
     else:
         with file_lock(ticket_path):
             ticket = load_ticket(version, args.ticket_id)
             if not ticket:
                 print(format_error(ErrorMessages.TICKET_NOT_FOUND, ticket_id=args.ticket_id))
+                return 1
+
+            # 先判定再寫票面：被擋時不寫派發日誌、不跑前置檢查
+            if _print_if_directory_declared(ticket, args.ticket_id, version):
                 return 1
 
             body = ticket.get("_body", "")
@@ -579,8 +595,13 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
             if prepared:
                 precheck_note += f" prepared={prepared.code}"
                 _log_prepared_decision(args.ticket_id, prepared)
+            # claim --as 依「對象=」判定接手者；放在 readiness 之前，行尾欄位不變
+            if args.as_agent:
+                precheck_note = f"對象={args.as_agent}｜{precheck_note}"
             if args.note:
-                precheck_note = f"{args.note}｜{precheck_note}"
+                # 一筆日誌須為單行：claim --as 只比對行首為時間戳的那一行
+                note = " ".join(args.note.splitlines())
+                precheck_note = f"{note}｜{precheck_note}"
 
             updated_body = _append_dispatch_note(body, precheck_note)
             if needs_commit_section:
@@ -601,11 +622,6 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
                 log_committed = not commit_failed
 
             _relay_precheck_items(args.ticket_id, readiness_items, validate_items)
-
-    block_message = _directory_declaration_block_message(ticket, args.ticket_id, version)
-    if block_message:
-        print(block_message)
-        return 1
 
     _warn_missing_isolation(ticket, args)
     args._ticket_type = ticket.get("type")

@@ -17,6 +17,8 @@
 import importlib.util
 import json
 import logging
+import os
+import shutil
 import subprocess
 import sys
 from io import StringIO
@@ -586,6 +588,43 @@ class TestMergeCommitFirstParent:
         changed = hook_module.get_git_changed_files(
             repo, logging.getLogger("t"), "0.1.0-W41-002")
         assert "parent_only.py" in changed
+
+
+OLD_GIT_ID = "0.1.0-W43-001"
+
+
+@pytest.mark.parametrize("old_git", [False, True], ids=["real_git", "no_diff_merges"])
+def test_commit_range_without_diff_merges_option(tmp_path, monkeypatch, old_git):
+    """git 低於 2.31 不認得 --diff-merges=first-parent（結束碼 128）時仍取得變更檔"""
+    r = tmp_path / "repo"
+    r.mkdir()
+    _git(r, "init", "-q", "-b", "main")
+    _git(r, "config", "user.email", "t@example.com")
+    _git(r, "config", "user.name", "t")
+    _git(r, "config", "commit.gpgsign", "false")
+    _commit(r, ["base.txt"], "base")
+    _git(r, "checkout", "-q", "-b", "wt")
+    _commit(r, ["src/merged.py"], "feat: branch work without ticket id")
+    _git(r, "checkout", "-q", "main")
+    _git(r, "merge", "--no-ff", "-m", f"merge({OLD_GIT_ID}): land", "wt")
+    _commit(r, ["src/plain.py"], f"fix({OLD_GIT_ID}): plain")
+
+    if old_git:
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "git"
+        fake.write_text(
+            "#!/bin/sh\n"
+            'for a in "$@"; do\n'
+            '  [ "$a" = "--diff-merges=first-parent" ] && exit 128\n'
+            "done\n"
+            f'exec "{shutil.which("git")}" "$@"\n',
+            encoding="utf-8")
+        fake.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    sets = hook_module.get_ticket_change_sets(r, logging.getLogger("t"), OLD_GIT_ID)
+    assert sets.committed == ["src/merged.py", "src/plain.py"]
 
 
 PARENT_ID = "0.1.0-W41-002"

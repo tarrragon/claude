@@ -183,6 +183,149 @@ class TestExecuteCommit:
         assert "提交範圍自我驗證失敗" in out
 
 
+class TestExecuteCommitRetry:
+    """track commit 遇 CAS 拒絕在命令內重試（3.10.0-W1-007）。"""
+
+    _CAS = {
+        "status": "failed", "commit_sha": None, "failure_kind": "cas",
+        "error": "cannot lock ref 'HEAD': is at aaaa but expected bbbb",
+    }
+    _OK = {"status": "committed", "commit_sha": "abc123", "error": None}
+    _REJECTED = {
+        "status": "failed", "commit_sha": None, "failure_kind": "hook_rejected",
+        "error": "fatal: ref updates aborted by hook",
+    }
+
+    def _execute(self, results):
+        with patch.object(track_commit, "load_ticket", return_value=_ticket(["a/b.py"])), \
+             patch.object(track_commit, "resolve_project_cwd", return_value="/repo"), \
+             patch("ticket_system.lib.git_utils._sleep", lambda _s: None), \
+             patch.object(track_commit, "commit_files_isolated", side_effect=results) as mock_commit:
+            rc = track_commit.execute_commit(_args(["a/b.py"]), _VERSION)
+        return rc, mock_commit
+
+    def test_one_cas_rejection_then_exit_zero(self, capsys):
+        rc, mock_commit = self._execute([dict(self._CAS), dict(self._OK)])
+        assert rc == 0
+        assert mock_commit.call_count == 2
+        assert "abc123" in capsys.readouterr().out
+
+    def test_hook_rejection_tries_once_with_same_message(self, capsys):
+        rc, mock_commit = self._execute([dict(self._REJECTED), dict(self._OK)])
+        assert rc == 1
+        assert mock_commit.call_count == 1
+        out = capsys.readouterr().out
+        assert "[ERROR] 提交失敗：fatal: ref updates aborted by hook" in out
+        assert track_commit.HOOK_REJECTION_GUIDANCE in out
+
+
+class TestExecuteCommitRetryWorktreeUnchanged:
+    """重試前核對工作區未變：提交前檢查只涵蓋首次嘗試當下的內容。"""
+
+    @pytest.fixture
+    def repo(self, tmp_path):
+        _git(tmp_path, "init", "-q", "-b", "main")
+        _git(tmp_path, "config", "user.email", "t@example.com")
+        _git(tmp_path, "config", "user.name", "t")
+        target = tmp_path / "a" / "b.py"
+        target.parent.mkdir()
+        target.write_text("v1\n")
+        _git(tmp_path, "add", "a/b.py")
+        _git(tmp_path, "commit", "-q", "-m", "init")
+        target.write_text("v2\n")
+        return tmp_path
+
+    def _execute_with_first_cas(self, repo, during_first_attempt):
+        real = track_commit.commit_files_isolated
+        calls = []
+
+        def flaky(paths, message, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                during_first_attempt()
+                return dict(TestExecuteCommitRetry._CAS)
+            return real(paths, message, **kwargs)
+
+        with patch.object(track_commit, "load_ticket", return_value=_ticket(["a/b.py"])), \
+             patch.object(track_commit, "resolve_project_cwd", return_value=str(repo)), \
+             patch("ticket_system.lib.git_utils._sleep", lambda _s: None), \
+             patch.object(track_commit, "commit_files_isolated", side_effect=flaky):
+            rc = track_commit.execute_commit(_args(["a/b.py"]), _VERSION)
+        return rc, len(calls)
+
+    def test_file_changed_between_attempts_stops_without_commit(self, repo, capsys):
+        head = _git(repo, "rev-parse", "HEAD").stdout
+        rc, calls = self._execute_with_first_cas(
+            repo, lambda: (repo / "a" / "b.py").write_text("unchecked\n")
+        )
+        assert rc != 0
+        assert calls == 1
+        assert _git(repo, "rev-parse", "HEAD").stdout == head
+        out = capsys.readouterr().out
+        assert "工作區在重試期間被改" in out
+        assert "請重跑本命令" in out
+
+    def test_control_unchanged_content_retries_and_commits(self, repo):
+        head = _git(repo, "rev-parse", "HEAD").stdout
+        rc, calls = self._execute_with_first_cas(repo, lambda: None)
+        assert rc == 0
+        assert calls == 2
+        assert _git(repo, "rev-parse", "HEAD").stdout != head
+        assert _git(repo, "show", "HEAD:a/b.py").stdout == "v2\n"
+
+
+class TestMessageParts:
+    """多個 -m 依 git 慣例以空行合併；任一段為空或僅空白即拒絕。"""
+
+    @staticmethod
+    def _run(message):
+        with patch.object(track_commit, "load_ticket", return_value=_ticket(["a/b.py"])), \
+             patch.object(track_commit, "resolve_project_cwd", return_value="/repo"), \
+             patch.object(track_commit, "apply_attribution",
+                          side_effect=lambda m, _root: (m, None)), \
+             patch.object(
+                 track_commit, "commit_files_isolated",
+                 return_value={"status": "committed", "commit_sha": "m1", "error": None},
+             ) as mock_commit:
+            rc = track_commit.execute_commit(_args(["a/b.py"], message=message), _VERSION)
+        return rc, mock_commit
+
+    @pytest.mark.parametrize("message, expected", [
+        (["第一段", "第二段"], "第一段\n\n第二段"),
+        (["只有一段"], "只有一段"),
+        ("字串單段", "字串單段"),
+        (["[skip homoglyph]", "第二段"], "[skip homoglyph]\n\n第二段"),
+    ])
+    def test_parts_joined_with_blank_line(self, message, expected):
+        rc, mock_commit = self._run(message)
+        assert rc == 0
+        assert mock_commit.call_args[0][1] == expected
+
+    @pytest.mark.parametrize("message", [
+        "", "   ", [""], ["有字", "  "], ["\n", "有字"],
+    ])
+    def test_blank_part_rejected_without_commit(self, message, capsys):
+        rc, mock_commit = self._run(message)
+        assert rc == 1
+        mock_commit.assert_not_called()
+        assert "-m 訊息為空或僅空白，拒絕提交" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("argv_messages, expected", [
+        (["-m", "[skip homoglyph]", "-m", "第二段"], "[skip homoglyph]\n\n第二段"),
+        (["-m", "一", "--message", "二", "-m", "三"], "一\n\n二\n\n三"),
+        (["-m", "單一"], "單一"),
+    ])
+    def test_parser_collects_every_message(self, argv_messages, expected):
+        root = argparse.ArgumentParser()
+        track_commit.register_commit_command(root.add_subparsers(dest="cmd"))
+        ns = root.parse_args(
+            ["commit", _TICKET_ID, *argv_messages, "--", "a/b.py"]
+        )
+        rc, mock_commit = self._run(ns.message)
+        assert rc == 0
+        assert mock_commit.call_args[0][1] == expected
+
+
 class TestBaseDirIndependentFromCwd:
     """0.2.1-W3-932：base_dir 固定用 repo_root，不受 os.getcwd() 影響
     （ticket shim 以 `uv run --directory <skill_dir>` 呼叫，process 實際

@@ -7,7 +7,8 @@ CLI 無編輯指令、該區段不在 ticket-file-access-guard-hook 白名單內
 complete。本命令提供唯一合法出路。
 
 定位設計：鎖定該 ticket 的 `multi_view_status:` 這一行本身（欄位名固定，
-非任意子字串比對）。命中多行拒絕寫入；0 行則新增。
+非任意子字串比對；定義同 gate）。多行時改寫最後一行（gate 讀的那一行），
+其餘行列出不改；帶 --match 時改以它選行，仍對到多行即拒絕；0 行則新增。
 
 寫入設計：新值取代命中行的整行內容（`multi_view_status: <value>`）；
 值為 skipped / n_a 時於其下寫入平鋪 `reason:` 行（取代緊接的既有 reason
@@ -19,7 +20,7 @@ complete。本命令提供唯一合法出路。
 2. 新值必須屬 .claude/config/ana-solution-schema.yaml 定義的合法值域，
    reason 為必填；skipped / n_a 時 reason 落地為平鋪 reason 行，使產出
    通過 gate（寫入面僅限欄位行與其 reason 行）。
-3. 命中多行一律拒絕，避免誤改非目標行；命中 0 行改為新增（補寫用途）。
+3. --match 對到多行一律拒絕，避免誤改非目標行；命中 0 行改為新增（補寫用途）。
 4. 沿用 append-log 系列既有的 status precondition（in_progress /
    completed 可寫，pending/blocked/closed 需 --force）與
    auto-commit（每次呼叫都有可追蹤的 git commit）。
@@ -35,10 +36,10 @@ import sys as _sys
 from pathlib import Path
 
 from ticket_system.lib.multi_view_status import (
-    FIELD_LINE_PATTERN,
     append_field_and_reason,
     apply_field_and_reason,
     build_field_line,
+    iter_field_lines,
     validate_new_value,
     validate_reason,
 )
@@ -110,7 +111,8 @@ def _execute_fix_multi_view_status_locked(args: argparse.Namespace, version: str
         print(format_error(ErrorMessages.SECTION_NOT_FOUND, ticket_id=args.ticket_id, section=section))
         return 1
 
-    hits = list(FIELD_LINE_PATTERN.finditer(match.content))
+    hits = iter_field_lines(match.content)
+    all_hits = hits
 
     # 缺欄位行：於章節末新增平鋪 multi_view_status（與 reason）行。
     if not hits:
@@ -121,9 +123,11 @@ def _execute_fix_multi_view_status_locked(args: argparse.Namespace, version: str
         )
 
     # 多重命中時（如既有非法值行 + 事後 append-log 補正的合法值行並存），
-    # 允許用 --match 子字串收窄至單一行，語意同 add-exempt-marker 的 --match。
+    # 預設改寫最後一行；--match 子字串可指定其他行，語意同 add-exempt-marker。
     match_text = getattr(args, "match_text", None)
-    if match_text and len(hits) > 1:
+    if not match_text:
+        hits = hits[-1:]
+    elif len(hits) > 1:
         hits = [h for h in hits if match_text in h.group()]
 
     if not hits:
@@ -147,6 +151,9 @@ def _execute_fix_multi_view_status_locked(args: argparse.Namespace, version: str
     new_line = build_field_line(hit.group(1) or "", new_value)
     # 取代命中行（skipped/n_a 並連同緊接的 reason 行）；其餘原文字逐字元不變。
     new_content = apply_field_and_reason(match.content, hit, new_value, reason)
+    for other in all_hits:
+        if other.start() != hit.start():
+            print(f"未改寫：{match.content[other.start():other.end()].strip()}")
     return _write_and_report(
         ticket, args, version, section, body, match, new_content, new_line, reason
     )

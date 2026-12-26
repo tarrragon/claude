@@ -28,6 +28,18 @@ _SEQUENTIAL_EXECUTION_NOTICE = (
 )
 
 
+def _build_commit_push_break_deny_message() -> str:
+    """commit 以分號或換行接 push 時的 DENY 訊息。"""
+    return (
+        "[commit 以分號或換行接 push，被阻擋]\n\n"
+        "理由：分號與換行不看前一個命令的結束碼，提交失敗後仍會推送。\n\n"
+        "兩個出口擇一：\n"
+        "  1. 改用 `&&` 相連：git commit -m \"訊息\" && git push\n"
+        "     （commit 與 push 之間的陳述也要以 `&&` 相連，且 commit 不接管線）\n"
+        "  2. 分成兩個 Bash 呼叫，讀過提交的結束碼再推送\n"
+    )
+
+
 def _build_merge_in_progress_deny_message() -> str:
     """組出 MERGE_HEAD 存在時的 DENY 訊息。"""
     return (

@@ -24,9 +24,11 @@ from ticket_system.lib.constants import (
     STATUS_IN_PROGRESS,
     WHEN_TICKET_REF_RE,
 )
+from ticket_system.lib.cycle_detector import LoadFn, ancestor_ids, find_wait_cycle
 from ticket_system.lib.messages import (
     ErrorEnvelope,
     format_error,
+    format_info,
     format_warning,
 )
 from ticket_system.lib.ticket_loader import list_tickets, load_ticket
@@ -75,6 +77,34 @@ def _with_cross_version_dependencies(
     return version_tickets + extra
 
 
+def ancestor_hint(
+    ticket_id: str,
+    blocked_by: List[str],
+    load_fn: LoadFn,
+    unchanged_note: str,
+) -> Optional[str]:
+    """blocked_by 含祖先票時回傳錯誤提示，否則 None。祖先是否終態不影響。"""
+    ancestors = ancestor_ids(ticket_id, load_fn)
+    hits = [bid for bid in blocked_by if bid in ancestors]
+    if not hits:
+        return None
+    return (
+        f"{ticket_id} 不能依賴自己的祖先票：{', '.join(hits)}。"
+        "父票要等子票完成，互相等待會鎖死；先後關係請寫在 when 欄；"
+        f"{unchanged_note}"
+    )
+
+
+def _reject_blocked_by(errno: str, hint: str) -> bool:
+    print(format_error(ErrorEnvelope(
+        component="create",
+        action="validate_blocked_by",
+        errno=errno,
+        hint=hint,
+    )))
+    return False
+
+
 def validate_blocked_by_references(
     version: str,
     ticket_id: str,
@@ -83,9 +113,10 @@ def validate_blocked_by_references(
     """
     驗證 blockedBy 欄位的存在性和循環依賴。
 
-    執行兩個驗證：
+    依序執行：
     1. 存在性檢查：所有 blockedBy 中的 Ticket ID 必須存在
-    2. 循環依賴檢測：設定 blockedBy 不應產生循環依賴
+    2. 祖先依賴檢查：不得依賴自己的祖先票
+    3. 循環依賴檢測：blockedBy 與父子等待關係合併後不應成環
 
     Args:
         version: Ticket 版本號
@@ -111,6 +142,13 @@ def validate_blocked_by_references(
             )))
             return False
 
+    def load_fn(tid: str) -> Optional[Dict]:
+        return load_ticket(resolve_reference_version(version, tid), tid)
+
+    hint = ancestor_hint(ticket_id, blocked_by, load_fn, "本票未建立")
+    if hint:
+        return _reject_blocked_by("BLOCKED_BY_ANCESTOR", hint)
+
     # 驗證 2：blockedBy 循環依賴檢測
     all_tickets = _with_cross_version_dependencies(
         list_tickets(version), blocked_by
@@ -121,13 +159,13 @@ def validate_blocked_by_references(
         all_tickets
     )
     if not valid and cycle_msg:
-        print(format_error(ErrorEnvelope(
-            component="create",
-            action="validate_blocked_by",
-            errno="BLOCKED_BY_CYCLE",
-            hint=cycle_msg,
-        )))
-        return False
+        return _reject_blocked_by("BLOCKED_BY_CYCLE", cycle_msg)
+
+    wait_cycle = find_wait_cycle(ticket_id, blocked_by, load_fn)
+    if wait_cycle:
+        return _reject_blocked_by(
+            "BLOCKED_BY_CYCLE", f"設定依賴會產生循環：{wait_cycle}"
+        )
 
     return True
 
@@ -728,8 +766,11 @@ def validate_version_scope_gate(
     ticket_type: str,
     action: str,
     scope_blocker: Optional[str],
+    coordination: bool = False,
 ) -> bool:
     """版本範圍凍結硬閘門（僅根票，子票由呼叫端不經此函式）。
+
+    協調票（`coordination=True`）不計入版本範圍，一律放行。
 
     todolist.yaml 版本條目標 `scope: frozen` 時，該版本判定為「範圍已凍結
     不再收新根票」——與可攜問題分流閘門同形：預設路徑（建票）需被硬擋，
@@ -745,9 +786,10 @@ def validate_version_scope_gate(
         action: --action 參數值
         scope_blocker: `--scope-blocker` 參數值（放行理由；未提供或空字串
             視為未給理由）
+        coordination: `--coordination` 是否帶上（協調票免凍結檢查）
 
     Returns:
-        bool: True 表示通過（版本未凍結，或已凍結但附放行理由）；
+        bool: True 表示通過（協調票、版本未凍結，或已凍結但附放行理由）；
         False 表示應阻擋建票（已印出錯誤與二擇一處置，呼叫端應 return 1）
     """
     from ticket_system.lib.version import (
@@ -755,7 +797,28 @@ def validate_version_scope_gate(
         suggest_overflow_version,
     )
 
-    if not is_version_scope_frozen(version):
+    frozen = is_version_scope_frozen(version)
+
+    if coordination:
+        if scope_blocker:
+            print(format_warning(
+                "[WARNING] 協調票免凍結檢查，不需要 --scope-blocker；寫入後會擋下 "
+                "{version} 的發版",
+                version=version,
+            ))
+        elif frozen:
+            print(format_info(
+                "[版本範圍凍結] 協調票不計入範圍，免凍結檢查",
+            ))
+        return True
+
+    if not frozen:
+        if scope_blocker:
+            print(format_warning(
+                "[WARNING] 版本 {version} 未凍結，這個阻擋只在發 {version} 時檢查；"
+                "要擋的是已凍結版本時請以 --version 指定",
+                version=version,
+            ))
         return True
 
     if scope_blocker:

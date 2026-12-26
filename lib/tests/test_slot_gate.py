@@ -372,6 +372,20 @@ def test_entry_removed_on_acquire_giveup_timeout_and_signal(monkeypatch, tmp_pat
     hold.release()
 
 
+@pytest.mark.parametrize("estimate,held", [(0, False), (999, True)], ids=["overrun", "capped"])
+def test_giveup_prints_refused_mark_on_its_own_line(monkeypatch, tmp_path, capsys, estimate, held):
+    """持有者命令含換行時標記仍獨立成行；呼叫端靠這一行區分命令自己的 125。"""
+    monkeypatch.setenv("CLAUDE_SLOT_LOCK_DIR", str(tmp_path))
+    hold, _ = slot_gate.acquire_slot(["x", "line1\nline2"], lambda: None, estimate_seconds=estimate)
+    monkeypatch.setenv("CLAUDE_SLOT_WAIT_LIMIT", SHORT_LIMIT)
+    if held:  # 總等待上限只套用在帶持有標記的子程序
+        monkeypatch.setenv(slot_gate.HELD_ENV, str(os.getpid()))
+    _, early = slot_gate.acquire_slot(["x"], lambda: None, estimate_seconds=0)
+    hold.release()
+    assert early == slot_gate.SLOT_WAIT_EXIT_CODE
+    assert f"run-with-timeout: {slot_gate.SLOT_REFUSED_MARK}" in capsys.readouterr().err.splitlines()
+
+
 def test_waiting_notice_shows_position_and_ahead_count(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("CLAUDE_SLOT_LOCK_DIR", str(tmp_path))
     monkeypatch.setenv("CLAUDE_SLOT_WAIT_LIMIT", SHORT_LIMIT)

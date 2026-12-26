@@ -27,6 +27,7 @@ Source: ticket 0.2.1-W3-893（來源 ANA 0.2.1-W3-825）
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -461,6 +462,44 @@ class TestWorktreeBranchResolution:
         result = self._commit_check(wt, project_dir=wt)
         assert result.returncode == 0, result.stderr
 
+    def test_skill_py_commit_on_main_denied(self, wt_repo):
+        main, wt = wt_repo
+        rel = ".claude/skills/x/y.py"
+        self._stage(wt, rel)
+        allowed = self._commit_check(wt, project_dir=main)
+        assert allowed.returncode == 0, allowed.stderr
+        self._stage(main, rel)
+        result = self._commit_check(main, project_dir=main)
+        assert result.returncode == 2
+        assert "branch-verify" in result.stderr
+
+    def test_skill_md_commit_on_main_allowed(self, wt_repo):
+        main, _ = wt_repo
+        self._stage(main, ".claude/skills/x/SKILL.md")
+        result = self._commit_check(main, project_dir=main)
+        assert result.returncode == 0, result.stderr
+
+    def test_skill_py_merge_commit_on_main_allowed(self, wt_repo):
+        main, wt = wt_repo
+        self._stage(wt, ".claude/skills/x/y.py")
+        _run_git(["commit", "-q", "-m", "skill"], cwd=wt)
+        rc, _o, err = _run_git(["merge", "-q", "--no-ff", "--no-commit", "feat/x"], cwd=main)
+        assert rc == 0, err
+        result = self._commit_check(main, project_dir=main)
+        assert result.returncode == 0, result.stderr
+
+    def test_skill_version_only_commit_on_main_allowed(self, wt_repo):
+        main, _ = wt_repo
+        init = main / ".claude/skills/x/pkg/__init__.py"
+        init.parent.mkdir(parents=True)
+        init.write_text('__version__ = "1.0.0"\n', encoding="utf-8")
+        _run_git(["add", "."], cwd=main)
+        _run_git(["commit", "-q", "-m", "init"], cwd=main)
+        init.write_text('__version__ = "1.0.1"\n', encoding="utf-8")
+        _run_git(["add", "."], cwd=main)
+        result = self._commit_check(main, project_dir=main)
+        assert result.returncode == 0, result.stderr
+
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
@@ -822,3 +861,175 @@ class TestBinaryContentSkip:
         result = self._commit(scratch_repo)
         assert result.returncode == 2
         assert "[settings-json-syntax]" in result.stderr
+
+
+class TestDirectCommitHint:
+    """保護分支上的直接提交提示會影響哪些套件。只改輸出，放行結果不變。"""
+
+    _HINT = "[直接提交提示] 這次提交不經合併閘門，會影響套件："
+    _UNDETERMINED = "無法判定受影響套件，照常放行："
+    _RULE = ".claude/rules/core/a.md"
+
+    @pytest.fixture()
+    def repo(self, tmp_path):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _run_git(["init", "-q", "-b", "main"], cwd=repo)
+        _run_git(["config", "user.email", "test@example.com"], cwd=repo)
+        _run_git(["config", "user.name", "Test"], cwd=repo)
+        (repo / "README.md").write_text("x\n", encoding="utf-8")
+        _run_git(["add", "README.md"], cwd=repo)
+        _run_git(["commit", "-q", "-m", "baseline"], cwd=repo)
+        return repo
+
+    @pytest.fixture()
+    def fake_uv(self, tmp_path):
+        """假 uv：記下被呼叫過並以結束碼 2 結束。回傳 (bin 目錄, 標記檔)。"""
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        marker = tmp_path / "uv-called"
+        script = bin_dir / "uv"
+        script.write_text(f"#!/bin/sh\n: > '{marker}'\necho boom >&2\nexit 2\n", encoding="utf-8")
+        script.chmod(0o755)
+        return bin_dir, marker
+
+    def _write(self, repo, rel, text="內容\n", stage=True):
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        if stage:
+            _run_git(["add", rel], cwd=repo)
+
+    def _run(self, repo, command="git commit -m x", path_prefix=None):
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(repo))
+        if path_prefix:
+            env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
+        return subprocess.run(
+            [sys.executable, str(HOOKS_DIR / "commit-stage-guard-gate-hook.py")],
+            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command},
+                              "cwd": str(repo)}),
+            cwd=str(repo), capture_output=True, text=True, env=env,
+        )
+
+    def _context(self, result):
+        if not result.stdout.strip():
+            return ""
+        return json.loads(result.stdout)["hookSpecificOutput"].get("additionalContext", "")
+
+    def test_rule_file_on_main_hints_hooks_suite(self, repo):
+        self._write(repo, self._RULE)
+        result = self._run(repo)
+        assert result.returncode == 0, result.stderr
+        assert self._HINT + "hooks。" in self._context(result)
+
+    def test_declared_docs_scope_hints_declared_suite(self, repo):
+        self._write(repo, ".claude/project-integration/merge-gate.yaml",
+                    'suites:\n  spec-check:\n    prefixes: ["docs/spec/"]\n    command: ["true"]\n',
+                    stage=False)
+        self._write(repo, "docs/spec/a.md")
+        result = self._run(repo)
+        assert result.returncode == 0, result.stderr
+        assert self._HINT + "spec-check。" in self._context(result)
+
+    @pytest.mark.parametrize("command", [
+        "git add .claude/rules/core/a.md && git commit -m x",
+        "git add .claude/rules && git commit -m x",
+        "git -C {repo} add .claude/rules/core/a.md && git -C {repo} commit -m x",
+    ], ids=["file", "directory", "dash-C"])
+    def test_add_and_commit_in_one_command_hints(self, repo, command):
+        self._write(repo, self._RULE, stage=False)
+        result = self._run(repo, command.format(repo=repo))
+        assert result.returncode == 0, result.stderr
+        assert self._HINT + "hooks。" in self._context(result)
+
+    @pytest.mark.parametrize("case", ["ticket-only", "merge", "feature-branch"])
+    def test_no_hint_and_no_subprocess(self, repo, fake_uv, case):
+        bin_dir, marker = fake_uv
+        if case == "ticket-only":
+            self._write(repo, "docs/work-logs/v1/v1.0/v1.0.0/tickets/t.md")
+        elif case == "feature-branch":
+            _run_git(["checkout", "-q", "-b", "feat/x"], cwd=repo)
+            self._write(repo, self._RULE)
+        else:
+            _run_git(["checkout", "-q", "-b", "side"], cwd=repo)
+            self._write(repo, self._RULE)
+            _run_git(["commit", "-q", "-m", "side"], cwd=repo)
+            _run_git(["checkout", "-q", "main"], cwd=repo)
+            _run_git(["merge", "-q", "--no-ff", "--no-commit", "side"], cwd=repo)
+            assert (repo / ".git" / "MERGE_HEAD").is_file()
+        result = self._run(repo, path_prefix=bin_dir)
+        assert result.returncode == 0, result.stderr
+        assert self._HINT not in result.stdout
+        assert not marker.exists()
+
+    def test_denied_commit_does_not_query(self, repo, fake_uv):
+        bin_dir, marker = fake_uv
+        self._write(repo, ".claude/tickets/a.md")
+        result = self._run(repo, path_prefix=bin_dir)
+        assert result.returncode == 2
+        assert not marker.exists()
+
+    def test_query_failure_allows_with_reason(self, repo, fake_uv):
+        bin_dir, marker = fake_uv
+        self._write(repo, self._RULE)
+        result = self._run(repo, path_prefix=bin_dir)
+        assert marker.exists()
+        assert result.returncode == 0
+        assert self._HINT not in result.stdout
+        assert self._UNDETERMINED + "結束碼 2：boom" in result.stderr
+
+    def test_broken_declaration_allows_with_reason(self, repo):
+        self._write(repo, ".claude/project-integration/merge-gate.yaml", "suites: [\n", stage=False)
+        self._write(repo, self._RULE)
+        result = self._run(repo)
+        assert result.returncode == 0, result.stderr
+        assert self._HINT not in result.stdout
+        assert self._UNDETERMINED in result.stderr
+        assert "merge-gate.yaml" in result.stderr
+
+    # 無法解析成路徑的 git add 引數：realpath 拋 ValueError（含 UnicodeEncodeError）
+    _BAD_PATHS = pytest.mark.parametrize("bad", ["a\x00b", "a\ud800b"], ids=["nul", "surrogate"])
+
+    @_BAD_PATHS
+    def test_unresolvable_add_path_keeps_deny(self, repo, bad):
+        self._write(repo, self._RULE, "引用 W9-002 的分析\n")
+        result = self._run(repo, f"git add '{bad}' && git commit -m x")
+        assert result.returncode == 2, result.stderr
+        assert "reference-stability-rule8-guard" in result.stderr
+
+    @_BAD_PATHS
+    def test_unresolvable_add_path_allows_with_reason(self, repo, bad):
+        self._write(repo, self._RULE)
+        result = self._run(repo, f"git add '{bad}' && git commit -m x")
+        assert result.returncode == 0, result.stderr
+        assert result.stderr.count(self._UNDETERMINED) == 1
+
+    def test_hint_exception_keeps_warn(self, repo, monkeypatch, capsys):
+        def boom(paths, project_root):
+            raise KeyError("boom")
+
+        self._write(repo, ".claude/skills/x/SKILL.md")
+        monkeypatch.setattr(hook_module, "_query_suites", boom)
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}, "cwd": str(repo)}
+        )))
+        monkeypatch.chdir(repo)
+        assert hook_module.main() == 0
+        err = capsys.readouterr().err
+        assert self._UNDETERMINED in err
+        assert "WARN 級發現" in err
+
+    def test_query_timeout_allows_with_reason(self, repo, monkeypatch, capsys):
+        def timeout(paths, project_root):
+            raise subprocess.TimeoutExpired("uv", 20)
+
+        self._write(repo, self._RULE)
+        monkeypatch.setattr(hook_module, "_query_suites", timeout)
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": "git commit -m x"}, "cwd": str(repo)}
+        )))
+        monkeypatch.chdir(repo)
+        assert hook_module.main() == 0
+        captured = capsys.readouterr()
+        assert self._HINT not in captured.out
+        assert self._UNDETERMINED in captured.err

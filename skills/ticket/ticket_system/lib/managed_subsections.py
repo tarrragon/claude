@@ -26,12 +26,16 @@ PREPARED_SECTION_HEADING = "備妥核對"
 # 結案前提：dispatch 對 hook 類 IMP 票冪等覆寫的盤點表欄名與證據形式
 CLOSING_PREREQ_SECTION = "結案前提"
 
-# dispatch 與 mark-prepared 管理的 H3 子節（append-log --replace 取代 Problem Analysis 時保留）
+# 契約變更紀錄：append-log --replace／set-how 帶 --confirm-drop 刪除內容時追加
+CONTRACT_CHANGE_SECTION_HEADING = "契約變更紀錄"
+
+# dispatch、mark-prepared 與覆寫確認管理的 H3 子節（append-log --replace 取代 Problem Analysis 時保留）
 CLI_MANAGED_H3_HEADINGS = (
     DISPATCH_LOG_SECTION,
     COMMIT_SECTION_HEADING,
     PREPARED_SECTION_HEADING,
     CLOSING_PREREQ_SECTION,
+    CONTRACT_CHANGE_SECTION_HEADING,
 )
 
 # ticket create 寫入的 H3 子節（與 CLI_MANAGED_H3_HEADINGS 同語意，產生者為 create）

@@ -26,6 +26,7 @@ from lib.sync_exclude_manifest import (
 from lib.sync_pull_merge import (
     _OVERRIDE_SKIPPED,
     _ensure_conflicts_dir,
+    _is_crlf_checkout,
     _is_overridden_skill,
     print_color,
     run_git,
@@ -88,21 +89,39 @@ def should_use_full_overlay(claude_dir: Path, base_reachable: bool) -> bool:
     return not base_reachable
 
 
-def _files_differ(src: Path, dst: Path) -> bool:
-    """比對兩個檔案是否不同。大檔案用 size 快速判斷，小檔案做完整內容比對。"""
+def _files_differ(upstream: Path, local: Path) -> bool:
+    """比對上游檔與本地檔是否不同；引數順序有意義（上游, 本地）。
+
+    只差 autocrlf 換行（本地全為 CRLF、上游不含 CR、非二進位）視為相同，僅限
+    兩檔都不超過大檔門檻。大小相同時，大檔以 size 判斷，小檔做完整內容比對。
+    """
     # 拒絕比對符號連結，視為不同以確保安全
-    if src.is_symlink() or dst.is_symlink():
+    if upstream.is_symlink() or local.is_symlink():
         return True
-    src_stat = src.stat()
-    dst_stat = dst.stat()
-    # 大小不同一定不同
-    if src_stat.st_size != dst_stat.st_size:
-        return True
+    upstream_size = upstream.stat().st_size
+    local_size = local.stat().st_size
+    if upstream_size != local_size:
+        if max(upstream_size, local_size) > _LARGE_FILE_THRESHOLD:
+            return True
+        return not _differs_only_by_crlf(upstream, local)
     # 大檔案：大小相同就視為相同（避免全量比對）
-    if src_stat.st_size > _LARGE_FILE_THRESHOLD:
+    if upstream_size > _LARGE_FILE_THRESHOLD:
         return False
     # 小檔案：完整內容比對
-    return not filecmp.cmp(str(src), str(dst), shallow=False)
+    return not filecmp.cmp(str(upstream), str(local), shallow=False)
+
+
+def _differs_only_by_crlf(upstream: Path, local: Path) -> bool:
+    """本地為上游的 autocrlf 檢出版本時為 True；讀取失敗回 False（視為不同）。"""
+    try:
+        upstream_content = upstream.read_bytes()
+        local_content = local.read_bytes()
+    except OSError as exc:
+        sys.stderr.write(f"[sync-pull] 無法讀取檔案以比對換行，視為不同: {exc}\n")
+        return False
+    if not _is_crlf_checkout(local_content, None, upstream_content):
+        return False
+    return local_content.replace(b"\r\n", b"\n") == upstream_content
 
 
 def _reset_override_skipped() -> None:

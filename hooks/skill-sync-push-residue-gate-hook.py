@@ -14,8 +14,10 @@ private skill 被 push 至任何遠端。
 存量上百，擋下來的結果是每次 push 都要 --force，而習慣性加 --force 會連帶
 讓 blocking 級的真訊號失去效力。
 
-旁路：命令自帶 `--force` 時，殘留檢查放行——push 本身已用該旗標表達「我
-知道自己在做什麼」，再要一個獨立旗標只是增加記憶負擔。
+旁路：同一推送陳述帶 `--force` 時，殘留檢查放行——push 本身已用該旗標表達
+「我知道自己在做什麼」，再要一個獨立旗標只是增加記憶負擔。其他陳述的
+`--force` 不算。例外：名稱只由 regex 取到時（例如推送寫在另一個程式執行的
+引號字串內），無陳述可對應，`--force` 看整條命令。
 
 private skill 守衛：`.claude/sync-skills.yaml` 的 `private` 清單宣告該
 skill 設計上不進任何遠端（框架 repo 與 skill 發佈庫皆不進）。skill-sync
@@ -42,6 +44,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 
 from lib import setup_hook_logging, run_hook_safely  # noqa: E402
+from lib.git_command_parse import parse_command_statements  # noqa: E402
+from lib.test_command_parse import executable_text, split_redirections  # noqa: E402
 from lib.sync_exclude_manifest import load_sync_skills_config  # noqa: E402
 from skill_residue_detector import (  # noqa: E402
     EXEMPT_HINT,
@@ -50,17 +54,112 @@ from skill_residue_detector import (  # noqa: E402
     scan_skill,
 )
 
-# `skill-sync push <name>`，允許中間夾雜旗標
-_PUSH_RE = re.compile(r"skill-sync\s+(?:[-\w]+\s+)*?push\s+(?:-\S+\s+)*([\w.-]+)")
+_SKILL_NAME_RE = re.compile(r"[\w.-]+")
+
+# 直接比對原命令（含引號與 heredoc 內文）：允許名稱帶引號
+_PUSH_RE = re.compile(r"skill-sync\s+(?:[-\w]+\s+)*?push\s+(?:-\S+\s+)*[\"']?([\w.-]+)")
+
+# 豁免判定：引號外出現任一字元即不豁免；雙引號內另一組
+_UNQUOTED_SHELL_CHARS = frozenset(";|&()<>`$\\\n\r{}!*?~#")
+_DOUBLE_QUOTED_SHELL_CHARS = frozenset("$`\\")
 
 
 def project_root() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
+def _push_args(statement: list[str]) -> list[str] | None:
+    """陳述為 skill-sync push 時回傳 push 之後的 token（不含重導向），否則 None。"""
+    tokens, _ = split_redirections(statement)
+    for index, token in enumerate(tokens):
+        if Path(token).name != "skill-sync":
+            continue
+        rest = tokens[index + 1:]
+        while rest and rest[0].startswith("-"):
+            rest.pop(0)
+        if rest and rest[0] == "push":
+            return rest[1:]
+    return None
+
+
+def _name_in(args: list[str]) -> str | None:
+    first = next((t for t in args if not t.startswith("-")), None)
+    return first if first and _SKILL_NAME_RE.fullmatch(first) else None
+
+
+def _regex_targets(command: str) -> dict[str, bool]:
+    """regex 對原命令比對到的全部名稱；--force 看整條命令。"""
+    forced = "--force" in command
+    return {match.group(1): forced for match in _PUSH_RE.finditer(command)}
+
+
+def _named_pushes(statements: list[list[str]]) -> list[tuple[str, bool]]:
+    """取得到名稱的推送陳述：(名稱, 該陳述是否帶 --force)。"""
+    found = []
+    for statement in statements:
+        args = _push_args(statement)
+        name = _name_in(args) if args is not None else None
+        if name is not None:
+            found.append((name, "--force" in statement))
+    return found
+
+
+def _statement_targets(command: str) -> dict[str, bool]:
+    """推送陳述的目標；可執行文字與原命令各切一次，切分失敗的一方不提供名稱。
+
+    原命令那次取回引號內的名稱。同一名稱出現多次時，每個陳述都帶 --force 才算帶。
+    """
+    targets: dict[str, bool] = {}
+    for text in (executable_text(command), command):
+        for name, forced in _named_pushes(parse_command_statements(text) or []):
+            targets[name] = targets.get(name, True) and forced
+    return targets
+
+
+def _is_single_ticket_command(command: str) -> bool:
+    """整條命令是否為單一 ticket 呼叫且不含任何會被 shell 解讀的語法。
+
+    逐字掃描，不依賴陳述切分：辨識不出的寫法一律回 False（落在檢查側）。
+    """
+    text = command.strip(" \t\n")
+    if not text.startswith(("ticket ", "ticket\t")):
+        return False
+    quote = ""
+    for char in text:
+        if quote:
+            if char == quote:
+                quote = ""
+            elif quote == '"' and char in _DOUBLE_QUOTED_SHELL_CHARS:
+                return False
+        elif char in "\"'":
+            quote = char
+        elif char in _UNQUOTED_SHELL_CHARS:
+            return False
+    return not quote
+
+
+def parse_push_targets(command: str, logger=None) -> dict[str, bool]:
+    """回傳要檢查的 {推送目標: 是否帶 --force}；判定沒有推送時為空。
+
+    推送陳述與 regex 兩個來源聯集；唯一豁免是單一 ticket 命令。
+    """
+    if _is_single_ticket_command(command):
+        if logger:
+            logger.info("單一 ticket 命令，引數只是文字，不檢查")
+        return {}
+    targets = _statement_targets(command)
+    for name, forced in _regex_targets(command).items():
+        if name in targets:
+            continue  # 陳述與 regex 都取到時以陳述為準
+        targets[name] = forced
+        if logger:
+            logger.info("只由 regex 取到，視為 push %s（--force=%s）", name, forced)
+    return targets
+
+
 def extract_target(command: str) -> str | None:
-    match = _PUSH_RE.search(command)
-    return match.group(1) if match else None
+    """第一個要檢查的推送目標；沒有推送時為 None。"""
+    return next(iter(parse_push_targets(command)), None)
 
 
 def is_private_skill(target: str, root: Path) -> bool:
@@ -85,16 +184,27 @@ def main() -> int:
     if not command or "skill-sync" not in command:
         return 0
 
-    target = extract_target(command)
-    if not target:
-        return 0
+    try:
+        targets = parse_push_targets(command, logger)
+    except Exception as exc:  # 解析失敗不放行 private：退回 regex 判定
+        logger.error("命令解析失敗，改以 regex 判定推送：%s", exc, exc_info=True)
+        sys.stderr.write(f"[Skill Residue Gate] 命令解析失敗（{exc}），改以 regex 判定推送。\n")
+        targets = _regex_targets(command)
 
+    for target, forced in targets.items():
+        exit_code = _guarded_check_push(target, forced, logger)
+        if exit_code:
+            return exit_code
+    return 0
+
+
+def _guarded_check_push(target: str, forced: bool, logger) -> int:
     # 已確認是 skill-sync push：判定本身失敗時落在阻擋側。
     # push 到 canonical 屬對外發佈，consumer 可能在修正前取走殘留，放行後無法收回。
     # 不在 run_hook_safely 宣告整支 fail-closed：本 hook 對每個 Bash 命令都執行，
     # 整支 fail-closed 會讓模組層故障擋下所有 Bash；只在 push 命令內收緊。
     try:
-        return _check_push(target, command, logger)
+        return _check_push(target, forced, logger)
     except Exception as exc:  # 例外不吞：寫日誌與 stderr 後阻擋
         logger.error("push %s 判定失敗，保守阻擋：%s", target, exc, exc_info=True)
         sys.stderr.write(
@@ -106,7 +216,7 @@ def main() -> int:
         return 2
 
 
-def _check_push(target: str, command: str, logger) -> int:
+def _check_push(target: str, forced: bool, logger) -> int:
     """對已確認的 push 目標執行 private 與殘留檢查。回傳 exit code。"""
     root = project_root()
 
@@ -121,7 +231,7 @@ def _check_push(target: str, command: str, logger) -> int:
         )
         return 2
 
-    if "--force" in command:
+    if forced:
         logger.info("push %s 帶 --force，略過殘留檢查", target)
         return 0
 

@@ -57,6 +57,7 @@
   環境異常: allow + stderr 警告（不阻止，但提醒問題）
 """
 
+import logging
 import re
 import shlex
 import subprocess
@@ -66,6 +67,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from lib import setup_hook_logging, run_hook_safely, get_project_root, read_json_from_stdin, emit_hook_output
+from lib.hook_io import build_text_or_fallback
 from lib.hook_messages import ValidationMessages
 from lib.test_command_parse import RUNNER_DART, RUNNER_FLUTTER, find_test_invocations
 
@@ -142,41 +144,42 @@ def _flutter_test_rewrite(project_dir: str) -> str:
         return "flutter test"
 
 
-def build_block_reason(tool_name: str, tool_input: dict, project_dir: str = "."):
-    """回傳封堵理由；放行回 None。判定失敗由呼叫端 fail-open。
+_TEST_REASON_FALLBACK = (
+    "偵測到會繞過本機名額閘門的測試或編譯命令。請以 run-with-timeout.py 包裝後執行。")
+_MERGE_REASON_FALLBACK = (
+    "偵測到以 run-with-timeout 包裝的 worktree merge。請去掉包裝直接執行。")
 
-    project_dir 決定改寫中的 flutter 命令是否帶 fvm 前綴（專案使用 FVM 時才帶）。
-    """
-    if tool_name == "mcp__dart__run_tests":
-        if _mcp_has_paths(tool_input):
-            return None
-        flutter_test = _flutter_test_rewrite(project_dir)
-        return (
-            "mcp__dart__run_tests 未帶 paths，或有 root 未帶 paths，會跑全套件，繞過本機名額閘門。"
-            "請改用 Bash 經包裝執行：python3 {} {} -- {}"
-            "（{} 為逾時秒數，可依套件大小調整）；"
-            "或在每個 root 的 paths 指定具體測試檔（指定具體測試檔的執行不需排隊）。".format(
-                WRAPPER_PATH, WRAPPER_TIMEOUT_SECONDS, flutter_test, WRAPPER_TIMEOUT_SECONDS)
-        )
-    if tool_name != "Bash":
-        return None
-    # 延遲匯入：匯入失敗也走呼叫端的 fail-open，不讓封堵端故障擋掉環境檢查
-    from lib.test_command_parse import find_unwrapped_heavy_with_redirects, find_wrapped_self_slotted
-    command = tool_input.get("command", "")
-    wrapped_self_slotted = find_wrapped_self_slotted(command)
-    if wrapped_self_slotted:  # None（無法解析）與 []（無命中）皆往下走既有判定
-        suggestions = "\n".join(
-            "  " + ("{} {}".format(shlex.join(st), rd) if rd else shlex.join(st))
-            for st, rd in wrapped_self_slotted)
-        return (
-            "偵測到以 run-with-timeout 包裝的 worktree merge。merge 會自行排隊取得名額，"
-            "外層計時器從啟動就開始計，閘門內的排隊時間會被算進逾時，排得久就會被外層中止；"
-            "merge 內部每個套件的逾時從取得名額後才起算，另有排隊上限，外層包裝沒有防護價值。"
-            "請去掉包裝直接執行（長時間等待改用背景執行並把輸出寫檔）：\n{}".format(suggestions)
-        )
-    unwrapped = find_unwrapped_heavy_with_redirects(command)
-    if not unwrapped:  # None（無法解析）與 []（無 heavy）皆放行
-        return None
+
+def _reason_or_fallback(builder, fallback: str) -> str:
+    """判定完成後組封堵理由；組裝失敗仍回傳固定文字，維持 deny。"""
+    return build_text_or_fallback(
+        builder, fallback, "pre-test-hook", logging.getLogger("pre-test-hook"))
+
+
+def _mcp_reason(project_dir: str) -> str:
+    flutter_test = _flutter_test_rewrite(project_dir)
+    return (
+        "mcp__dart__run_tests 未帶 paths，或有 root 未帶 paths，會跑全套件，繞過本機名額閘門。"
+        "請改用 Bash 經包裝執行：python3 {} {} -- {}"
+        "（{} 為逾時秒數，可依套件大小調整）；"
+        "或在每個 root 的 paths 指定具體測試檔（指定具體測試檔的執行不需排隊）。".format(
+            WRAPPER_PATH, WRAPPER_TIMEOUT_SECONDS, flutter_test, WRAPPER_TIMEOUT_SECONDS)
+    )
+
+
+def _wrapped_merge_reason(wrapped_self_slotted) -> str:
+    suggestions = "\n".join(
+        "  " + ("{} {}".format(shlex.join(st), rd) if rd else shlex.join(st))
+        for st, rd in wrapped_self_slotted)
+    return (
+        "偵測到以 run-with-timeout 包裝的 worktree merge。merge 會自行排隊取得名額，"
+        "外層計時器從啟動就開始計，閘門內的排隊時間會被算進逾時，排得久就會被外層中止；"
+        "merge 內部每個套件的逾時從取得名額後才起算，另有排隊上限，外層包裝沒有防護價值。"
+        "請去掉包裝直接執行（長時間等待改用背景執行並把輸出寫檔）：\n{}".format(suggestions)
+    )
+
+
+def _unwrapped_reason(unwrapped) -> str:
     suggestions = "\n".join("  " + _wrapped_form(st, rd) for st, rd in unwrapped)
     return (
         "偵測到未經 run-with-timeout 包裝的 heavy 命令（全套件測試或編譯），"
@@ -186,6 +189,30 @@ def build_block_reason(tool_name: str, tool_input: dict, project_dir: str = ".")
         "指定具體測試檔的執行不需排隊、不需包裝。".format(
             w=WRAPPER_PATH, s=WRAPPER_TIMEOUT_SECONDS, sg=suggestions)
     )
+
+
+def build_block_reason(tool_name: str, tool_input: dict, project_dir: str = "."):
+    """回傳封堵理由；放行回 None。判定失敗由呼叫端 fail-open。
+
+    project_dir 決定改寫中的 flutter 命令是否帶 fvm 前綴（專案使用 FVM 時才帶）。
+    """
+    if tool_name == "mcp__dart__run_tests":
+        if _mcp_has_paths(tool_input):
+            return None
+        return _reason_or_fallback(lambda: _mcp_reason(project_dir), _TEST_REASON_FALLBACK)
+    if tool_name != "Bash":
+        return None
+    # 延遲匯入：匯入失敗也走呼叫端的 fail-open，不讓封堵端故障擋掉環境檢查
+    from lib.test_command_parse import find_unwrapped_heavy_with_redirects, find_wrapped_self_slotted
+    command = tool_input.get("command", "")
+    wrapped_self_slotted = find_wrapped_self_slotted(command)
+    if wrapped_self_slotted:  # None（無法解析）與 []（無命中）皆往下走既有判定
+        return _reason_or_fallback(
+            lambda: _wrapped_merge_reason(wrapped_self_slotted), _MERGE_REASON_FALLBACK)
+    unwrapped = find_unwrapped_heavy_with_redirects(command)
+    if not unwrapped:  # None（無法解析）與 []（無 heavy）皆放行
+        return None
+    return _reason_or_fallback(lambda: _unwrapped_reason(unwrapped), _TEST_REASON_FALLBACK)
 
 
 def build_indirect_runner_hint(tool_input: dict, logger):

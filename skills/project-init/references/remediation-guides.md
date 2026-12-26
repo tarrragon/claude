@@ -507,19 +507,19 @@ project-init check
 症狀：
 ```
 ticket (1.0.0) [MISSING]
-  → 需執行: python3 .claude/scripts/install-skill-clis.py
+  → 需執行: uv run --no-project .claude/scripts/install-skill-clis.py
 ```
 
 修復步驟（CLI 為 cwd-resolving shim，不使用 `uv tool install`）：
 
 1. 在專案根目錄安裝 shim：
 ```bash
-python3 .claude/scripts/install-skill-clis.py
+uv run --no-project .claude/scripts/install-skill-clis.py
 ```
 
 2. 驗證安裝：
 ```bash
-python3 .claude/scripts/install-skill-clis.py --check
+uv run --no-project .claude/scripts/install-skill-clis.py --check
 ticket --version
 ```
 

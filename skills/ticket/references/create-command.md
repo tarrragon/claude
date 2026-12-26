@@ -81,11 +81,20 @@
 | why | `--why` | 空值、「待定義」 | DOC 類型 |
 | how_strategy | `--how-strategy` | 空值、「待定義」 | 無 |
 
-**退出碼與 auto-commit 失敗**：`create` 落盤後會自動提交票檔。提交遇暫時性鎖競爭時退避重試（等待總和上限約 5 秒）；最終仍失敗時 stderr 輸出 `[WARNING]`（含失敗原因、鎖檔路徑、補救指令），票檔保留在 working tree、不回滾建票，並以專用退出碼 **75**（`EXIT_AUTO_COMMIT_FAILED`，`ticket_system/lib/git_utils.py`）結束，與建票失敗（1）區分。工具絕不自動刪除鎖檔：過期鎖須先確認沒有 git 行程在執行，再由人依鎖檔內容判斷後手動移除。目錄非 git repo 時僅 stderr 提示、退出碼維持 0。呼叫端判成敗讀 `$?`：75 代表「票已建、未入庫」，補救為手動提交該票檔。
+**退出碼與 auto-commit 失敗**：`create` 落盤後會自動提交票檔。提交有兩種重試，分開計次：HEAD 被並行推進（CAS 拒絕）時短暫等待（至多 0.05 秒）後以新 HEAD 重建，前 3 次必做，其後在自首次嘗試起 60 秒內至多重試到第 20 次；暫時性鎖競爭時以帶隨機量的退避重試（基準 0.5、1、2 秒乘 0.5 至 1.5，前 3 次必做，其後受等待總和 5 秒與牆鐘 20 秒限制）。最終仍失敗時 stderr 輸出 `[WARNING]`（含失敗原因、鎖檔路徑、補救指令），票檔保留在 working tree、不回滾建票，並以專用退出碼 **75**（`EXIT_AUTO_COMMIT_FAILED`，`ticket_system/lib/git_utils.py`）結束，與建票失敗（1）區分。工具絕不自動刪除鎖檔：過期鎖須先確認沒有 git 行程在執行，再由人依鎖檔內容判斷後手動移除。目錄非 git repo 時僅 stderr 提示、退出碼維持 0。呼叫端判成敗讀 `$?`：75 代表「票已建、未入庫」，補救為逐行執行警告列出的命令。
 
 ## 版本歸屬引導
 
-`create` 時根據 `--type` 和 `--action` 自動建議目標版本。新功能（IMP + 實作/新增/建立/開發）→ 大版本（0.x+1.0）；修復/改善/分析/文件 → 小版本（最新已完成版本 +1 patch）。未指定 `--version` 時自動套用建議；指定但與建議不符時輸出 WARNING（不阻擋）。
+`create` 建根票時依下列順序建議目標版本。未指定 `--version` 時自動套用建議；指定但與建議不符時輸出 WARNING（不阻擋）。子票（`--parent`）一律繼承父票版本，不適用本節。
+
+1. `--source-ticket` 所指票的現行版本（已遷移票取 frontmatter `version`，非票號前綴）已在 todolist.yaml 登記時：
+   - `active` 或 `planned` 且未 `scope: frozen`：沿用該版本。
+   - 已凍結或 `completed`：取該版本的溢出目標（見〈版本範圍凍結硬閘門〉溢出目標表）。
+2. 沒有來源票，或其版本未登記、為 `backlog`、狀態非上述時，依票型：
+   - 新功能（IMP + 實作/新增/建立/開發）與 INV：帶 `proposals` 且未凍結的 `active` 版本；否則取 `active` 或 `planned`、未凍結、patch 為 0、且不小於第一個 `active` 版本的最小版本（沒有 `active` 時不設下限）；都沒有時取最高登記版本 minor+1。
+   - 其他票型：第一個 `active` 版本（凍結時取 patch+1）。
+
+根票在版本決定後一律印 `[版本] 選定 <版本>（<依據>）`，依據為建議的理由、「使用者以 --version 指定」或「自動偵測的目前版本」。
 
 ## 主題歸屬（自動推導）
 
@@ -123,11 +132,12 @@ ticket create ... --acceptance "a \|\| b 兩種寫法都被擋"
 #   串接會被整段收下為單一條目；對照輸出的條數與自己輸入的預期條數，
 #   即可當場發現任何摺疊形態（逗號、頓號等），不限已知的分隔符拆條情境。
 
-#   --where：逗號分隔
+#   --where：逗號分隔（不接受直線 | 分隔，含直線即拒絕建票）
 ticket create ... --where "file1.py,file2.py"
 
 #   --blocked-by / --related-to：逗號分隔
 #   （搭配 --parent 時，blockedBy 至多含一個同父兄弟票，超過即拒絕，見 ARCH-017）
+#   （--blocked-by 不可指向自己的祖先票，父票等子票完成會互鎖）
 ticket create ... --blocked-by "<id-a>,<id-b>"
 ```
 
@@ -203,12 +213,21 @@ ticket create --wave 2 --action "撰寫" --target "工作日誌" --type DOC \
 
 ## 重複偵測（兩層防護）
 
-`create` 在持久化前對同版本既有 Ticket 做語意相似度（Jaccard）比對，分兩層防護。閾值設定依據五場景 Jaccard 相似度實測定調：TP 逐字相同 1.000、TP 近似改寫 0.688（阻擋目標）、FP 兄弟票真實標題 0.031／0.069、FP batch 同質模板 0.400（皆不阻擋），量測資料見 `ticket_system/constants.py` 閾值常數註解。
+`create` 在持久化前對既有 Ticket 做語意相似度（Jaccard）比對，分兩層防護。閾值設定依據五場景 Jaccard 相似度實測定調：TP 逐字相同 1.000、TP 近似改寫 0.688（阻擋目標）、FP 兄弟票真實標題 0.031／0.069、FP batch 同質模板 0.400（皆不阻擋），量測資料見 `ticket_system/constants.py` 閾值常數註解。
 
 | 層 | 觸發條件 | 行為 | 旁路 |
 |----|---------|------|------|
-| Tier 1 警告層 | 同版本 pending / in_progress / completed(7d) + 相似度 >= `DUPLICATE_DETECTION_THRESHOLD`（0.3） | stdout `[WARNING]`，**不阻擋** | 無需（不阻擋） |
+| Tier 1 清單層 | 本版加 active／planned 版本的 pending / in_progress / completed(7d)；相似度（標題、標題加 what 取大者）>= `DUPLICATE_DETECTION_THRESHOLD`（0.3），或 where.files 重疊且至少一方寫入 | stdout `[相近既有票]` 清單，最多 5 張，**不阻擋** | 無需（不阻擋） |
 | Tier 2 阻擋層 | 同版本 pending / in_progress + 相似度 >= `DUPLICATE_BLOCK_THRESHOLD`（0.6） + 候選建立時間在 `DUPLICATE_BLOCK_WINDOW_MINUTES`（60 分鐘）內 | `[ERROR]` + `exit 1` 阻擋 | `--allow-duplicate` |
+
+清單的排序值是相似度，有重疊檔時加 0.1；同分依重疊檔數、票號排序。重疊判定不計 `SKILL.md`、`CHANGELOG.md`、`pyproject.toml`、`__init__.py`、`uv.lock`。清單在寫檔前輸出，`--dry-run` 輸出相同清單列（不含關閉新票命令）。
+
+先以 `--dry-run` 預檢，看過清單後再另一次呼叫實建，不把兩者串在同一個命令。串在一起時清單尚未被讀到，票已建成。
+
+```bash
+ticket create ... --dry-run   # 第一次呼叫：看清單
+ticket create ...             # 第二次呼叫：確認不重複後實建
+```
 
 候選建立時間以 ticket md 檔案 birth time（fallback mtime）判定，frontmatter `created` 僅日期粒度不足以支撐 60 分鐘級窗口。
 
@@ -224,7 +243,7 @@ ticket create --wave 1 --action "實作" --target "XXX" --allow-duplicate \
 
 使用 `--allow-duplicate` 時放行建立，並在 stdout 標註 `[INFO] --allow-duplicate 已啟用，略過同窗口高相似度阻擋`。
 
-> **batch-create 差異**：`batch-create` 僅套用 Tier 1 警告層，**不套用** Tier 2 阻擋層——批次內部同質性高，阻擋誤報風險大。
+> **batch-create 差異**：`batch-create` 不印上述清單，僅套用同版本、標題加 what 相似度的 `[WARNING]` 警告，**不套用** Tier 2 阻擋層——批次內部同質性高，阻擋誤報風險大。
 
 ## 可攜問題分流硬閘門
 
@@ -254,11 +273,11 @@ ticket create --wave 1 --action "實作" --target "XXX" --allow-duplicate \
 
 ```bash
 # 查重指令範本（阻擋訊息會原樣印出）
-python3 .claude/skills/framework-issue/scripts/section_comment.py dedup \
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py dedup \
   --keywords "關鍵字一" "關鍵字二"
 
 # 情境 a：本票只記錄/分析問題 → 命中既有 issue 以 observe 附加，不呼叫 create
-python3 .claude/skills/framework-issue/scripts/section_comment.py observe \
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py observe \
   <issue-ref> --body "..."
 
 # 情境 b：本票要執行程式碼變更 → 命中 issue 仍建票，issue 號即查重結論
@@ -277,6 +296,9 @@ ticket create --wave 3 --action "修復" --target "XXX" \
 | 情境 | 行為 |
 |------|------|
 | 目標版本 `scope` 欄位缺席或非 `frozen` | 不觸發，正常建票 |
+| 目標版本未凍結 + `--scope-blocker "<理由>"` | 正常建票，`[WARNING]` 提示版本未凍結：這個阻擋只在發該版本時檢查，要擋的是已凍結版本時以 `--version` 指定 |
+| `--coordination`（協調票） | 放行，協調票不計入版本範圍；版本凍結時印「免凍結檢查」，不寫入 `scope_blocker` |
+| `--coordination` + `--scope-blocker "<理由>"`（不論是否凍結） | 放行並寫入理由，`[WARNING]` 提示協調票不需要此旗標，寫入後會擋下該版本的發版 |
 | 目標版本 `scope: frozen` + 未帶 `--scope-blocker` | 阻擋，印出相對凍結版本計算的溢出目標與二擇一處置 |
 | 目標版本 `scope: frozen` + `--scope-blocker ""`（空字串） | 阻擋（只給旗標不給理由仍視為未給） |
 | 目標版本 `scope: frozen` + `--scope-blocker "<理由>"` | 放行（`[WARNING]` 印出放行理由） |
@@ -290,7 +312,7 @@ ticket create --wave 3 --action "修復" --target "XXX" \
 
 | 條件 | 溢出目標 |
 |------|---------|
-| todolist.yaml 中存在版本號大於基準、狀態為 `planned` 或 `active`、且未 `scope: frozen` 的版本 | 路由至其中最小者（開放後繼優先，避免建議未註冊版本的噪音） |
+| todolist.yaml 中存在版本號大於基準、狀態為 `planned` 或 `active`、且未 `scope: frozen` 的版本 | 路由至其中最小者（開放後繼優先，避免建議未註冊版本的噪音）；新功能只取其中 patch 為 0 者 |
 | 無開放後繼 + IMP 且 `--action` 屬新功能動詞（實作/新增/建立/開發） | minor+1.0（如 `0.1.0` → `0.2.0`） |
 | 無開放後繼 + 其餘（含修復/改善/分析/文件） | patch+1（如 `0.1.0` → `0.1.1`） |
 

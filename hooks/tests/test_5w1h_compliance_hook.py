@@ -628,15 +628,13 @@ class TestMainEntryRealPayload:
     def test_E1_compliant_todos_allowed_via_main(self):
         rc, out, _ = _run_main(_todo_payload(_COMPLIANT_CONTENT))
         assert rc == 0
-        decision = json.loads(out).get("hookSpecificOutput", {})
-        assert decision.get("permissionDecision", "allow") != "deny"
+        assert out == ""  # 放行不輸出決定
 
     def test_E1_todos_without_5w1h_markers_not_denied(self):
         """一般待辦項（不含 Who/How 欄位）不屬 5W1H 決策，不應被阻擋"""
         rc, out, _ = _run_main(_todo_payload("修正 README 錯字"))
         assert rc == 0
-        decision = json.loads(out).get("hookSpecificOutput", {})
-        assert decision.get("permissionDecision", "allow") != "deny"
+        assert out == ""
 
 
 # ============================================================================

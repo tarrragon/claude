@@ -20,13 +20,15 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 HOOKS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HOOKS_DIR))
 sys.path.insert(0, str(HOOKS_DIR.parent))
+
+from lib import path_permission  # noqa: E402
 
 
 def _load_hook():
@@ -139,7 +141,8 @@ def _run_as(file_path: str, session_root: Path, monkeypatch, subagent: bool = Fa
         return hook.main()
 
 
-CORE_PY = [".claude/lib/x.py", ".claude/hooks/x.py", ".claude/hooks/tests/t.py"]
+CORE_PY = [".claude/lib/x.py", ".claude/hooks/x.py", ".claude/hooks/tests/t.py",
+           ".claude/skills/x/y.py"]
 
 
 @pytest.mark.parametrize("rel", CORE_PY)
@@ -168,7 +171,7 @@ def test_main_checkout_notebook_edit_core_py_denied(repo, monkeypatch):
     assert _run_as(str(main / ".claude/hooks/x.py"), main, monkeypatch, tool="NotebookEdit") == hook.EXIT_BLOCK
 
 
-@pytest.mark.parametrize("rel", [".claude/rules/a.md", ".claude/skills/x/y.py", ".claude/hooks/x.md",
+@pytest.mark.parametrize("rel", [".claude/rules/a.md", ".claude/skills/x/SKILL.md", ".claude/hooks/x.md",
                                  ".claude/pm-rules/p.md"])
 def test_main_checkout_scope_not_overflowed(repo, monkeypatch, rel):
     # 範圍不外溢：非 lib/hooks 的 .py、hooks 下非 .py 維持放行
@@ -268,3 +271,97 @@ def test_in_repo_src_denied_message_unchanged(repo, monkeypatch, capsys):
     assert _run_as(str(main / "src" / "x.py"), main, monkeypatch) == hook.EXIT_BLOCK
     out = capsys.readouterr().out
     assert "預設拒絕" in out and "不屬任何 git repo" not in out and "! 前綴" not in out
+
+
+# ---------- 3.11.0-W1-810：主線程可寫專案外的 session 暫存區 ----------
+
+@pytest.fixture
+def scratch(tmp_path):
+    """系統暫存根下含 scratchpad 目錄段、且不屬任何 git repo 的目錄。"""
+    path = (tmp_path / "session" / "scratchpad").resolve()
+    path.mkdir(parents=True)
+    return path
+
+
+@pytest.mark.parametrize("name", ["a.md", "a.dart", "sub/dir/b.md"])
+@pytest.mark.parametrize("tool", ["Write", "Edit", "NotebookEdit"])
+def test_session_scratch_write_allowed(repo, scratch, monkeypatch, tool, name):
+    main, _ = repo
+    assert _run_as(str(scratch / name), main, monkeypatch, tool=tool) == hook.EXIT_ALLOW
+
+
+@pytest.mark.parametrize("name", ["a.md", "a.dart"])
+def test_temp_root_without_scratchpad_segment_denied(repo, tmp_path, monkeypatch, name):
+    # E2 正向對照：暫存根下但沒有 scratchpad 目錄段（檔名叫 scratchpad 不算）
+    main, _ = repo
+    plain = (tmp_path / "plain").resolve()
+    plain.mkdir()
+    assert _run_as(str(plain / name), main, monkeypatch) == hook.EXIT_BLOCK
+    assert _run_as(str(plain / "scratchpad"), main, monkeypatch) == hook.EXIT_BLOCK
+
+
+@pytest.mark.parametrize("path", ["~/scratchpad/a.md", "~/scratchpad/a.dart",
+                                  "/no-such-root-w1-810/scratchpad/a.md"])
+def test_scratchpad_outside_temp_roots_denied(repo, monkeypatch, path):
+    main, _ = repo
+    assert _run_as(os.path.expanduser(path), main, monkeypatch) == hook.EXIT_BLOCK
+
+
+@pytest.mark.parametrize("rel", ["lib/a.dart", "test/a.dart"])
+def test_project_program_files_still_denied(repo, monkeypatch, rel):
+    # 專案本身位於暫存根下，含 scratchpad 段也不放行（屬 git repo）
+    main, _ = repo
+    assert _run_as(str(main / rel), main, monkeypatch) == hook.EXIT_BLOCK
+    assert _run_as(str(main / "scratchpad" / "a.dart"), main, monkeypatch) == hook.EXIT_BLOCK
+
+
+def test_symlink_from_scratch_into_project_lib_denied(repo, scratch, monkeypatch):
+    main, _ = repo
+    (scratch / "link").symlink_to(main / "lib")
+    assert _run_as(str(scratch / "link" / "a.dart"), main, monkeypatch) == hook.EXIT_BLOCK
+
+
+def test_relative_and_dotdot_paths_are_not_scratch(repo, scratch):
+    main, _ = repo
+    assert path_permission.is_session_scratch_path("scratchpad/a.md") is False
+    escaped = f"{scratch}/../../main/lib/a.dart"
+    assert path_permission.is_session_scratch_path(escaped) is False
+
+
+@pytest.mark.parametrize("name", ["a.md", "a.dart"])
+def test_check_file_permission_allows_session_scratch(scratch, name):
+    allowed, reason = path_permission.check_file_permission(str(scratch / name), MagicMock())
+    assert allowed and "session 暫存區" in reason
+
+
+@pytest.mark.parametrize("target,error", [
+    ("lib.path_permission.find_target_repo", OSError("boom")),
+    ("lib.path_permission.os.path.realpath", ValueError("boom")),
+])
+def test_session_scratch_resolution_error_returns_false_with_warning(scratch, monkeypatch, target, error):
+    def _raise(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(target, _raise)
+    logger = MagicMock()
+    assert path_permission.is_session_scratch_path(str(scratch / "a.md"), logger) is False
+    assert "boom" in str(logger.warning.call_args)
+
+
+@pytest.mark.parametrize("rel,expected", [("scratchpad/a.dart", 0), ("other/a.dart", 2)])
+def test_bash_guard_process_scratch_dart(tmp_path, rel, expected):
+    # 守衛進程實跑：session 在 main 分支（不走開發分支跳過）
+    project = (tmp_path / "proj").resolve()
+    project.mkdir()
+    _git(project, "init", "-q", "-b", "main")
+    target = (tmp_path / "session").resolve() / rel
+    target.parent.mkdir(parents=True)
+    env = _git_env()
+    env["CLAUDE_PROJECT_DIR"] = str(project)
+    payload = {"tool_name": "Bash", "cwd": str(project),
+               "tool_input": {"command": f"echo x > {target}"}}
+    result = subprocess.run(
+        [sys.executable, str(HOOKS_DIR / "bash-write-boundary-guard-hook.py")],
+        input=json.dumps(payload), capture_output=True, text=True, env=env, cwd=str(project),
+    )
+    assert result.returncode == expected, result.stdout + result.stderr

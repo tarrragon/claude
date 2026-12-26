@@ -2,6 +2,10 @@
 
 新到舊。版號有三個住址，bump 時必須一起動：本檔最上方的 `**Version**:` 條目、`SKILL.md` frontmatter 的 `metadata.version`、`pyproject.toml` 的 `project.version`。三者相等由 `tests/test_cli.py::test_three_version_addresses_agree` 斷言，漏動任何一處測試即紅並印出三個值。（`uv.lock` 也帶版號，但由 uv 依 `pyproject.toml` 自動重算，不是人工住址。）規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.30.2（2026-12-26）— 本版變更：
+
+- **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
+
 **Version**: 1.30.1 — SKILL.md 收斂到 5k token 預算內（約 8480 → 3951）：Notes 的排除與標記、push 閘門、同步基準與方向三組條目，以及指令表後兩段方向判定說明，逐字搬到 `references/exclusions-and-markers.md`、`references/push-gates.md`、`references/sync-base-and-direction.md`，SKILL.md 留路由表。工具行為不變。
 
 **Version**: 1.30.0 — 同步基準改存 git common dir 的共用歷史清單（`<common dir>/skill-sync/sync-history.json`，`{skill: [hash, ...]}`，新在後、去重、上限 50）：原 `.skill-sync-base` 在 worktree 內 pull 時只寫在 worktree，合併回 main 後標記遺失或落後，main 報告把已收入的 skill 誤判為 CONFLICT。每個 checkout 仍在 skill 目錄寫自己的 `.skill-sync-base`（per-checkout base），同時 append 到共用清單。方向判定：local 在清單 -> 用清單規則（remote 不在 -> pull；皆在則 local 為最新一筆或 remote 較新判 pull，遠端回退由 `[SUSPECT REVERT]` 接手，其餘 conflict）；local 不在清單 -> 只看 per-checkout base（無 -> unknown；remote == base -> push；否則 conflict），因共用清單不能證明「remote 沒動過」是相對於這個 checkout；清單空 -> unknown。worktree pull 後、合併前 main 讀同一份清單，判 pull 而非 push。既有 `.skill-sync-base` 視為清單最舊一筆（遷移相容）；非 git 環境退回 skill 目錄內標記。新增 `tests/test_shared_sync_history.py`

@@ -12,15 +12,17 @@
 
 **產品程式碼** = `src/` 下任何程式檔案。
 
-**PM 不可直接寫入 `test/`**——`main-thread-edit-restriction-hook` 對 `test/*`、`*.dart` 一律 deny（實測確認，與 `pm-rules/skip-gate.md` 規則 5 一致）。
+**PM 不可直接寫入 `test/`**——`main-thread-edit-restriction-hook` 對專案內的 `test/*`、`*.dart` 一律 deny（實測確認，與 `pm-rules/skip-gate.md` 規則 5 一致）。
 
 RED 測試仍屬 Phase 2 規格定義由 PM 起草，但須寫成 `docs/` 下 companion doc（內含程式碼區塊），派發代理人材料化進 `test/`；GREEN 實作一律派發。
 
 **companion doc 路徑**：`docs/work-logs/v{major}/v{major.minor}/v{major.minor.patch}/companions/<ticket-id>-red-tests.md`（版本目錄與 `tickets/` 平行的 `companions/` 子目錄）。**Why**：`tickets/` 目錄受 ticket 檔案守衛管轄，Write 該目錄下任何檔案會被擋下（「禁止直接建立或覆寫 ticket 檔案」），companion doc 不是 ticket，不應放在其下。**Consequence**：寫入 `tickets/` 會撞守衛，PM 需改路徑重寫。**Action**：起草前確認 `companions/` 存在（不存在則 Write 時一併建立），路徑以版本目錄為準。
 
-**PM 實際可寫路徑**：`.claude/**`、`docs/**`、`CLAUDE.md`、`CHANGELOG.md`、`package.json`、`manifest.json`、`.gitignore`、`.gitattributes`、任意層級 `README.md`。
+**PM 實際可寫路徑**：`.claude/**`、`docs/**`、`CLAUDE.md`、`CHANGELOG.md`、`package.json`、`manifest.json`、`.gitignore`、`.gitattributes`、任意層級 `README.md`、專案外的 session 暫存區（scratchpad）。
 
-**同屬禁止範圍**：scratchpad（`/private/tmp/...`）與 `test/`、`lib/`、`*.dart`，不可繞道。完整允許/禁止清單見 `pm-rules/skip-gate.md` 規則 5。
+**session 暫存區可寫**：scratchpad 須同時符合三項（位於系統暫存根下、父目錄含名為 `scratchpad` 的目錄段、不屬任何 git repo），`.dart` 檔亦可；以 Bash 寫入時用絕對路徑。**Why**：平台指示暫存檔放 scratchpad。**Action**：暫存檔寫在這裡，不寫進專案。
+
+**禁止範圍不變**：專案內的 `test/`、`lib/`、`*.dart`，不可繞道。完整允許/禁止清單見 `pm-rules/skip-gate.md` 規則 5。
 
 ### 實機驗證屬 PM 職責（用戶裁示 2026-08-11）
 
@@ -200,7 +202,8 @@ SOP 詳見 `.claude/references/agent-dispatch-template.md`「tests/ 修改派發
 
 ---
 
-**Last Updated**: 2026-11-25
+**Last Updated**: 2026-12-24
+**Version**: 1.4.0 — 〈產品程式碼與測試的寫入邊界〉：專案外的 session 暫存區（scratchpad）由禁止改為可寫；專案內的 `test/`、`lib/`、`*.dart` 限制不變。
 **Version**: 1.3.0 — 〈Session-start 全量清點〉下新增〈代理人可派清單比對（每次啟動都做）〉：期望清單由 `.claude/agents/*.md` 的 frontmatter `name` 推算，與可派清單逐一比對；不完整時請用戶重開，最多 3 次，仍不完整則不派自訂代理人也不改派；另寫明啟動時完整不保證之後可派。依據：2026-11 實測。
 **Version**: 1.2.0 — 〈產品程式碼與測試的寫入邊界〉companion doc 路徑由 `tickets/` 下改為版本目錄的 `companions/`，並補三明示（`tickets/` 受 ticket 檔案守衛管轄，原路徑 Write 被擋）。
 **Version**: 1.1.0 — 〈tests/ 修改派發 SOP〉加註已被 `.claude/pm-rules/parallel-dispatch.md`〈禁止在共用主工作樹切換或建立分支（強制）〉取代，改路由至〈派發位置判準（強制）〉（框架 issue 101）。

@@ -599,9 +599,12 @@ def _double_quote_substitutions(body: str) -> str:
     return " ".join(parts)
 
 
-def _executable_text(command: str) -> str:
+def executable_text(command: str) -> str:
     """剝除 heredoc 內文與行註解後，只留下 shell 會當成命令解讀的文字。"""
     return _scan_executable(strip_line_comments(strip_heredoc_bodies(command)))
+
+
+_executable_text = executable_text  # 舊私有名稱別名，供既有匯入沿用
 
 
 def find_unrecognized_runner_mention(command: str) -> Optional[str]:
@@ -610,7 +613,7 @@ def find_unrecognized_runner_mention(command: str) -> Optional[str]:
     辨識結果為 []（可解析但無測試呼叫）或 None（無法解析）都算辨識不出；已辨識出至少
     一個測試呼叫時回 None（直接形態已由封堵端與環境檢查處理）。命令不含 runner 字樣回 None。
     """
-    match = _RUNNER_MENTION_RE.search(_executable_text(command or ""))
+    match = _RUNNER_MENTION_RE.search(executable_text(command or ""))
     if match is None:
         return None
     invocations = find_test_invocations(command)

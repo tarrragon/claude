@@ -90,7 +90,7 @@
 | 因子 | 觸發訊號 | 絆腳索 | 替代行為 |
 |------|---------|--------|---------|
 | 4.1 Charset 污染（簡體 / 日文漢字 / emoji） | AUQ payload 或對話含非繁體字符 | Hook 阻擋（askuserquestion-charset-guard） | 繁體自檢、工具修正 |
-| 4.2 Git index.lock 忽視 | 串接多個 git 寫入指令 | Bash 規則 3 拆獨立呼叫 | 每 git 寫入獨立 Bash 呼叫 |
+| 4.2 Git index.lock 忽視 | 串接多個 git 寫入指令 | Bash 規則 3 拆獨立呼叫 | 每 git 寫入獨立 Bash 呼叫；例外是 `git add && git commit` 與 `git commit && git push`（commit 接 push 不得用分號或換行） |
 
 **關聯 PC**：PC-072、PC-084、memory feedback_git_index_lock_prevention
 

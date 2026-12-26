@@ -1,12 +1,14 @@
 """checkout 身分判定共用模組（不呼叫 git 子行程）。
 
 由 bash-write-boundary-guard-hook、agent-dispatch-validation-hook、
-lib/path_permission 與 ticket-file-access-guard-hook 共用；根前綴比對
+lib/path_permission、ticket-file-access-guard-hook、presence-detection-hook
+與 uc-reference-validation-hook 共用；根前綴比對
 一律經 strip_root_prefix（分隔符、磁碟機代號大小寫、目錄邊界）。
 解析失敗一律回傳 None / False，呼叫端據此落在阻擋側。
 """
 
 import os
+import stat
 from typing import Optional
 
 
@@ -106,6 +108,47 @@ def strip_same_repo_checkout_prefix(path: str, project_root: str) -> Optional[st
         # 一律視為不同 repo（回 None），與找不到 checkout 同一側
         return None
     return strip_root_prefix(path, owner)
+
+
+def _has_ancestor(path: str, directory: str) -> bool:
+    """path 或其某個祖先與 directory 是同一個目錄（不分大小寫的檔案系統上，
+    字串前綴比對認不出大小寫不同的同一路徑）。"""
+    while True:
+        try:
+            if os.path.samefile(path, directory):
+                return True
+        except FileNotFoundError:
+            pass  # 尚未建立的層級：往上找
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
+
+
+def is_outside_checkouts(path: str, project_root: str) -> bool:
+    """目標檔不屬任何 checkout 且不在專案根之下時為 True（內容守衛據此略過）。
+
+    相對路徑回 False。True 會放寬守衛，故字面路徑與 realpath 兩者都須在外
+    （專案外連到專案內、專案內連到專案外皆回 False），且既有檔不得另有
+    hardlink（另一個名稱可能在專案內）。檔案系統查詢失敗時拋 OSError 或
+    ValueError，由呼叫端照常檢查。
+    """
+    if not is_absolute_path(path):
+        return False
+    real = os.path.realpath(path)
+    roots = (os.path.abspath(project_root), os.path.realpath(project_root))
+    for candidate in (os.path.abspath(path), real):
+        if any(strip_root_prefix(candidate, root) is not None for root in roots):
+            return False
+        if _has_ancestor(candidate, roots[-1]):
+            return False
+        if owning_checkout_root(candidate) is not None:
+            return False
+    try:
+        info = os.stat(real)
+    except FileNotFoundError:
+        return True  # 尚未建立的檔沒有其他名稱
+    return not (stat.S_ISREG(info.st_mode) and info.st_nlink > 1)
 
 
 def owning_checkout_root(abs_path: str) -> Optional[str]:

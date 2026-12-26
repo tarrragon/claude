@@ -11,7 +11,7 @@ category: <blog 的分類資料夾名，不確定時寫 inbox>
 2. 有一行「換名測試：」說明把專案名換掉後本文為何仍成立
 3. 每條主張的「身分」填 實測／讀碼推論／未驗證 之一
 4. 條件與重現欄位寫到讀者能照做：平台、版本、樣本數 N、量測點、重現指令放在哪裡
-送件：python3 .claude/skills/teaching-sync/scripts/submit_material.py <本檔> --source-ticket <來源票 ID>
+送件：uv run --no-project .claude/skills/teaching-sync/scripts/submit_material.py <本檔> --source-ticket <來源票 ID>
 -->
 
 ## 背景

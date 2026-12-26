@@ -2,7 +2,7 @@
 name: version-release
 description: "版本發布整合工具。Use for: (1) 發布新版本（合併到 main、打 Tag、推送）, (2) 發布前健康檢查（所有 Ticket 完成？CHANGELOG 更新？）, (3) 更新版本文件（worklog 狀態、CHANGELOG）。Use when: 準備發布版本、執行 /version-release check 確認發布前狀態、完成所有 Ticket 後要收尾時。"
 metadata:
-  version: 3.2.1
+  version: 3.2.2
 ---
 
 # Version Release Skill
@@ -87,9 +87,10 @@ metadata:
 
 前移清單中每張票依 `compute_overflow_target_version` 計算目標版本：**有已在
 `docs/todolist.yaml` 登記且未凍結（`status` 為 `planned` 或 `active`，
-`scope` 非 `frozen`）的最近後繼版本時，前移目標一律為該後繼版本**；僅當
-無此開放後繼時才回退舊規則（IMP 型別且 `what` 欄位首詞屬新功能動詞
-「實作/新增/建立/開發」→ minor+1；其餘 → patch+1）。`finish` 對此清單逐張
+`scope` 非 `frozen`）的最近後繼版本時，前移目標為該後繼版本**，並區分票型：
+新功能（IMP 型別且 `what` 欄位首詞屬新功能動詞「實作/新增/建立/開發」）只取
+patch 為 0 的後繼（minor），其他票型取最近的後繼。找不到符合的開放後繼時才
+回退舊規則（新功能 → minor+1；其餘 → patch+1）。`finish` 對此清單逐張
 執行 `ticket migrate <source_id> <target_version>
 --version <target_version>`（票號不變），任一張失敗即中止、不留半搬狀態。**目標版本
 必須已在 `docs/todolist.yaml` 登記**（planned 或 active 皆可），未登記時

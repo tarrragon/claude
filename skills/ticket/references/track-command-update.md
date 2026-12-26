@@ -39,14 +39,19 @@
 /ticket track set-what <id> <value>
 /ticket track set-when <id> <value>
 /ticket track set-where <id> <value>
-# set-where 的 value 依形態分流（2026-08-10 起）：
-# - 路徑型（逗號分隔且每項皆含 /）→ 只同步 where.files，where.layer 維持原值
-# - 描述型（任一項不含 /，如 "Domain Layer"）→ 只寫 where.layer，files 不動
+# set-where 的 value 分三種結果（項目以逗號分隔；不接受直線 | 分隔，位置參數與 --files 皆拒絕）：
+# - 路徑清單（每項皆可判定為路徑）→ 只寫 where.files，where.layer 維持原值
+# - 無路徑特徵（如 "Domain Layer"）→ 只寫 where.layer，files 不動
+# - 其餘拒絕、票檔不寫：含 "/" 或以副檔名結尾但無法判定為路徑清單（含 "Presentation/UI" 這類層級描述，
+#   改用 --layer）；或是路徑清單又另給 --files 而沒有 --layer
 # 需明確設定單一子欄位時用旗標：--layer <架構層級> / --files <路徑清單>
 # Why: layer 語意為架構層級，過去路徑型輸入會把逗號串接的檔案清單寫進該欄，
 # 使其失去意義且操作者不會察覺（CLI 回報只顯示 files 已同步）
 /ticket track set-why <id> <value>
 /ticket track set-how <id> <value>
+# 進行中票（in_progress）改寫 how.strategy（位置參數或 --strategy）而刪除既有句子時，結束碼 1、
+# 列出被刪句子且不寫入；確定要刪除時加 --confirm-drop <理由>（理由與被刪句子記入
+# Problem Analysis〈契約變更紀錄〉）。句子以「。」與換行切分，插入步驟後重新編號不算刪除
 
 # 事後設定或清除 scope_blocker（凍結前已存在的必要票回溯標記用）
 /ticket track set-scope-blocker <id> --reason "<發版阻擋理由>"
@@ -66,6 +71,7 @@
 # 派發前章節 Problem Analysis / Context Bundle 例外允許 pending 直寫（PM bookkeeping，不需 --force）
 /ticket track append-log <id> --section "Problem Analysis" "內容"
 /ticket track append-log <id> --section "Context Bundle" "PCB 內容（派發前分析結果，PC-040）"
+# 位置參數為空或僅空白同樣拒絕
 # --content-file <path>：自檔案逐字讀取內容，與位置參數 content 擇一（同時給或都不給即拒絕；
 # 讀檔失敗、或內容為空或僅空白，皆非 0 結束且票面不變）。內容不經命令列，適用含反引號、$(...)、git 命令形態而被 runtime 拒絕的長文；可與 --replace 併用
 /ticket track append-log <id> --section "Solution" --content-file <path>
@@ -123,6 +129,10 @@
 /ticket track set-blocked-by <id> <id2> --add          # 追加（去重）
 /ticket track set-blocked-by <id> <id2> --remove       # 移除指定 blockedBy
 /ticket track set-blocked-by <id> "<id2> <id3>" --add  # 一次追加多個：value 是單一位置參數，須引號包成一個字串（否則 argparse 報 unrecognized arguments）
+/ticket track set-blocked-by <id> <id2> --remove --confirm-empty  # 寫入後 blockedBy 為空而原本非空時必填（覆寫為 "" 亦同），否則拒絕（errno BLOCKED_BY_EMPTY_UNCONFIRMED，exit 1）
+# 覆寫與 --remove 移除到任何項目時，「新值」下一行印「移除：<清單>」
+# 覆寫與 --add 寫入後的值含自己的祖先票（父票鏈）即拒絕寫入（errno BLOCKED_BY_ANCESTOR，exit 1）；循環檢查把「父票等未終態子票」一併納入（errno BLOCKED_BY_CYCLE，環路以「（等子票）」標示）。create --blocked-by 同此兩項判定
+# --remove 實際移除項數多於指定項數時拒絕寫入（errno BLOCKED_BY_REMOVE_MISMATCH，exit 1）
 # 覆寫與 --add 指向有非終態 children 的 ANA 時，stdout 印 [HINT] 說明 ANA 將保持開啟；只提示，exit code 不變（見 create-command.md〈指向 ANA 的耦合後果提示〉）
 # 覆寫與 --add 寫入後，若本票同時依賴 2 個以上同父兄弟票（且並非全為終態），拒絕寫入（errno BLOCKED_BY_MULTI_SIBLING，exit 1，ARCH-017）；--remove 不檢查。create --parent --blocked-by、set-parent、add-child 同此判定
 
@@ -163,12 +173,21 @@
 
 ### complete 前置清單
 
-`ticket track complete` 呼叫時會依序跑過下列檢查（部分依 ticket type 才觸發），逐項先備妥可縮短來回次數。本表為原始碼逐項核對後的結果，項次順序依檢查觸發順序排列，非固定編號：
+`ticket track complete` 呼叫時會依序跑過下列檢查（部分依 ticket type 才觸發），逐項先備妥可縮短來回次數。本表為原始碼逐項核對後的結果，項次順序依檢查觸發順序排列，非固定編號。
+
+**CLI 一次列出全部未滿足項**：`complete`／`finish` 在 CLI 內收集同名分支合入、驗收、必填章節與自檢、未完成 children，以及防護類 hook 票必含項、協調票用戶待辦、ANA／DOC spawn 落地、Phase 4 審查證據、實驗器材殘留、技術債務未附票號共六個來源（後六項 CLI 與 hook 都檢查），全部印出後以結束碼 1 結束且票不變。`batch-complete` 對每張票做同一組檢查（不提供 `--unmerged-ok` 與 `--skip-body-check`）。`--skip-body-check` 只略過章節類，`--force` 只略過狀態與 children。判定記於 `.claude/hook-logs/ticket-complete-gate/`。
+
+**判定行**：末尾 `bypass=` 列出本次命令實際帶的旁路旗標（依 `unmerged-ok`、`force`、`skip-body-check` 順序，逗號分隔；沒帶為 `none`），被擋與通過都寫。
+
+**檢查器故障（放行）**：`acceptance_checkers` 套件匯入即失敗（套件 `__init__.py` 匯入的任一模組缺失或壞掉）、收集器模組無法匯入或票檔讀不到時，六個來源整個不執行並放行，寫 stderr，判定行加 `collector=not_run`；沒有其他未滿足項時 `result=not_run`，有則仍為 `blocked`。分支合入、驗收、章節與自檢、children 照常檢查。收集器執行中單一檢查器拋例外（含 phase4-decision hook 載入失敗）時寫 stderr 後略過該項。`acceptance-gate-hook` 在模組頂層匯入收集器，匯入失敗時該 hook 以結束碼 1 結束、整支檢查（含 children）不執行，由 runtime 記錄。
+
+**同鏈結案由 CLI 判定**：同一個 Bash 命令先寫票面（`ticket track` 寫入子命令或 `git merge`）再 `complete` 時，hook 讀到的是寫入前的票面。每個結案命令的執行目錄所屬 checkout 都含 `.claude/hooks/acceptance_checkers/completion_blockers.py` 時，`acceptance-gate-hook` 對上述來源（技術債務一項為 `phase4-decision-enforcement-hook`，且限同鏈寫入同一張票的正文）不阻擋，輸出 `[INFO] 結案檢查由 CLI 於執行當下判定`。從尚未併入該檔的 worktree 執行、以 `cd` 換到這種 checkout、目錄含變數或判不出 checkout、命令含 `--project`／`--directory` 選項或以路徑呼叫 `ticket`（執行的 CLI 不由 cwd 決定）時，hook 照舊以寫入前的票面判定；此時先單獨執行寫入命令，再單獨執行 `complete`。未完成 children 的判定不受此交接影響。單獨執行時 hook 一次列出全部未滿足項。
 
 | 檢查項 | 觸發範圍 | 阻擋／警告 | 內容 | 準備方式 |
 |--------|---------|-----------|------|---------|
 | 子任務完成度 | 有 children | 阻擋 | children 須全數為 terminal 狀態（非 pending/in_progress/blocked） | 先完成 children，或 `--force` 旁路（stderr 列出未完成清單為警告） |
 | 防護類 hook ticket 必含項 | `where.files` 觸及 `.claude/hooks/` | 阻擋 | acceptance 前三項語意（本 session 實地觸發確認／liveness 驗證方式／失敗語意）+ `how.strategy` 產生路徑盤點表 | 見 `.claude/pm-rules/ticket-body-schema.md`「防護類 hook ticket 額外 acceptance」節 |
+| 同名分支合入（CLI 層，`lifecycle.py complete()`） | 有本機分支 `feat/<票號>` | 阻擋（git 查詢失敗時只警告），`--force` 不旁路 | 分支 `feat/<票號>` 尚未合入 `main` 時阻擋 | 合併後在主 checkout `complete`，或 `--unmerged-ok <理由>` 旁路（記入 hook-logs） |
 | 驗收記錄（CLI 層，`lifecycle.py complete()` Step 3） | 全部 | 阻擋，無 `--force` 等旁路 | frontmatter `acceptance` 全數以 `[x]` 開頭 | `set-acceptance --all-check` 或 `check-acceptance --all-check` |
 | 驗收記錄（Hook 層，`acceptance-gate-hook.py` PreToolUse，`acceptance_checker.py`） | 全部 | 警告，不阻擋 Bash 呼叫本身 | acceptance 全勾選，或 body 含必填章節關鍵字，二擇一成立 | 同左，或補齊 Solution／Test Results 等必填章節關鍵字 |
 | ANA 後續票／spawn 規劃一致性 | ANA 型 | 警告／不一致時阻擋 | `spawned_tickets` 存在性 + Solution spawn 規劃表格與 `spawned_tickets`＋`children` 數量一致 | `add-spawned` 補登記，或於 Solution 逐項標豁免理由 |
@@ -180,13 +199,17 @@
 | Execution log 填寫（Hook 層，`acceptance-gate-hook.py` 步驟 6） | 全部 | 警告，不阻擋 Bash 呼叫本身 | Solution／Test Results 等必填章節已填寫（非 placeholder） | `append-log` |
 | Layer 1 自檢結果（CLI 層，`lifecycle.py complete()` Step 3.5，同一 `--skip-body-check` 旗標） | IMP／ANA 型 | 阻擋，`--skip-body-check` 逃生閥（與上列同一旗標，一次旁路兩檢查） | Solution 含 `### 自檢結果` 子章節 | 依 `.claude/references/agent-self-check-template.md` 執行並記錄，或 `--skip-body-check` 旁路 |
 | Layer 1 自檢結果（Hook 層，`acceptance-gate-hook.py` 步驟 8，自檢可觀測性檢查） | IMP／ANA 型 | 警告，不阻擋 Bash 呼叫本身 | Solution 含 `### 自檢結果` 子章節 | 依 `.claude/references/agent-self-check-template.md` 執行並記錄 |
-| Phase 4 審查證據 | IMP 型 | 警告 | Solution 含 Phase 4 重構評估關鍵字（並行評估／`parallel-evaluation`／`Layer 2` 等） | 執行 `/parallel-evaluation` 或等價審查並記錄結論 |
+| Phase 4 審查證據 | IMP 型（`complete`／`batch-complete`，及曾開工（`started_at` 非空）票的 `close --reason goal_achieved`） | 阻擋 | Solution 含 Phase 4 重構評估關鍵字（並行評估／`parallel-evaluation`／`Layer 2` 等）或有效豁免行 | 執行 `/parallel-evaluation` 或等價審查並記錄結論 |
+| 審查者身份 | IMP 型（`complete`／`finish`／`batch-complete`；`--force` 時 CLI 不輸出；hook 併列於清單第 9 項） | 警告 | Solution 的 `審查者：<名稱>` 行至少一位非執行者，或有有效豁免行 | 補審查者行 |
+| Phase 4 技術債務未附票號 | 全部 | 阻擋 | Phase 4 結論行「技術債務=發現」須在同行或 `spawned_tickets` 有票號 | 建後續版本票並把票號寫進該行 |
+| 協調票用戶待辦 | 協調票 | 阻擋 | Solution 的用戶待辦行皆有配對的完成行 | 補完成行（含轉移寫法） |
+| 寫入宣告檔未提交（CLI 層，`lifecycle.py complete()` Step 4 與 `batch-complete`） | `where.files` 有寫入宣告檔 | 警告，不阻擋 | 寫入宣告檔有未提交修改（含未追蹤）時於 stderr 列檔；git 失敗、逾時或不在 repo 時警告無法檢查。以執行命令所在的 checkout 判定 | 屬本票的修改以 `ticket track commit <id>` 提交（也可能是他人的修改） |
 | 規模與職責邊界判準 | 全部 | 警告 | ticket 規模（god ticket scale）與 `where.files` 涉及模組多樣性是否超閾值 | 依提示考慮拆票，或於 Solution 說明理由 |
 | 實驗器材殘留 | 有登記的實驗器材 | 阻擋 | 工作區無屬本票命名規範但未妥善處置的實驗器材 | `resolve-artifact` 收尾處置 |
 
 > 另有 sibling tickets 完成度、自訂 H2 章節兩項為純資訊性輸出（不需事先準備，供 PM 排程參考），不列入上表。`--yes-spawned`（ANA 有同版本或無法判定版本的 spawned 非 terminal 時旁路 blocking confirmation，非互動環境必需；spawned 全部落地在後續版本時只印資訊，不需旗標）與 `--skip-body-check`（逃生閥：跳過 type-aware body schema 必填章節驗證，需於 Completion Info 附理由）兩旗標分別對應上表「ANA 後續票」與「Execution log 填寫」兩項的旁路路徑。
 
-> **worktree 分支已合併（不在上表，無 CLI 檢查）**：代理人在 linked worktree 內完成工作後 `complete`，票面轉 `completed`、metadata 進主倉庫，但該 worktree 分支是否已合併回主分支不受任何上表項目檢查——`stuck-anas`／`stale-list` 亦不看分支合併狀態。**Action**：worktree 場景下 complete 前，於 Completion Info 記錄分支名並人工確認已合併，避免票已收尾但程式碼變更停留在未合併分支形成靜默遺失。
+> **worktree 分支已合併**：CLI 只檢查 `feat/<票號>`（上表「同名分支合入」列），`stuck-anas`／`stale-list` 不看分支合併狀態。需人工確認的是分支名不是 `feat/<票號>` 的情形。**Action**：這類 worktree 場景下 complete 前，於 Completion Info 記錄分支名並確認已合併，避免票已收尾但程式碼變更停留在未合併分支形成靜默遺失。
 
 主 worklog 的進度行插在最後一個 `### YYYY-MM-DD` 區段末尾；日誌尚無任何日期標題時，於 `## 開發日誌` 章節末尾建立當日標題再追加（冪等）；連 `## 開發日誌` 章節也沒有時印 WARNING（含日誌路徑與缺少的結構）並跳過，不自動建章節。
 
@@ -232,7 +255,19 @@ ticket track set-closed-by <id> --value <ticket-id|none|owner/repo#N>
 ticket track restore <id> --reason <text> [--as <agent>]
 ```
 
-僅適用 `status=closed` 的票；`--reason` 必填（禁止靜默還原）。落地時清除 `close_reason` / `close_reason_note` / `closed_by` / `closed_at` / `completed_at` 五個 close 相關欄位，並寫入 `restored_at` / `restored_by` / `restore_reason` 三個還原記錄欄位，走 auto-commit。
+適用 `status=closed` 與 `status=completed` 的票，其他狀態結束碼 1；`--reason` 必填（僅空白時結束碼 1，未帶旗標時結束碼 2）。closed 票退回 `pending`，清除 `close_reason` / `close_reason_note` / `closed_by` / `closed_at` / `completed_at` 五個 close 相關欄位（輸出只列票面上實際存在而被清除者），並寫入 `restored_at` / `restored_by` / `restore_reason` 三個還原記錄欄位，走 auto-commit。
+
+**completed 票還原**：用於 complete 之後合併失敗或誤結案，`restore` 是唯一入口（`claim` 仍拒絕 completed 票）。
+
+| 對象 | 行為 |
+|------|------|
+| status | 改為 `in_progress` |
+| 清除 | frontmatter 的 `completed_at` |
+| body | 行首的 `**Completion Time**:` 改回 `(pending)`、`**Review Status**:` 改回 `pending` |
+| 寫入 | `restored_at` / `restored_by` / `restore_reason` |
+| 不動 | 驗收勾選、`who`、`started_at`、`tdd_phase`、Executing Agent |
+| 工作日誌 | 追加 `- <日期>: <id> 退回 in_progress -- <理由>`（理由的換行與連續空白併成一個空格），與票檔同一個提交；再次 complete 時追加新的完成行 |
+| 解鎖票提示 | `blockedBy` 含本票且為 `pending` / `in_progress` 的票以 `[WARNING]` 列出（掃描範圍同 complete 的反向解鎖），不自動改回 `blocked` |
 
 ### 身份申報（`--as`）判定邏輯
 
@@ -246,6 +281,10 @@ ticket track restore <id> --reason <text> [--as <agent>]
 
 **Why**：`claim --as <agent>` 在認領時把 `who.current` 寫成執行者身份，使後續 `complete --as <self>` 與上方「身份申報（--as）判定邏輯」對稱通過，無需 `set-who` 繞過。`--as` 在 `file_lock` 內與 status 寫入同一原子操作（load → modify → save），不執行 AC 驗證、不讀 stdin、不偵測 TTY，subagent 無 TTY 的互動環境受限完全無影響。`--as` 與 `--verify` 正交：`--as` 只設身份，不觸發任何驗證副作用。
 
+**目錄級寫入宣告拒絕認領**：認領 pending 票時，`where.files` 含未帶 `::read` 的目錄級宣告（結尾 `/` 或既有目錄），`claim` 以結束碼 1 拒絕，票面不變；`batch-claim` 把該票列為失敗，其餘票照常認領。判定與 `dispatch` 的硬擋是同一函式。沒有旁路旗標：把目錄改列為檔案，或加 `::read`。
+
+**進行中的票由最近一筆派發指名的代理人接手**：票為 `in_progress`、`who.current` 不是 `--as`、且「派發日誌」最近一筆帶 `對象=` 的指名等於 `--as` 時，`claim --as` 改寫 `who.current`（原值記入 `who.history`），`status` 與 `started_at` 不變。其他情形（未帶 `--as`、被指名者是另一代理人、沒有指名紀錄）拒絕，需由 PM 以 `ticket track dispatch <id> --as <代理人>` 指名或執行 `set-who`。
+
 > **為何需要 `--as`**：建立 ticket 未指定 `--who` 時 `who.current` 預設為字面 `"pending"`。裸 `claim`（不帶 `--as`）不寫 `who.current`，後續 `complete --as <agent>` 因 `"pending" != <agent>` 被 identity-guard deny（情境 4：`--as` 與 `who.current` 不符即 deny，含 `who.current` 空值／字面 `"pending"` 的情形，定義見 `identity_guard.py` 判定路徑列舉「情境 1-4」），agent 須先 `set-who` 繞過。`--as` 從源頭消除此縫隙。裸 `claim`（不帶 `--as`）維持向後相容，仍可用，但收尾時須自行 `set-who`。
 
 **Consequence**：若 subagent 改用 `--verify`（明示啟用 AC 自動驗證，僅供除錯場景），在無 TTY 環境下會觸發 fail-closed：未加 `--yes` 時直接 return 1 並印出「非互動環境且未指定 --yes，已取消」，subagent 可能誤判 ticket 未 claim 而重試或放棄。`--verify` 還會在 claim 時跑 AC 對應的驗證指令（如 npm test 全套件），造成同 wave 並行 claim 衝突（PC-078）。
@@ -258,11 +297,11 @@ ticket track restore <id> --reason <text> [--as <agent>]
 | 不申報身份的裸認領（向後相容） | `ticket track claim <id>` | 不碰 who.current；收尾若需 complete --as 須自行 set-who |
 | 除錯時想 claim 並同時跑 AC 驗證 | `ticket track claim <id> --verify --yes` | `--yes` 在非互動環境短路驗證 prompt 為 y，避免 fail-closed |
 | 只想看 AC 驗證結果不 claim | `ticket track verify <id>` | 與 claim 解耦（`--skip-verify` 已移除，改用此子命令） |
-| 接手既有 in_progress 票（非新 claim，dashboard-first「無標記 in_progress」情境） | 代理人：`ticket track set-who <id> --current <self>` 後 `complete --as <self>`；PM：直接 `--as rosemary-project-manager` | 見上方「接手者收尾身份」；`set-who` 會在 `who.history` 追加原 current |
+| 接手既有 in_progress 票（非新 claim，dashboard-first「無標記 in_progress」情境） | 被派發指名的代理人：`ticket track claim <id> --as <self>`；其他代理人：`ticket track set-who <id> --current <self>` 後 `complete --as <self>`；PM：直接 `--as rosemary-project-manager` | 見上方「接手者收尾身份」；`set-who` 會在 `who.history` 追加原 current |
 
 ### 補標記 — `add-exempt-marker`
 
-`append-log` 預設追加（Problem Analysis 含 CLI 寫入的 H3 子節「派發日誌」「Commit 規範」「查重紀錄」時，插在第一個這類子節之前，補寫不會落進子節而被分析先行檢查點剝除），`--replace` 可整段覆寫但會連同原文字一併取代（CLI 管理的 H3 子節「派發日誌」「Commit 規範」會保留並接在新內容之後；摘要列出將被取代的人寫 H3 標題，清單見 `track_dispatch.CLI_MANAGED_H3_HEADINGS`）（不可逆，執行前印摘要供核對），不適合只補一行 marker——該區段不在 `ticket-file-access-guard-hook` 白名單內故 Edit 工具被拒，兩者疊加使 `PC-093-exempt` 這類行級標記無法在不動原文的前提下事後補上。`add-exempt-marker` 補這條路，且**僅追加獨立標記行、不修改原文字**：
+`append-log` 預設追加（Problem Analysis 含 CLI 寫入的 H3 子節「派發日誌」「Commit 規範」「查重紀錄」時，插在第一個這類子節之前，補寫不會落進子節而被分析先行檢查點剝除），`--replace` 可整段覆寫但會連同原文字一併取代（CLI 管理的 H3 子節「派發日誌」「Commit 規範」「契約變更紀錄」等會保留並接在新內容之後；摘要列出將被取代的人寫 H3 標題，清單見 `managed_subsections.CLI_MANAGED_H3_HEADINGS`）（不可逆，執行前印摘要供核對）。會移除有內容的人寫 H3 子節（新內容沒有同名 H3）時須帶 `--confirm-drop <理由>`，否則結束碼 1、不寫入，不適合只補一行 marker——該區段不在 `ticket-file-access-guard-hook` 白名單內故 Edit 工具被拒，兩者疊加使 `PC-093-exempt` 這類行級標記無法在不動原文的前提下事後補上。`add-exempt-marker` 補這條路，且**僅追加獨立標記行、不修改原文字**：
 
 ```bash
 ticket track add-exempt-marker <id> --section "Solution" --match "命中行的文字子字串" \
@@ -421,7 +460,7 @@ dispatch-plan 的觸發條件、欄位定義與範本見 `.claude/references/age
 | parent_id                   | `set-parent <child> <new-parent>\|--clear`      | 改寫或清除，自動同步上游 `children`（雙向一致性）    |
 | acceptance                  | `check-acceptance` / `set-acceptance`           | 勾選/取消勾選用 `--check`/`--uncheck`/`--all-check`/`--all-uncheck`；新增/改文字/刪除條目用 `set-acceptance --add`/`--edit`/`--remove`（建票後修訂） |
 | frontmatter 驗證            | `validate <id>`                                 | 檢查 status/completed_at/acceptance/who 4 欄位合規性 |
-| blockedBy                   | `set-blocked-by <id> <value> [--add\|--remove]` | 建立時用 `--blocked-by`；之後用 CLI 更新             |
+| blockedBy                   | `set-blocked-by <id> <value> [--add\|--remove] [--confirm-empty]` | 建立時用 `--blocked-by`；之後用 CLI 更新             |
 | relatedTo                   | `set-related-to <id> <value> [--add\|--remove]` | 建立時用 `--related-to`；之後用 CLI 更新             |
 | creation_accepted           | 無（`accept-creation` 已移除）                  | 建票通過硬閘門後由 `create` 直接寫 `true`，認領不再檢查；2026-10-14 之前建立的票此欄位不具意義（多為 false），不回填 |
 | title                       | `set-title <id> <value>`                        | 清單顯示用短標籤，與 `what` 刻意分離；範圍變更時兩者需個別更新（見「UPDATE 操作補充」章節） |

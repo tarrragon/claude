@@ -16,7 +16,7 @@
 ## 查重輸出與關係判定
 
 ```bash
-python3 .claude/skills/framework-issue/scripts/section_comment.py dedup \
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py dedup \
   --keywords "hook" "註冊" "settings.json" "豁免"
 ```
 
@@ -57,7 +57,7 @@ python3 .claude/skills/framework-issue/scripts/section_comment.py dedup \
 ## init 與索引
 
 ```bash
-python3 .claude/skills/framework-issue/scripts/section_comment.py init 53 \
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py init 53 \
   --sections-file <scratchpad>/sections.json \
   --dedup-keywords "hook" "註冊" "settings.json" "豁免"
 # owner 不需指定，CLI 自行推導；--owner 僅供覆寫確認用途
@@ -97,8 +97,8 @@ reason-note 若寫成「移到 #53」會被拒：
 ## check 與 owner 更新
 
 ```bash
-python3 .claude/skills/framework-issue/scripts/section_comment.py show 53
-python3 .claude/skills/framework-issue/scripts/section_comment.py check 53
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py show 53
+uv run --no-project .claude/skills/framework-issue/scripts/section_comment.py check 53
 ```
 
 剛 init 完三項皆未命中。九天後另一 consumer 以 `observe` 附加「推導後 SessionStart 多 1.8 秒」，SessionStart hook 對本專案擁有的 issue 跑 `check`，主警訊輸出：

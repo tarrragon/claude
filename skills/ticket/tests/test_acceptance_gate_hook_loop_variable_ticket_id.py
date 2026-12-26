@@ -46,7 +46,7 @@ children: []
 
 
 def _load():
-    path = Path(__file__).resolve().parents[1] / "acceptance-gate-hook.py"
+    path = Path(__file__).resolve().parents[1] / "hooks" / "acceptance-gate-hook.py"
     spec = importlib.util.spec_from_file_location("acceptance_gate_hook_w434", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

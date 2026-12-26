@@ -10,6 +10,7 @@ from typing import List, Optional, Tuple, Dict, Any
 from .claude_lib_loader import load_claude_lib
 from .constants import TICKET_ID_RE
 from .cycle_detector import CycleDetector
+from .section_locator import extract_h2_section, mask_fenced_lines
 
 
 def _load_shared_extract_version():
@@ -671,6 +672,8 @@ def validate_execution_log_by_type(
         return False, list(required)
 
     unfilled: List[str] = []
+    # 標題與邊界都在遮罩 code fence 的副本上找（索引與原文一致），內容取自原文
+    masked = mask_fenced_lines(body)
     for section in required:
         #使用 line-anchored regex 定位章節 header，避免 body.find
         # substring 匹配命中 backtick 包住的章節名引用（如 `## Test Results`）。
@@ -678,7 +681,7 @@ def validate_execution_log_by_type(
         section_start = -1
         for level in ("###", "##"):
             pattern = rf"^{level} {re.escape(section)}\b"
-            match = re.search(pattern, body, re.MULTILINE)
+            match = re.search(pattern, masked, re.MULTILINE)
             if match:
                 section_start = match.start()
                 break
@@ -695,10 +698,10 @@ def validate_execution_log_by_type(
 
         # 章節邊界：僅 h2 (`## `) 行首才算下一章節起點
         #原本把 `### ` 也當邊界會誤切含 h3 子標題的章節；
-        # 改用 re.MULTILINE 行首匹配，避免 code block 或段落中間的
-        # `## ` 字串誤判。
+        # 改用 re.MULTILINE 行首匹配，避免段落中間的 `## ` 字串誤判；
+        # code fence 內的 `## ` 已由遮罩排除。
         next_section_idx = len(body)
-        match = re.search(r"^## ", body[content_start:], re.MULTILINE)
+        match = re.search(r"^## ", masked[content_start:], re.MULTILINE)
         if match:
             next_section_idx = content_start + match.start()
 
@@ -738,15 +741,13 @@ def _detect_self_check_subsection(body: str) -> bool:
         )
         return solution_has_self_check_subsection(body)
     except Exception:  # noqa: BLE001 — import 失敗降級 inline 判斷
-        solution_match = re.search(
-            r"^## Solution\s*$(.*?)(?=^## |\Z)", body, flags=re.MULTILINE | re.DOTALL
-        )
-        if not solution_match:
+        solution = extract_h2_section(body, "Solution")
+        if solution is None:
             return False
         return bool(
             re.search(
                 r"^### 自檢結果(?:[\s（(與].*)?$",
-                solution_match.group(1),
+                solution,
                 flags=re.MULTILINE,
             )
         )

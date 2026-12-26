@@ -2,6 +2,13 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`.claude-plugin/plugin.json` 的 `version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 0.17.0（2026-12-26）— 本版變更：
+
+- 票號不變而搬到後續版本目錄的票，看板與 `line_status` 原本讀不到狀態；現在找不到票號版號目錄的票檔時，再找協調票所在的版本目錄
+- 看板每條線的標題改標結論狀態（待開線・請開 session、已收線・請關閉、已收線、等你、等主控、停擺、佇列做完・待收線、進行中），取代 session 的 busy、idle；已收線而 session 仍存活的線與已排定未開的線會顯示
+- 看板頂端新增摘要行，列出要開、要關的 session 數、等你的線數與其他待辦件數；`line_status` 輸出同一份結論狀態與摘要行
+- 用戶待辦鍵與線的對應寫入 `line-continuity.md`：`L<n>-開線`、`L<n>-關閉` 等；主控寫佇列行時保留本線已結案的票號
+
 **Version**: 0.16.0（2026-12-04）— 新增「閒置無進度」訊號：線回合結束後既不續做也不寫標記時，原本 line_status 三種訊號都不成立，停擺看不出來。判定以 session 檔的 `statusUpdatedAt` 算閒置時長（實測 busy 與 idle 互轉時都會更新，busy 期間不更新，所以只判 idle）：session 為 idle 且超過門檻、佇列有未 completed 的票、沒有等用戶項（S1／S2／S3）、未完成的票都沒有等候標記時，看板線標題標［閒置無進度 <n> 分］，`line_status` 列過期項「閒置無進度」，兩處呼叫同一個函式 `laneIdleNoProgress`（`hooks/waiting.ts`）。
 - 等候標記（`**等候**：<對象>｜<事項>`，解除行 `**等候解除**：`，格式權威 multi-session-orchestration `references/line-continuity.md` §2〈等候〉）在讀票檔的同一次解析，`TicketStatus` 加 `holding`；與等用戶標記各自判定、互不解除。
 - 門檻預設 30 分鐘，可由 `.claude/project-integration/multi-session.json` 的 `idleNoProgressMinutes` 覆寫；與協調票同一輪讀取（`readLanes`，`LanesResult.idleThresholdMinutes`），看板與 `line_status` 取同一個值。值無效時用預設值並寫 debug log。

@@ -3,7 +3,7 @@ name: broken-link-check
 description: "broken-link 偵測工具。掃描 .claude/ 目錄所有 Markdown 文件中的路徑引用，偵測失效連結。Use for: (1) 一次性掃描所有 broken links, (2) 搭配 /loop 定期監控, (3) 修改規則/方法論/代理人文件後驗證路徑完整性。Use when: user runs /broken-link-check, 或搭配 /loop 定期執行, 或發現 broken link 錯誤後。"
 metadata:
   portable: true
-  version: 2.5.3
+  version: 2.5.4
 ---
 
 # broken-link-check
@@ -26,7 +26,7 @@ broken-link 計數的唯一權威來源是 `scan_links.py` 確定性 CLI，不�
 ### 立即掃描（權威）
 
 ```
-python3 .claude/skills/broken-link-check/scan_links.py .  # portability-allow: consumer 共通安裝位置
+uv run --no-project .claude/skills/broken-link-check/scan_links.py .  # portability-allow: consumer 共通安裝位置
 ```
 
 - 位置參數為 repo root（預設 cwd），預設掃描 `<root>/.claude/**/*.md`
@@ -36,7 +36,7 @@ python3 .claude/skills/broken-link-check/scan_links.py .  # portability-allow: c
 
 ```
 # 擴充掃描 docs/ 下規劃文件（疊加於預設 .claude/，不取代）
-python3 .claude/skills/broken-link-check/scan_links.py . --scan-root docs  # portability-allow: consumer 共通安裝位置
+uv run --no-project .claude/skills/broken-link-check/scan_links.py . --scan-root docs  # portability-allow: consumer 共通安裝位置
 ```
 
 ### 輸出格式
@@ -79,7 +79,7 @@ broken 引用大量為歷史實作報告與教學/語法示範，翻預設會使
 累積。
 
 ```
-python3 .claude/skills/broken-link-check/scan_links.py . --fence-audit  # portability-allow: consumer 共通安裝位置
+uv run --no-project .claude/skills/broken-link-check/scan_links.py . --fence-audit  # portability-allow: consumer 共通安裝位置
 ```
 
 **定位：這不是 gate。** `--fence-audit` 恆 `exit 0`，不參與既有命令的 exit
@@ -113,7 +113,7 @@ code 語意，也不接 CI 阻擋——即使找到大量發現，指令本身�
 ### 搭配 /loop 定期掃描
 
 ```
-/loop 1h python3 .claude/skills/broken-link-check/scan_links.py .  # portability-allow: consumer 共通安裝位置
+/loop 1h uv run --no-project .claude/skills/broken-link-check/scan_links.py .  # portability-allow: consumer 共通安裝位置
 ```
 
 ---

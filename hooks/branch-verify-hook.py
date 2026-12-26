@@ -201,7 +201,7 @@ def is_exempt_path_on_protected_branch(
 
     normalized = relative if relative is not None else file_path.lstrip("/")
 
-    # .claude/ 豁免收窄：lib/hooks 的 .py 在保護分支（主 checkout）不豁免，
+    # .claude/ 豁免收窄：.claude/lib、.claude/hooks、.claude/skills 的 .py 在保護分支（主 checkout）不豁免，
     # 與 main-thread-edit-restriction 的主 checkout deny 一致
     if is_core_py_path(normalized, ""):
         return False

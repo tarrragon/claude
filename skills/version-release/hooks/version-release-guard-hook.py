@@ -9,7 +9,9 @@ Version Release Guard Hook
 Purpose: 攔截版本推進相關的 git commit，確保透過正式版本發布流程執行
 
 Trigger: PreToolUse (Bash git commit)
-Detection: commit message 包含 feat(v 或版本號模式
+Detection: 只看實際執行的 git commit 呼叫的引數（含引數內命令替換的 heredoc 正文、
+`-F -` 提交自身的 heredoc 正文），
+比對 feat(v 或版本號加 release／version 字樣；無法解析的命令判為非提交
 
 Checks:
 1. 是否透過 version_release.py 執行
@@ -29,27 +31,97 @@ import logging
 import os
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 _CLAUDE_DIR = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_CLAUDE_DIR))
 sys.path.insert(0, str(_CLAUDE_DIR / "hooks"))
 
-from lib.hook_io import (
-    read_hook_input,
-    write_hook_output,
-    create_simple_output,
-)
+from lib.hook_io import read_hook_input
+from lib.git_command_parse import find_git_invocations
 from lib.git_utils import get_action_root, get_project_root
 from lib import setup_hook_logging, run_hook_safely, emit_hook_output
+
+_HEREDOC_OPEN_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
+_SUBSTITUTION_HEREDOC_RE = re.compile(r"\$\(\s*cat\s+<<-?\s*(['\"]?)(\w+)\1")
+_GIT_COMMIT_RE = re.compile(r"\bgit\b[\s\S]*\bcommit\b")
+_COMMAND_SEPARATOR_RE = re.compile(r"&&|\|\||[;|\n]")
+
+
+def _stdin_heredoc_marker(args: list) -> str:
+    """提交以 stdin 讀訊息且自身帶 heredoc 時回標記名，否則回空字串。"""
+    pairs = list(zip(args, args[1:]))
+    if "--file=-" not in args and ("-F", "-") not in pairs and ("--file", "-") not in pairs:
+        return ""
+    if "<<" not in args:
+        return ""
+    # `<<-EOF` 切成 `<<`、`-EOF`；`<<- EOF` 切成 `<<`、`-`、`EOF`
+    words = (word.lstrip("-") for word in args[args.index("<<") + 1:])
+    return next((word for word in words if word), "")
+
+
+def _message_heredoc_bodies(command: str, markers: Counter, stdin_markers: Counter) -> list:
+    """取回屬於提交訊息的 heredoc 正文（解析器已先剝除正文）。
+
+    `markers` 是引數中 `$(cat <<標記` 的次數：開頭行須位於 `git ... commit` 之後。
+    `stdin_markers` 是 `-F -` 提交自身的 heredoc：`<<` 須與 `git ... commit`
+    在同一個簡單命令上。其他指令的 heredoc 不屬於提交訊息。
+    """
+    bodies = []
+    outside = []  # 上一個非訊息 heredoc 之後、不屬於任何正文的行
+    lines = command.split("\n")
+    i = 0
+    while i < len(lines) and sum(markers.values()) + sum(stdin_markers.values()) > 0:
+        line = lines[i]
+        i += 1
+        outside.append(line)
+        opened = _HEREDOC_OPEN_RE.search(line)
+        if not opened:
+            continue
+        marker = opened.group(2)
+        end = next((j for j in range(i, len(lines)) if lines[j].strip() == marker), None)
+        if end is None:
+            break
+        before = "\n".join(outside[:-1] + [line[:opened.start()]]).replace("\\\n", " ")
+        if (
+            _SUBSTITUTION_HEREDOC_RE.search(line)
+            and markers[marker] > 0
+            and _GIT_COMMIT_RE.search("\n".join(outside))
+        ):
+            bodies.append("\n".join(lines[i:end]))
+            markers[marker] -= 1
+        elif stdin_markers[marker] > 0 and _GIT_COMMIT_RE.search(
+            _COMMAND_SEPARATOR_RE.split(before)[-1]
+        ):
+            bodies.append("\n".join(lines[i:end]))
+            stdin_markers[marker] -= 1
+        else:
+            outside = []
+        i = end + 1
+    return bodies
+
+
+def _commit_message_text(command: str, logger: logging.Logger) -> str:
+    """回傳實際執行的 git commit 的引數文字；沒有這種呼叫時回空字串。"""
+    invocations = find_git_invocations(command, {"commit"})
+    # None（無法解析）與空清單處置相同：本守衛只提醒，判為非提交
+    if not invocations:
+        reason = "unparseable" if invocations is None else "no git commit invocation"
+        logger.debug(f"Not a git commit: {reason}")
+        return ""
+    args = [arg for invocation in invocations for arg in invocation.args]
+    markers = Counter(
+        match.group(2) for arg in args for match in _SUBSTITUTION_HEREDOC_RE.finditer(arg)
+    )
+    stdin_markers = Counter(filter(None, (_stdin_heredoc_marker(i.args) for i in invocations)))
+    return "\n".join(args + _message_heredoc_bodies(command, markers, stdin_markers))
 
 
 def is_version_release_commit(tool_input: dict, logger: logging.Logger) -> tuple:
     """檢查是否為版本發布相關的 commit。"""
-    command = tool_input.get("command", "")
-
-    # 檢查是否為 git commit 命令
-    if "git commit" not in command:
+    text = _commit_message_text(tool_input.get("command", ""), logger)
+    if not text:
         return False, None
 
     # 檢查是否包含版本號模式
@@ -58,13 +130,13 @@ def is_version_release_commit(tool_input: dict, logger: logging.Logger) -> tuple
     # 模式 2: 直接包含版本號 v0.XX.X
     version_pattern_direct = r"v\d+\.\d+\.?\d*"
 
-    match_feat = re.search(version_pattern_feat, command)
-    match_direct = re.search(version_pattern_direct, command)
+    match_feat = re.search(version_pattern_feat, text)
+    match_direct = re.search(version_pattern_direct, text)
 
     if match_feat:
         logger.debug(f"Detected version release commit (feat pattern): {match_feat.group()}")
         return True, match_feat.group()
-    elif match_direct and ("release" in command.lower() or "version" in command.lower()):
+    elif match_direct and ("release" in text.lower() or "version" in text.lower()):
         logger.debug(f"Detected version release commit (direct pattern): {match_direct.group()}")
         return True, match_direct.group()
 
@@ -86,9 +158,8 @@ def check_pubspec_version(logger: logging.Logger, payload: dict) -> tuple:
     changelog_path = project_root / "CHANGELOG.md"
 
     if not pubspec_path.exists():
-        error_msg = "pubspec.yaml 不存在"
-        logger.warning(error_msg)
-        return False, error_msg
+        logger.debug(f"no pubspec, skipping version check: {pubspec_path}")
+        return True, "no pubspec"
 
     if not changelog_path.exists():
         error_msg = "CHANGELOG.md 不存在"
@@ -134,8 +205,6 @@ def main() -> int:
     # 只處理 Bash 工具
     if tool_name != "Bash":
         logger.debug("Tool is not Bash, skipping version check")
-        output = create_simple_output("approve")
-        write_hook_output(output)
         return 0
 
     # 檢查是否為版本發布相關的 commit
@@ -143,8 +212,6 @@ def main() -> int:
 
     if not is_version_commit:
         logger.debug("Not a version release commit")
-        output = create_simple_output("approve")
-        write_hook_output(output)
         return 0
 
     logger.info(f"Detected version release commit: {version_tag}")
@@ -180,17 +247,12 @@ def main() -> int:
     # 通過檢查（改為警告模式而非阻止）
     logger.info("Version release guard passed")
     if warnings:
-        # 提醒走 additionalContext，並保留原核准決策（原輸出 decision=approve，
-        # 等同 allow）；單一 JSON，受眾過濾仍經 emit_hook_output 單點
+        # 提醒走 additionalContext，不帶決定（allow 會讓整條 Bash 命令略過權限提示）
         emit_hook_output(
             "PreToolUse",
             additional_context="\n".join(warnings),
-            permission_decision="allow",
             input_data=hook_input,
         )
-        return 0
-    output = create_simple_output("approve")
-    write_hook_output(output)
     return 0
 
 

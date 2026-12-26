@@ -103,6 +103,8 @@ rename 檔案（含純 rename 與 rename 併內容變更）不略過，改以 `g
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -110,8 +112,8 @@ from typing import Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from lib import setup_hook_logging, run_hook_safely, read_json_from_stdin  # noqa: E402
-from lib.checkout_identity import same_repo  # noqa: E402
+from lib import setup_hook_logging, run_hook_safely, read_json_from_stdin, emit_hook_output  # noqa: E402
+from lib.checkout_identity import same_repo, strip_root_prefix  # noqa: E402
 from lib.git_command_parse import find_git_invocations, contains_git_word  # noqa: E402
 from lib.git_utils import (  # noqa: E402
     get_project_root,
@@ -119,6 +121,8 @@ from lib.git_utils import (  # noqa: E402
     parse_name_status_z,
     run_git_command,
     run_git_command_bytes,
+    get_current_branch,
+    is_protected_branch,
 )
 from lib.commit_content_guards import (  # noqa: E402
     Finding,
@@ -307,6 +311,73 @@ def _build_unknown_dir_message(inv) -> str:
     ])
 
 
+DIRECT_COMMIT_QUERY_TIMEOUT = 20
+_DIRECT_COMMIT_HINT = (
+    "[直接提交提示] 這次提交不經合併閘門，會影響套件：{suites}。"
+    "紅燈要到下一次有人合併或定期全套件才會出現，先跑受影響的測試檔再推送。"
+)
+
+
+def _query_suites(paths: List[str], project_root: Path) -> List[str]:
+    """以 worktree skill 的環境查詢 paths 會選中的套件（宣告檔需要 pyyaml，hook 環境不保證有）。"""
+    skill = _CLAUDE_DIR / "skills" / "worktree"
+    proc = subprocess.run(
+        ["uv", "run", "--quiet", "--project", str(skill), "python", str(skill / "scripts" / "merge_gate.py"),
+         "suites", "--repo", str(project_root)],
+        input="\n".join(paths) + "\n", capture_output=True, text=True, encoding="utf-8",
+        timeout=DIRECT_COMMIT_QUERY_TIMEOUT,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"結束碼 {proc.returncode}：{proc.stderr.strip()[-300:]}")
+    return proc.stdout.splitlines()
+
+
+def _paths_added_in_command(command: str, base_dir: Optional[str], project_root: Path) -> List[str]:
+    """同一命令內 git add 的路徑（repo 相對，目錄以 / 結尾）。
+
+    `git add X && git commit` 在本 hook 執行時尚未暫存，只看 index 會漏掉這種寫法。
+    """
+    found = []
+    for inv in find_git_invocations(command, {"add"}, base_dir=base_dir, scan=True) or []:
+        for arg in inv.args:
+            if arg.startswith("-"):
+                continue
+            path = os.path.realpath(os.path.join(inv.effective_dir or base_dir or os.getcwd(), arg))
+            rel = strip_root_prefix(path, os.path.realpath(project_root))
+            if rel:
+                found.append(rel + "/" if os.path.isdir(path) else rel)
+    return found
+
+
+def _emit_direct_commit_hint(
+    staged_paths: List[str], command: str, base_dir: Optional[str],
+    project_root: Path, is_merge: bool, logger,
+) -> None:
+    """保護分支上的非合併提交含非免驗路徑時，提示會影響哪些套件；任何失敗只留紀錄，不影響放行。"""
+    try:
+        branch = get_current_branch(cwd=str(project_root))
+        if is_merge or not branch or not is_protected_branch(branch):
+            return
+        scripts = _CLAUDE_DIR / "skills" / "worktree" / "scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        gate = _load_module("merge_gate_for_direct_commit", scripts / "merge_gate.py")
+        if gate is None:
+            raise RuntimeError("merge_gate.py 無法載入")
+        candidates = staged_paths + _paths_added_in_command(command, base_dir, project_root)
+        paths = [p for p in candidates if not gate.is_reuse_exempt(p)]
+        suites = _query_suites(paths, project_root) if paths else []
+        if suites:
+            logger.info("直接提交提示：branch=%s suites=%s", branch, suites)
+            emit_hook_output("PreToolUse", _DIRECT_COMMIT_HINT.format(suites="、".join(suites)))
+    except Exception as exc:
+        # 提示是附加輸出：任何失敗都不得改變放行結果，也不得讓後面的 WARN 遺失。
+        # 原因可能含單獨代理字元，先轉成可編碼的文字，避免寫出時再拋例外。
+        reason = str(exc).encode("utf-8", "backslashreplace").decode("utf-8")
+        logger.warning("無法判定受影響套件，照常放行：%s", reason)
+        sys.stderr.write(f"[commit-stage-guard-gate] 無法判定受影響套件，照常放行：{reason}\n")
+
+
 def main() -> int:
     logger = setup_hook_logging("commit-stage-guard-gate")
 
@@ -355,7 +426,10 @@ def main() -> int:
         )
         return EXIT_ALLOW
     staged_paths = _get_staged_file_list(project_root)
+    is_merge = _merge_in_progress(project_root)
+    base_dir = input_data.get("cwd") or None
     if not staged_paths:
+        _emit_direct_commit_hint([], command, base_dir, project_root, is_merge, logger)
         logger.debug("無 staged 檔案，放行")
         return EXIT_ALLOW
 
@@ -364,7 +438,7 @@ def main() -> int:
         _build_staged_file(p, project_root, rename_map) for p in staged_paths
     ]
     findings = _run_all_checks(
-        staged_files, project_root, logger, is_merge_commit=_merge_in_progress(project_root)
+        staged_files, project_root, logger, is_merge_commit=is_merge
     )
 
     deny_findings = [f for f in findings if f.severity == "deny"]
@@ -377,6 +451,8 @@ def main() -> int:
         )
         sys.stderr.write(_build_deny_message(deny_findings) + "\n")
         return EXIT_BLOCK
+
+    _emit_direct_commit_hint(staged_paths, command, base_dir, project_root, is_merge, logger)
 
     if warn_findings:
         logger.info(

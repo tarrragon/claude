@@ -4,7 +4,9 @@
 〈收錄方處置〉。比對鍵是檔名中的 pattern ID。
 """
 
+import os
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -22,15 +24,25 @@ class UpstreamStatus:
     differing: list = field(default_factory=list)  # (id, 本地路徑)
 
 
+def _report_unreadable(error: OSError) -> None:
+    sys.stderr.write(f"[upstream-status] 無法讀取 {error.filename}：{error.strerror}\n")
+
+
 def _index(root: Path) -> dict:
-    """ID -> 檔案路徑；非 pattern 檔（README、registry）無 ID，略過。"""
+    """ID -> 依路徑排序的檔案清單；非 pattern 檔（README、registry）無 ID，略過。"""
     found = {}
     if not root.is_dir():
         return found
-    for path in sorted(root.rglob("*.md")):
+    paths = [
+        Path(directory) / name
+        for directory, _, names in os.walk(root, onerror=_report_unreadable)
+        for name in names
+        if name.endswith(".md")
+    ]
+    for path in sorted(paths):
         match = _ID_RE.match(path.name)
         if match:
-            found.setdefault(match.group(1), path)
+            found.setdefault(match.group(1), []).append(path)
     return found
 
 
@@ -45,24 +57,57 @@ def _upstream_issue(path: Path):
     return match.group(1) if match else None
 
 
+def _discard_first(entries: list, index: int, value) -> None:
+    """移除第一個 entries[i][index] == value 的上游項目；沒有就不動。"""
+    for entry in entries:
+        if entry[index] == value:
+            entries.remove(entry)
+            return
+
+
+def _split_same_id(local_paths: list, upstream_paths: list) -> tuple:
+    """同一 ID 的本地檔與上游檔配對，回傳 (installed 數, differing 路徑, 本地獨有路徑)。
+
+    依序配對：內容相同、檔名相同、其餘按路徑順序。
+    """
+    if not upstream_paths:
+        return 0, [], local_paths
+    unpaired = [(path.name, path.read_bytes()) for path in upstream_paths]
+    upstream_contents = {content for _, content in unpaired}
+    installed, remaining = 0, []
+    for path in local_paths:
+        content = path.read_bytes()
+        if content in upstream_contents:
+            installed += 1
+            _discard_first(unpaired, 1, content)
+        else:
+            remaining.append(path)
+
+    upstream_names = {path.name for path in upstream_paths}
+    differing = [path for path in remaining if path.name in upstream_names]
+    for path in differing:
+        _discard_first(unpaired, 0, path.name)
+    unnamed = [path for path in remaining if path.name not in upstream_names]
+    by_order = unnamed[: len(unpaired)]
+    return installed, sorted(differing + by_order), unnamed[len(by_order) :]
+
+
 def classify(local_root: Path, upstream_root: Path) -> UpstreamStatus:
     """上游樹不是目錄時拋 FileNotFoundError；本地樹不存在視為沒有 pattern。"""
     if not upstream_root.is_dir():
         raise FileNotFoundError(f"上游 error-patterns 樹不存在：{upstream_root}")
     status = UpstreamStatus()
     upstream = _index(upstream_root)
-    for pattern_id, path in _index(local_root).items():
-        if pattern_id in upstream:
-            if path.read_bytes() == upstream[pattern_id].read_bytes():
-                status.installed += 1
+    for pattern_id, paths in _index(local_root).items():
+        installed, differing, local_only = _split_same_id(paths, upstream.get(pattern_id, []))
+        status.installed += installed
+        status.differing.extend((pattern_id, path) for path in differing)
+        for path in local_only:
+            issue = _upstream_issue(path)
+            if issue:
+                status.reported.append((pattern_id, issue))
             else:
-                status.differing.append((pattern_id, path))
-            continue
-        issue = _upstream_issue(path)
-        if issue:
-            status.reported.append((pattern_id, issue))
-        else:
-            status.pending.append((pattern_id, path))
+                status.pending.append((pattern_id, path))
     return status
 
 

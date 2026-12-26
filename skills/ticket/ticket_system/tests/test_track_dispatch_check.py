@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -646,15 +647,17 @@ class TestPruneConcurrency:
         )
 
 
-def _run_release(tmp_path: Path, monkeypatch, key: str, *, session_id="sess-me"):
-    """呼叫 dispatch-check --release <key>（使用真實 dispatch_tracker）。"""
+def _run_release(
+    tmp_path: Path, monkeypatch, key: str = None, *, ticket: str = None, session_id="sess-me"
+):
+    """呼叫 dispatch-check --release <key> 或 --release-ticket <ticket>（使用真實 dispatch_tracker）。"""
     monkeypatch.setattr(mod, "get_ticket_state_root", lambda: tmp_path)
     monkeypatch.setattr(mod, "_resolve_session_id", lambda: session_id)
     monkeypatch.setattr(mod, "_get_prune_logger", lambda: None)
     tracker = mod._load_dispatch_tracker()
     tracker.reset_cache()
 
-    args = argparse.Namespace(prune=False, release=key)
+    args = argparse.Namespace(prune=False, release=key, release_ticket=ticket)
     out_buf, err_buf = io.StringIO(), io.StringIO()
     saved_out, saved_err = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = out_buf, err_buf
@@ -684,7 +687,7 @@ def _remaining_handles(path: Path) -> list:
 
 
 class TestReleaseFlag:
-    """--release（3.3.0-W1-120.2）：只釋放本 session 的無票、非隔離條目。"""
+    """--release（3.3.0-W1-120.2）：只釋放本 session、非隔離、回合已結束的條目。"""
 
     def test_releases_own_entry(self, tmp_path, monkeypatch):
         path = _write_dispatch_file(tmp_path, {"dispatches": [_entry("probe"), _entry("keep")]})
@@ -725,15 +728,17 @@ class TestReleaseFlag:
         assert "其他 session" in out
         assert _remaining_handles(path) == ["probe"]
 
-    def test_ticket_entry_refused_with_complete_hint(self, tmp_path, monkeypatch):
+    def test_ticket_entry_released(self, tmp_path, monkeypatch):
         path = _write_dispatch_file(
             tmp_path, {"dispatches": [_entry("probe", ticket_id="3.3.0-W1-001")]}
         )
-        rc, out, _ = _run_release(tmp_path, monkeypatch, "probe")
-        assert rc == 1
-        assert "3.3.0-W1-001" in out
-        assert "ticket track complete" in out
-        assert _remaining_handles(path) == ["probe"]
+        rc, out, err = _run_release(tmp_path, monkeypatch, "probe")
+        assert rc == 0
+        assert "[OK]" in out
+        assert "3.3.0-W1-001" in err
+        assert _remaining_handles(path) == []
+        released = json.loads(path.read_text(encoding="utf-8"))["released"]
+        assert [r["agent_handle"] for r in released] == ["probe"]
 
     def test_isolated_entry_refused(self, tmp_path, monkeypatch):
         path = _write_dispatch_file(
@@ -771,3 +776,225 @@ class TestReleaseFlag:
         assert rc == 1
         assert "[WARN]" in out
         assert _remaining_handles(path) == ["probe"]
+
+
+_TICKET = "3.3.0-W1-001"
+
+
+def _ticket_entry(handle, **kwargs):
+    return _entry(handle, ticket_id=_TICKET, **kwargs)
+
+
+class TestReleaseTicketFlag:
+    """--release-ticket：一次釋放本 session 該票所有回合已結束的條目。"""
+
+    def test_releases_ended_entries_and_lists_kept(self, tmp_path, monkeypatch):
+        path = _write_dispatch_file(tmp_path, {"dispatches": [
+            _ticket_entry("done-a"),
+            _ticket_entry("done-b"),
+            _ticket_entry("busy", turn_ended_at=None),
+            _ticket_entry("theirs", session_id="sess-other"),
+            _ticket_entry("iso", branch_name="worktree"),
+            _entry("unrelated"),
+        ]})
+        rc, out, err = _run_release(tmp_path, monkeypatch, ticket=_TICKET)
+        assert rc == 0
+        assert _remaining_handles(path) == ["busy", "theirs", "iso", "unrelated"]
+        assert "desc-done-a" in out and "desc-done-b" in out
+        kept = [line for line in out.splitlines() if "[KEPT]" in line]
+        assert len(kept) == 3
+        assert "desc-busy" in kept[0] and "回合仍在進行" in kept[0]
+        assert "desc-theirs" in kept[1] and "其他 session" in kept[1]
+        assert "desc-iso" in kept[2] and "isolation=worktree" in kept[2]
+        assert "背景工作" in out
+        assert err.count("已釋放") == 2
+
+    @pytest.mark.parametrize("entry", [
+        _ticket_entry("busy", turn_ended_at=None),
+        _ticket_entry("theirs", session_id="sess-other"),
+        _ticket_entry("iso", branch_name="worktree"),
+    ])
+    def test_all_kept_exits_1(self, tmp_path, monkeypatch, entry):
+        path = _write_dispatch_file(tmp_path, {"dispatches": [entry]})
+        rc, out, _ = _run_release(tmp_path, monkeypatch, ticket=_TICKET)
+        assert rc == 1
+        assert "[KEPT]" in out
+        assert "[OK]" not in out
+        assert _remaining_handles(path) == [entry["agent_handle"]]
+
+    def test_no_entry_for_ticket_exits_1(self, tmp_path, monkeypatch):
+        _write_dispatch_file(tmp_path, {"dispatches": [_entry("probe")]})
+        rc, out, _ = _run_release(tmp_path, monkeypatch, ticket=_TICKET)
+        assert rc == 1
+        assert "找不到" in out
+
+    def test_no_session_id_exits_2(self, tmp_path, monkeypatch):
+        path = _write_dispatch_file(tmp_path, {"dispatches": [_ticket_entry("probe")]})
+        rc, _, err = _run_release(tmp_path, monkeypatch, ticket=_TICKET, session_id=None)
+        assert rc == 2
+        assert "session_id" in err
+        assert _remaining_handles(path) == ["probe"]
+
+    def test_corrupt_file_exits_2(self, tmp_path, monkeypatch):
+        path = _write_dispatch_file(tmp_path, "{broken")
+        rc, _, err = _run_release(tmp_path, monkeypatch, ticket=_TICKET)
+        assert rc == 2
+        assert "[FAIL]" in err
+        assert path.read_text(encoding="utf-8") == "{broken"
+
+    def test_mutually_exclusive_with_release(self, capsys):
+        parser = argparse.ArgumentParser()
+        mod.register_dispatch_check(parser.add_subparsers())
+        args = parser.parse_args(["dispatch-check", "--release-ticket", _TICKET])
+        assert args.release_ticket == _TICKET
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(
+                ["dispatch-check", "--release", "probe", "--release-ticket", _TICKET]
+            )
+        assert exc.value.code == 2
+        assert "not allowed with" in capsys.readouterr().err
+
+
+class TestReleaseDirtyFileWarning:
+    """釋放綁票條目時列出宣告檔案中有未提交變更者。"""
+
+    @staticmethod
+    def _git(repo: Path, *args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+             "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+            check=True, capture_output=True,
+        )
+
+    def _seed(self, repo: Path) -> None:
+        """建 repo（changed.py、clean.py 已提交）並寫入一筆宣告三個檔案的條目。"""
+        self._git(repo, "init", "-q")
+        (repo / "src").mkdir()
+        (repo / "src" / "changed.py").write_text("a", encoding="utf-8")
+        (repo / "src" / "clean.py").write_text("a", encoding="utf-8")
+        self._git(repo, "add", "src")
+        self._git(repo, "commit", "-q", "-m", "init")
+        entry = _ticket_entry("probe")
+        entry["files"] = ["src/changed.py::write", "src/clean.py", "src/new.py"]
+        _write_dispatch_file(repo, {"dispatches": [entry]})
+
+    @pytest.mark.parametrize("kwargs", [{"key": "probe"}, {"ticket": _TICKET}])
+    def test_dirty_declared_files_listed(self, tmp_path, monkeypatch, kwargs):
+        self._seed(tmp_path)
+        for name in ("changed.py", "new.py", "undeclared.py"):
+            (tmp_path / "src" / name).write_text("b", encoding="utf-8")
+
+        rc, out, _ = _run_release(tmp_path, monkeypatch, **kwargs)
+
+        assert rc == 0
+        warn = [line for line in out.splitlines() if "未提交" in line]
+        assert len(warn) == 1 and warn[0].startswith("[WARN]")
+        assert "src/changed.py" in warn[0] and "src/new.py" in warn[0]
+        assert "clean.py" not in warn[0] and "undeclared.py" not in warn[0]
+
+    def test_clean_declared_files_no_warning(self, tmp_path, monkeypatch):
+        self._seed(tmp_path)
+
+        rc, out, _ = _run_release(tmp_path, monkeypatch, "probe")
+
+        assert rc == 0
+        assert "未提交" not in out
+
+
+def _run_release_idle(tmp_path: Path, monkeypatch, *, session_id="sess-me"):
+    """呼叫 dispatch-check --release-idle（使用真實 dispatch_tracker）。"""
+    monkeypatch.setattr(mod, "get_ticket_state_root", lambda: tmp_path)
+    monkeypatch.setattr(mod, "_resolve_session_id", lambda: session_id)
+    monkeypatch.setattr(mod, "_get_prune_logger", lambda: None)
+    mod._load_dispatch_tracker().reset_cache()
+
+    args = argparse.Namespace(
+        prune=False, release=None, release_ticket=None, release_idle=True
+    )
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    saved_out, saved_err = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = out_buf, err_buf
+    try:
+        rc = execute_dispatch_check(args)
+    finally:
+        sys.stdout, sys.stderr = saved_out, saved_err
+    return rc, out_buf.getvalue(), err_buf.getvalue()
+
+
+class TestReleaseIdleFlag:
+    """--release-idle：只釋放本 session、無票、回合已結束、非隔離的條目。"""
+
+    @pytest.mark.parametrize(
+        "kept_entry",
+        [
+            _entry("other", session_id="sess-other"),
+            _entry("bound", ticket_id=_TICKET),
+            _entry("busy", turn_ended_at=None),
+            _entry("iso", branch_name="worktree"),
+        ],
+        ids=["other-session", "has-ticket", "in-turn", "isolated"],
+    )
+    def test_releases_eligible_and_keeps_each_nonconforming(
+        self, tmp_path, monkeypatch, kept_entry
+    ):
+        path = _write_dispatch_file(
+            tmp_path, {"dispatches": [_entry("idle"), kept_entry]}
+        )
+
+        rc, out, err = _run_release_idle(tmp_path, monkeypatch)
+
+        assert rc == 0, out + err
+        assert _remaining_handles(path) == [kept_entry["agent_handle"]]
+        assert "[OK] 已釋放 desc-idle" in out
+
+    def test_releases_all_eligible_and_lists_kept_reason(self, tmp_path, monkeypatch):
+        no_agent_id = _entry("noid")
+        no_agent_id["agent_id"] = None
+        path = _write_dispatch_file(tmp_path, {"dispatches": [
+            _entry("a"), _entry("b"), _entry("busy", turn_ended_at=None), no_agent_id,
+        ]})
+
+        rc, out, _ = _run_release_idle(tmp_path, monkeypatch)
+
+        assert rc == 0
+        assert _remaining_handles(path) == ["busy", "noid"]
+        assert out.count("[OK]") == 2
+        kept = [line for line in out.splitlines() if "[KEPT]" in line]
+        assert len(kept) == 2
+        assert "desc-busy" in kept[0] and "回合仍在進行" in kept[0]
+        assert "desc-noid" in kept[1] and "agent_id" in kept[1]
+
+    def test_nothing_to_release_returns_zero(self, tmp_path, monkeypatch):
+        path = _write_dispatch_file(
+            tmp_path, {"dispatches": [_entry("bound", ticket_id=_TICKET)]}
+        )
+        rc, out, _ = _run_release_idle(tmp_path, monkeypatch)
+        assert rc == 0
+        assert "[OK]" not in out
+        assert _remaining_handles(path) == ["bound"]
+
+    def test_without_session_id_releases_nothing(self, tmp_path, monkeypatch):
+        path = _write_dispatch_file(tmp_path, {"dispatches": [_entry("idle")]})
+        rc, _, err = _run_release_idle(tmp_path, monkeypatch, session_id=None)
+        assert rc == 2
+        assert "[FAIL]" in err
+        assert _remaining_handles(path) == ["idle"]
+
+    def test_corrupt_state_file_releases_nothing(self, tmp_path, monkeypatch):
+        path = _write_dispatch_file(tmp_path, "{broken")
+        rc, _, err = _run_release_idle(tmp_path, monkeypatch)
+        assert rc == 2
+        assert "[FAIL]" in err
+        assert path.read_text(encoding="utf-8") == "{broken"
+
+    @pytest.mark.parametrize(
+        "other", [["--release", "probe"], ["--release-ticket", _TICKET]]
+    )
+    def test_mutually_exclusive(self, other, capsys):
+        parser = argparse.ArgumentParser()
+        mod.register_dispatch_check(parser.add_subparsers())
+        args = parser.parse_args(["dispatch-check", "--release-idle"])
+        assert args.release_idle is True
+        with pytest.raises(SystemExit):
+            parser.parse_args(["dispatch-check", "--release-idle", *other])
+        assert "not allowed with" in capsys.readouterr().err

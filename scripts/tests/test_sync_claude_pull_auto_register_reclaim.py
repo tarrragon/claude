@@ -166,6 +166,44 @@ def test_recorded_entry_now_in_dispatch_registry_is_reclaimed(tmp_path):
     assert _recorded(claude_dir) == set()
 
 
+def _consumer_user_prompt_submit(tmp_path: Path, with_group: bool) -> tuple[Path, list[str]]:
+    """consumer 狀態：本 repo 登記檔 UserPromptSubmit 分組的各支，仍以自動註冊的逐支項目掛著。"""
+    real = Path(__file__).resolve().parents[2] / "hooks" / "hook-dispatch-registry.json"
+    group = json.loads(real.read_text(encoding="utf-8"))["groups"]["UserPromptSubmit"]
+    rels = [e["path"].removeprefix(".claude/") for e in group["hooks"]]
+    listed = {"hooks": {}, "skill_hooks": {}}
+    for rel in rels:
+        parts = rel.split("/")
+        section, key = ("hooks", parts[-1]) if parts[0] == "hooks" else ("skill_hooks", f"{parts[1]}/{parts[-1]}")
+        listed[section][key] = {"event": "UserPromptSubmit"}
+    commands = [_cmd(rel) for rel in rels]
+    claude_dir = _setup(tmp_path, json.dumps(listed), [], recorded=commands, files=tuple(rels))
+    _write(claude_dir / "settings.json", json.dumps({"hooks": {"UserPromptSubmit": [
+        {"hooks": [{"type": "command", "command": c} for c in commands]}]}}))
+    _write(claude_dir / "hooks" / "hook-dispatch-registry.json",
+           json.dumps({"groups": {"UserPromptSubmit": group} if with_group else {}}))
+    return claude_dir, commands
+
+
+def test_old_user_prompt_submit_entries_are_reclaimed_by_dispatch_group(tmp_path):
+    claude_dir, commands = _consumer_user_prompt_submit(tmp_path, with_group=True)
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert len(commands) == 12
+    assert [s for s in _slots(claude_dir) if s[2] in commands] == []
+    assert _recorded(claude_dir) == set()
+
+
+def test_old_user_prompt_submit_entries_stay_without_dispatch_group(tmp_path):
+    """對照：清冊仍列、登記檔沒有分組時保留，確認上一個測試的收回來自分組。"""
+    claude_dir, commands = _consumer_user_prompt_submit(tmp_path, with_group=False)
+
+    pull.auto_register_hooks(tmp_path)
+
+    assert [s[2] for s in _slots(claude_dir)] == commands
+
+
 def test_unrecorded_dispatch_duplicate_warns_with_removal_steps(tmp_path, capsys):
     """沒有紀錄、但與 dispatch registry 重複 → 不移除，警告寫出檔名、區段與 command。"""
     dup = _cmd("hooks/in-dispatcher.py")

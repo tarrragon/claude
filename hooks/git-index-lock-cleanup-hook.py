@@ -41,9 +41,9 @@ from typing import List, Optional
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from lib.hook_io import read_hook_input, write_hook_output, create_simple_output
+from lib.hook_io import read_hook_input
 from lib.git_utils import get_project_root
-from lib import setup_hook_logging, run_hook_safely
+from lib import setup_hook_logging, run_hook_safely, emit_hook_output
 
 # 超過此秒數的 index.lock 視為殘留，自動移除
 STALE_THRESHOLD_SECONDS = 5
@@ -56,6 +56,8 @@ MAX_TARGETS = 8
 MAX_ASCEND_LEVELS = 64
 FOUND_BY_CMD_MAX_CHARS = 200
 EVIDENCE_PREFIX = "IDXLOCK-EVIDENCE"
+# 「已移除鎖檔」訊息開頭：cleanup_lock 組訊息與 main 篩選 additionalContext 共用
+STALE_REMOVED_PREFIX = "[IMP-046] 自動移除過期的"
 # 刻意不用 .log 副檔名：共用日誌清理以 *.log 為樣式、保留 7 天，會刪掉罕見事件的線索檔
 EVIDENCE_FILENAME = "index-lock-evidence.txt"
 
@@ -390,7 +392,7 @@ def cleanup_lock(lock_path: str, ctx: dict, logger: logging.Logger) -> Optional[
         msg = f"[IMP-046] 無法移除 {lock_path}: {e}"
         logger.error(msg)
         return msg
-    msg = (f"[IMP-046] 自動移除過期的 {lock_path}"
+    msg = (f"{STALE_REMOVED_PREFIX} {lock_path}"
            f"（0 位元組、已存在 {lock_age:.0f} 秒、閾值 {STALE_THRESHOLD_SECONDS} 秒、無行程持有）")
     logger.info(msg)
     sys.stderr.write(msg + "\n")
@@ -438,17 +440,17 @@ def main():
 
     hook_input = read_hook_input()
     if not hook_input or hook_input.get("tool_name", "") != "Bash":
-        write_hook_output(create_simple_output("approve"))
         return
 
     command = (hook_input.get("tool_input") or {}).get("command", "")
     result_msg = check_and_cleanup_index_lock(
         logger, hook_input.get("cwd") or None, command, hook_input.get("session_id"))
 
-    if result_msg:
-        write_hook_output(create_simple_output("approve", result_msg))
-    else:
-        write_hook_output(create_simple_output("approve"))
+    # 只有真的移除了鎖檔才讓模型看到；其餘訊息維持 stderr 與日誌。不輸出決定
+    removed = [line for line in (result_msg or "").splitlines()
+               if line.startswith(STALE_REMOVED_PREFIX)]
+    if removed:
+        emit_hook_output("PreToolUse", additional_context="\n".join(removed))
 
 
 if __name__ == "__main__":

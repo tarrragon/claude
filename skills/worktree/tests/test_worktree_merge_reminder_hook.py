@@ -257,8 +257,10 @@ class TestMergedCleanupReminderMessage:
         assert "git -C /path/to/wt diff --cached --name-only" in message
         assert not RULE7_PATHSPEC_COMMIT.search(message)
         assert "/worktree merge 0.0.0-W1-007" in message
-        assert "git -C /path/to/wt restore ." in message
-        assert "git -C /path/to/wt clean -fd ." in message
+        assert "restore ." not in message
+        assert "clean -fd" not in message
+        assert "停手，回報主控" in message
+        assert "[遺失警告]" in message
         assert "會被 Guard C 阻擋" in message
         # 移除建議本身不得再帶 --force（僅在文字說明中提及會被擋）
         assert "/worktree cleanup 0.0.0-W1-007   #" in message
@@ -533,7 +535,7 @@ class TestRemovalInProgress:
         for token in _DESTRUCTIVE:
             assert token not in message
 
-    def test_mass_modification_keeps_destructive_advice_control(
+    def test_mass_modification_keeps_dirty_advice_control(
         self, monkeypatch, capsys
     ):
         """對照組：同數量但為修改（非刪除）→ 維持原提醒，確認差異來自刪除判準。"""
@@ -545,7 +547,7 @@ class TestRemovalInProgress:
         message = _run_main_and_get_message(capsys)
         assert "疑似移除中" not in message
         assert "[遺失警告]" in message
-        assert "restore ." in message
+        assert "停手，回報主控" in message
 
     def test_few_deletions_keep_original_warning_control(self, monkeypatch, capsys):
         """對照組：少量刪除（低於門檻）是正常未提交變更，維持原提醒。"""

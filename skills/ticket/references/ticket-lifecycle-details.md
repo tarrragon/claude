@@ -268,7 +268,7 @@ Step 4 之後、`/ticket track complete` 前，hook 依序判定「是否有驗�
 | 任一層級 | children（子任務）是否全部 completed/closed？ | 否 | 阻止（`permissionDecision: deny`） |
 | 防護類 hook ticket | acceptance 前三項＋Solution 盤點表等必含項目是否齊全？ | 否 | 阻止（deny） |
 | ANA | Solution spawn 規劃 N 項 vs `spawned_tickets`+`children` 實際數 S+C：N>0 且 S+C=0？ | 是 | 阻止（deny） |
-| ANA | `multi_view_status` 值是否合法（`reviewed`／`skipped`／`n_a`）？ | 否（值非法） | 阻止（deny），修正途徑 `ticket track fix-multi-view-status` |
+| ANA | `multi_view_status` 值是否合法（`reviewed`／`skipped`／`n_a`）？ | 否（值非法） | 警告（allow），不阻擋；警告列出命中原文，修正途徑 `ticket track fix-multi-view-status` |
 | 任一層級 | 實驗器材是否已妥善處置？ | 否（殘留） | 阻止（deny） |
 | 任一層級 | 驗收記錄是否存在（frontmatter `acceptance` 全勾選；body 文字不計入，被審方可自行寫入）？ | 否 | 警告（`permissionDecision: allow`）；`verify_acceptance_record`（`acceptance_checkers/acceptance_checker.py`）恆回 `should_block=False`，缺驗收記錄不阻擋 |
 | ANA | 是否有後續 ticket（`spawned_tickets`／`children`）？ | 否 | 警告（allow） |

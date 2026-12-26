@@ -9,21 +9,26 @@
 1. 機械掃描（全文 NFKC 正規化並去零寬字元後比對，跨行亦可命中）：
    來源專案名（依分隔符與駝峰拆詞，各種寫法變形皆擋）、本機路徑（含 ~/ 與 Windows 路徑）、ticket ID、
    非 blog 的 repo 名（各程式碼託管主機、帶 .git 或 #N 的裸 owner/repo）、email、
-   user@host、SSH URL
+   user@host、SSH URL、會觸發 blog Action 的字樣（@claude，不分大小寫）
 2. 換名測試自檢句：材料須含 `換名測試：<說明>` 一行
-3. 身分欄位：每條主張的 `- 身分：` 須為 實測／讀碼推論／未驗證 之一
+3. 身分欄位：每個 `主張 N` 標題之下都要有 `- 身分：`，值為 實測／讀碼推論／未驗證 之一
 
-通過後以 gh 建標籤與 issue，成功時可把 issue 號回寫到送件端的來源票。
-送出成功後附帶列出既有送件的待回覆更正（判定在 correction.py），不影響結束碼。
+frontmatter 未閉合、或欄位仍是範本佔位字（`<…>`）同樣拒送。
 
-結束碼：0 送出成功（或 --dry-run 通過）；1 材料被關卡拒送或格式錯誤；
-3 gh 不可用（未安裝、未登入、無網路），可見降級；4 issue 已建立但回寫來源票失敗。
+通過後先比對 blog repo 既有 issue 的標題（同標題拒送），再以 gh 建立不存在的標籤與 issue，
+成功時可把 issue 號回寫到送件端的來源票。回寫之後附帶列出既有送件的待回覆更正
+（判定在 correction.py），不影響結束碼。
+
+結束碼：0 送出成功（或 --dry-run 通過）；1 材料被關卡拒送、格式錯誤或已有同標題 issue；
+3 gh 不可用（未安裝、未登入、無網路），可見降級；4 issue 已建立但回寫來源票失敗；
+5 gh 可用但建立失敗（清單讀不到、建標籤或建 issue 失敗）。
 
 測試替身：環境變數 TEACHING_SYNC_GH_BIN、TEACHING_SYNC_TICKET_BIN 指定
 gh 與 ticket 執行檔路徑，未設定時用 PATH 上的 gh、ticket。
 """
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -36,11 +41,17 @@ LABEL_KEYS = ("form", "topic", "category")
 IDENTITY_VALUES = ("實測", "讀碼推論", "未驗證")
 SELF_CHECK_RE = re.compile(r"^換名測試[:：]\s*(\S.*)$", re.MULTILINE)
 IDENTITY_RE = re.compile(r"^\s*-\s*身分[:：][ \t]*(.*)$")
+CLAIM_HEADING_RE = re.compile(r"^#{2,4}[ \t]*主張[ \t]*\d+")
+PLACEHOLDER_RE = re.compile(r"^<.*>$")
 ISSUE_URL_RE = re.compile(r"/issues/(\d+)")
 
 EXIT_REJECTED = 1
 EXIT_DEGRADED = 3
 EXIT_WRITEBACK_FAILED = 4
+EXIT_CREATE_FAILED = 5
+
+# 清單命令的回傳上限；issue 清單達到上限代表更早的 issue 沒有比對到
+LIST_LIMIT = 1000
 
 # 邊界一律用 ASCII 字元類別，不用 \b 與 \w：Python 的 \w 含中日韓文字，
 # 中文緊鄰時 \b 不成立而整條規則落空（例：「見3.9.2-W1-123的」）。
@@ -64,7 +75,14 @@ STATIC_SCAN_RULES = (
     ("本機路徑", re.compile(r"(?<![A-Za-z0-9_~])~/[^\s]*")),
     ("本機路徑", re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:\\[^\s\\]+")),
     ("ticket ID", re.compile(r"(?<![A-Za-z0-9.])\d+\.\d+\.\d+-W\d+-\d+(?![A-Za-z0-9])")),
-    ("email", re.compile(r"[A-Za-z0-9_.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")),
+    # 最後一段以字母開頭，套件版本（node@20.1.0）才不會被當成 email；IPv4 主機由下一條接手
+    ("email", re.compile(r"[A-Za-z0-9_.+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*")),
+    (
+        "user@host",
+        re.compile(r"(?<![A-Za-z0-9_.+-])[A-Za-z0-9_.+-]+@\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d)"),
+    ),
+    # blog repo 的 claude.yml 以 issue 標題或內文含此字樣啟動 Action；GitHub 的 contains 不分大小寫
+    ("會觸發 blog Action 的字樣", re.compile("@claude", re.IGNORECASE)),
     (
         "user@host",
         re.compile(
@@ -107,7 +125,10 @@ def log(message: str) -> None:
 
 
 def split_frontmatter(text: str) -> tuple[dict, str]:
-    """拆出 `---` 包住的 frontmatter（只支援 key: value 單行），回傳 (欄位, 內文)。"""
+    """拆出 `---` 包住的 frontmatter（只支援 key: value 單行），回傳 (欄位, 內文)。
+
+    值外層成對的單引號或雙引號會去除，避免引號進到標籤。
+    """
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         return {}, text
@@ -117,9 +138,18 @@ def split_frontmatter(text: str) -> tuple[dict, str]:
             for raw in lines[1:end]:
                 key, sep, value = raw.partition(":")
                 if sep:
-                    fields[key.strip()] = value.strip()
+                    value = value.strip()
+                    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                        value = value[1:-1]
+                    fields[key.strip()] = value
             return fields, "\n".join(lines[end + 1 :]).strip() + "\n"
     return {}, text
+
+
+def has_unclosed_frontmatter(text: str) -> bool:
+    """首行為 `---` 而之後沒有結尾的 `---`。"""
+    lines = text.splitlines()
+    return bool(lines) and lines[0].strip() == "---" and all(line.strip() != "---" for line in lines[1:])
 
 
 def git_output(cwd: Path, args: list[str], report: bool = False) -> str | None:
@@ -264,11 +294,12 @@ def resolve_project_names(cwd: Path, material: Path, explicit: list[str]) -> tup
     return list(dict.fromkeys(list(explicit) + names)), problems
 
 
-def check_identity_fields(body: str) -> list[str]:
-    """每條主張的身分欄位須非空且屬允許值；完全沒有身分欄位也算缺漏。"""
+def check_identity_fields(text: str) -> list[str]:
+    """每條主張須有身分欄位且值屬允許值；完全沒有身分欄位也算缺漏。行號以全文計。"""
     problems = []
     found = 0
-    for lineno, line in enumerate(body.splitlines(), start=1):
+    lines = text.splitlines()
+    for lineno, line in enumerate(lines, start=1):
         match = IDENTITY_RE.match(line)
         if not match:
             continue
@@ -276,7 +307,12 @@ def check_identity_fields(body: str) -> list[str]:
         value = match.group(1).strip()
         if value not in IDENTITY_VALUES:
             shown = value or "（空白）"
-            problems.append(f"內文第 {lineno} 行身分欄位為 {shown}，須為 {'／'.join(IDENTITY_VALUES)}")
+            problems.append(f"第 {lineno} 行身分欄位為 {shown}，須為 {'／'.join(IDENTITY_VALUES)}")
+    # 每個主張標題到下一個主張標題（或檔尾）之間要有身分行；值是否合法由上面逐行檢查
+    claims = [index for index, line in enumerate(lines) if CLAIM_HEADING_RE.match(line)]
+    for start, end in zip(claims, claims[1:] + [len(lines)]):
+        if not any(IDENTITY_RE.match(line) for line in lines[start + 1 : end]):
+            problems.append(f"第 {start + 1} 行的主張沒有身分欄位")
     if found == 0:
         problems.append("材料沒有任何 `- 身分：` 欄位，每條主張都要標身分")
     return problems
@@ -286,13 +322,22 @@ def check_material(text: str, project_names: list[str]) -> tuple[dict, str, list
     """執行全部送出前關卡，回傳 (frontmatter, 內文, 拒送理由清單)。"""
     fields, body = split_frontmatter(text)
     problems = []
-    missing = [key for key in ("title",) + LABEL_KEYS if not fields.get(key)]
-    if missing:
-        problems.append(f"frontmatter 缺欄位：{', '.join(missing)}")
+    required = ("title",) + LABEL_KEYS
+    if has_unclosed_frontmatter(text):
+        problems.append("frontmatter 沒有結尾的 ---")
+    else:
+        missing = [key for key in required if not fields.get(key)]
+        if missing:
+            problems.append(f"frontmatter 缺欄位：{', '.join(missing)}")
+    problems += [
+        f"frontmatter 欄位 {key} 仍是範本佔位字：{fields[key]}"
+        for key in required
+        if PLACEHOLDER_RE.match(fields.get(key, ""))
+    ]
     problems += [f"機械掃描命中：{hit}" for hit in scan_material(text, build_scan_rules(project_names))]
     if not SELF_CHECK_RE.search(body):
         problems.append("缺換名測試自檢句：需有一行 `換名測試：<把專案名換掉後本文仍成立的說明>`")
-    problems += check_identity_fields(body)
+    problems += check_identity_fields(text)
     return fields, body, problems
 
 
@@ -320,20 +365,67 @@ def preflight_gh() -> str | None:
     return None
 
 
-def create_issue(fields: dict, body: str) -> tuple[int | None, str]:
-    """建標籤並發 issue，回傳 (issue 號, 錯誤訊息)。"""
-    labels = [f"{key}:{fields[key]}" for key in LABEL_KEYS]
+def list_blog(kind: str, json_fields: str, *extra: str) -> tuple[list | None, str]:
+    """執行 `gh <kind> list` 讀 blog repo 清單，回傳 (項目, 錯誤訊息)；讀不到時項目為 None。"""
+    args = [kind, "list", "-R", BLOG_REPO, *extra, "--limit", str(LIST_LIMIT), "--json", json_fields]
+    result = gh(args)
+    if result is None or result.returncode != 0:
+        detail = "" if result is None else (result.stderr or result.stdout).strip()
+        return None, f"讀不到 {kind} 清單：{detail}"
+    try:
+        items = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        return None, f"{kind} 清單格式無法解析：{exc}"
+    if not isinstance(items, list):
+        return None, f"{kind} 清單格式不符"
+    return items, ""
+
+
+def find_existing_issue(title: str) -> tuple[int | None, str]:
+    """回傳 (同標題的 issue 號, 錯誤訊息)；沒有同標題時兩者為 (None, "")。
+
+    用清單而不用搜尋：搜尋索引有延遲，剛建立的 issue 查不到。
+    """
+    issues, error = list_blog("issue", "number,title", "--state", "all")
+    if issues is None:
+        return None, error
+    if len(issues) >= LIST_LIMIT:
+        log(f"同標題檢查只比對最近 {LIST_LIMIT} 筆 issue")
+    wanted = title.strip()
+    return next((issue["number"] for issue in issues if issue["title"].strip() == wanted), None), ""
+
+
+def create_missing_labels(labels: list[str]) -> str:
+    """只建立 blog repo 沒有的標籤（不分大小寫），既有標籤不改寫；回傳錯誤訊息，成功為空字串。"""
+    existing, error = list_blog("label", "name")
+    if existing is None:
+        return error
+    names = {label["name"].casefold() for label in existing}
     for label in labels:
-        result = gh(["label", "create", label, "-R", BLOG_REPO, "--force"])
+        if label.casefold() in names:
+            continue
+        result = gh(["label", "create", label, "-R", BLOG_REPO])
         if result is None or result.returncode != 0:
             detail = "" if result is None else (result.stderr or result.stdout).strip()
-            return None, f"建立標籤 {label} 失敗：{detail}"
+            return f"建立標籤 {label} 失敗：{detail}"
+    return ""
+
+
+def create_issue(fields: dict, body: str) -> tuple[int | None, str]:
+    """建缺少的標籤並發 issue，回傳 (issue 號, 錯誤訊息)。"""
+    labels = [f"{key}:{fields[key]}" for key in LABEL_KEYS]
+    error = create_missing_labels(labels)
+    if error:
+        return None, error
     args = ["issue", "create", "-R", BLOG_REPO, "--title", fields["title"], "--body", body]
     for label in labels:
         args += ["--label", label]
     result = gh(args)
-    if result is None or result.returncode != 0:
-        detail = "" if result is None else (result.stderr or result.stdout).strip()
+    if result is None:
+        # 逾時等情況沒拿到 gh 的結果，issue 可能已建立
+        return None, "gh issue create 失敗：結果不明，先到 issue 清單確認再重跑"
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
         return None, f"gh issue create 失敗：{detail}"
     match = ISSUE_URL_RE.search(result.stdout)
     if not match:
@@ -357,6 +449,15 @@ def write_back(source_ticket: str, issue_number: int) -> bool:
     return True
 
 
+def log_duplicate_title(number: int, source_ticket: str | None) -> None:
+    ticket = source_ticket or "<來源票>"
+    log(
+        f"未送出：已有同標題的 issue #{number}。前次送件若沒有回寫來源票，執行："
+        f"ticket track append-log {ticket} --section Solution \"blog 送件：{BLOG_REPO}#{number}\"；"
+        "確實要另開一則時改標題"
+    )
+
+
 def report_pending_replies() -> None:
     """列出本專案既有送件的待回覆更正；0 則時不輸出，查不到時寫 stderr。"""
     # correction 在模組層匯入本檔，延遲匯入以避免循環
@@ -378,7 +479,7 @@ def report_pending_replies() -> None:
 
 
 def report_pending_replies_safely() -> None:
-    """issue 已公開，附帶查詢的任何例外都不可擋住後續回寫來源票，也不改變結束碼。"""
+    """附帶查詢的例外不改變送件的結束碼。"""
     try:
         report_pending_replies()
     except Exception as exc:
@@ -428,15 +529,21 @@ def main(argv: list[str]) -> int:
     if reason:
         log(f"未送出：{reason}")
         return EXIT_DEGRADED
-    issue_number, error = create_issue(fields, body)
+    duplicate, error = find_existing_issue(fields["title"])
+    if duplicate is not None:
+        log_duplicate_title(duplicate, args.source_ticket)
+        return EXIT_REJECTED
+    issue_number = None
+    if not error:
+        issue_number, error = create_issue(fields, body)
     if issue_number is None:
         log(f"未送出：{error}")
-        return EXIT_DEGRADED
+        return EXIT_CREATE_FAILED
     print(f"已送出：{BLOG_REPO}#{issue_number}")
+    # 先回寫再查詢：issue 已公開，查詢期間被中斷也要在來源票留下紀錄
+    written = not args.source_ticket or write_back(args.source_ticket, issue_number)
     report_pending_replies_safely()
-    if args.source_ticket and not write_back(args.source_ticket, issue_number):
-        return EXIT_WRITEBACK_FAILED
-    return 0
+    return 0 if written else EXIT_WRITEBACK_FAILED
 
 
 if __name__ == "__main__":

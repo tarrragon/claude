@@ -76,11 +76,12 @@
 
 派發任何會寫入檔案的代理人之前，依本表決定派發位置。本表是派發位置的單一入口：每格只指向既有權威條文，不重述條文內容；條文與本表衝突時以條文為準並回修本表。
 
-**非豁免路徑**指 `branch-verify-hook.py` 豁免清單以外的路徑（`lib/`、`test/`、`src/` 等產品程式碼與測試）；**豁免路徑**指 `.claude/`、`docs/` 與頂層文件（`CLAUDE.md`、`README.md`、`CHANGELOG.md` 等），在保護分支上可直接編輯。
+**非豁免路徑**指 `branch-verify-hook.py` 豁免清單以外的路徑（`lib/`、`test/`、`src/` 等產品程式碼與測試）；**豁免路徑**指 `.claude/`、`docs/` 與頂層文件（`CLAUDE.md`、`README.md`、`CHANGELOG.md` 等），在保護分支上可直接編輯。例外：.claude/lib、.claude/hooks、.claude/skills 的 .py 不算豁免路徑，派發守衛不會擋，但代理人在主 checkout 編輯時會被擋；含這些檔的派發依「含非豁免路徑」一列。
 
 | 派發類型 | isolation 值 | 派發前置 | 收尾指令 | 禁止事項 |
 |---------|-------------|---------|---------|---------|
 | 實作派發，`where.files` 含非豁免路徑 | `isolation: "worktree"`（`.claude/references/parallel-dispatch-worktree-details.md`〈風險分級表〉高風險列） | `git push origin main`（同檔〈worktree 派發注意事項〉worktree base 條；`.claude/references/agent-dispatch-template.md`〈worktree 派發 base 同步指引〉） | 代理人止於 `ticket track commit`（`--worktree`，只提交產品檔）並回報 PM，不執行 complete 與 finish；PM 合併並驗證後於主 checkout 執行 `complete --as rosemary-project-manager`，who 交接由 complete 自動記錄（template〈worktree 派發收尾指引：complete 由 PM 於合併後執行〉；`.claude/references/agent-dispatch-decision.md`〈isolation:worktree 派發的 complete 收尾限制〉）；PM 合入依本檔〈PM 側 worktree 合入與驗收三軸（強制）〉 | 不帶 isolation 派到共用主工作樹；代理人或 PM 在共用主工作樹切換或建立分支（下節） |
+| 實作派發，目標在根 repo 目錄下的子 repo（有自己的 .git） | 不帶；prompt 的目標全部寫子 repo linked worktree 的絕對路徑（`agent-dispatch-validation-hook.py` 依 `.claude/lib/nested_repo_dispatch.py` 判定後放行） | 在子 repo 執行 `git worktree add -b <非保護分支> <根 repo 目錄內的路徑>` | 代理人以 `git -C <worktree>` add、commit 提交產品檔，以 `CLAUDE_PROJECT_DIR=<子 repo> ticket track append-log` 寫票面，cwd 留在根 repo；不用 `ticket track commit --worktree`，它只認根 repo 的 worktree。PM 合併後以同一環境變數執行 `complete` | 帶 isolation（隔離 worktree 建在根 repo，寫不到子 repo）；目標寫子 repo 的主工作樹 |
 | 實作派發，`where.files` 全為豁免路徑 | 不帶（主 repo cwd，`agent-dispatch-validation-hook.py` 放行豁免路徑目標）；同時修改 `.claude/` 的派發數上限見 worktree-details〈`.claude/` 修改類並行數限 ≤ 2〉 | 無 | 代理人 `ticket track complete <id> --as <agent>`（主 repo cwd 維持原名） | 在共用主工作樹切換或建立分支（下節） |
 | 唯讀審查／分析派發 | 不帶；prompt 首行宣告 `Dispatch-Mode: readonly`（template〈唯讀派發豁免 worktree 強制〉） | 無 | 無 commit；PM 讀取報告後自行落地 | 寫入任何檔案；以 prompt 內文的審查類字眼代替首行宣告 |
 
@@ -154,7 +155,7 @@ ticket track conflicts --for <id>                # 列出該票與其他 pending
 | 兩票 `where.files` 有交集，內容不可拆分 | 改序列派發：待前票 commit 完成後才派後票 |
 | 上列序列化的兩票是同一父票下的兄弟票 | 只在派發排程處理（等前票 commit），不要寫進 `blockedBy`：同檔排序不是語意依賴，寫成兄弟 `blockedBy` 會觸發 ARCH-017 多兄弟依賴檢查，後票連 claim 都會被擋 |
 
-**同一 skill 的版號行重疊**：改同一個 skill 的票必然都改 CHANGELOG 首條與 `metadata.version`；帶套件的 skill 另有 `pyproject.toml`、`__version__`、`uv.lock` 等衍生住址，同一次重新取號要一起改，否則框架測試的版號一致性檢查會讓分支閘門紅燈。派發時不預留版號，各票在合併前以主線當下版號重新取號，判準見 `.claude/skills/skill-design-guide/references/writing-the-body.md`〈版號規則：合併時才取號〉。
+**同一 skill 的版號行重疊**：執行期不改 skill 的版號檔（`metadata.version`、CHANGELOG、`pyproject.toml`、`__version__`、`uv.lock`、`plugin.json`），只在變更片段寫 `skill:` 行，所以改同一個 skill 的票沒有這類重疊。判準見 `.claude/skills/skill-design-guide/references/writing-the-body.md`〈版號規則：發版時一次取號〉。
 
 exit code 0（無衝突）時方可依原計畫並行派發。指令用法、判定規則、`[heuristic]` 標記語意見 `.claude/skills/ticket/references/track-command.md`「track conflicts 子命令」；完整案例與根因見 `.claude/error-patterns/process-compliance/PC-BAL-008-shared-git-index-sweeps-parallel-agent-staged-files.md`「變體：檔案級共用」章節。
 
@@ -222,6 +223,12 @@ dispatch-plan 欄位以 `.claude/references/agent-dispatch-template.md` 為準�
 **為何精準 `git add` 仍不足**：共享 working tree 下 git index 亦為共享。精準 `git add` 只保證「自己這次 staging 的內容正確」，但 `git commit` 若不帶路徑，提交的是整個 index 當下的內容——其他並行代理人已 `git add`、尚未 `git commit` 的變更會被一併吸收進本次 commit。staging 階段防護與 commit 階段防護是兩個獨立環節，前者不能替代後者。
 
 **條款缺口成因（Why）**：現行防護長期只涵蓋 index.lock 競爭，因為這類失敗有明確錯誤訊息可攔——CLI 會 exit 並印出警告，使用者必然注意到。跨票 commit 吸收則是零錯誤訊息的靜默 race：commit 成功、exit 0、訊息正常，只有事後比對 diff 才看得出範圍不對。防護條款的覆蓋範圍往往跟隨「曾經被觀察到的失敗」，而靜默失敗不產生觀察事件，這正是本條款遲至跨票吸收被實測發現才補上的原因；日後新增防護條款時應主動排查是否還有其他尚未被觀察到的靜默失效模式，而非只補已發生過的案例。
+
+**鎖與 ref 禁令（代理人）**：
+
+- 不得刪除任何 `*.lock` 檔。
+- 不得對非自己發起的提交執行 `git update-ref`。
+- CAS 失敗（HEAD 被並行移動）時重跑 `ticket track commit`；仍失敗即停手，寫入票面 NeedsContext。
 
 **範例 prompt 片段**（示範上述原則的具體套用；實際派發直接複製 `.claude/references/agent-dispatch-template.md`「精準 staging 制式句」的固定措辭，不需自行改寫）：
 
@@ -578,6 +585,7 @@ Ticket 的 `what` / `how` 含以下任一特徵即屬於驗證類：
 | 10 | 主軸不變時（續做、轉階段、context 達門檻），收尾後在原 session `/clear`，不關閉重開 | `<skill>/references/session-naming.md` §1、§4 |
 | 11 | 寫有程式讀者的行（等用戶標記、等候標記、解除行）時守格式約定 | `<skill>/references/line-continuity.md` §2 |
 | 12 | 回合結束時佇列還有可做的票就續做；不能續做時，在所持票寫等用戶或等候標記並傳訊主控 | `<skill>/references/line-continuity.md` §2〈等候〉 |
+| 13 | 交主控裁定的選項，要標明是否已跑 W 階段；沒有標明的，主控提問前先跑 | `<skill>/SKILL.md` §2 |
 
 **第 7a 條與強制層的銜接**：已落地。合併閘門持有名額期間，reference-transaction 守衛阻擋非豁免檔推進閘門 target 分支，被擋時等閘門釋放名額。只對同 repo 生效：holder 的 cwd 與本次交易的 git common dir 相同才算持有，他 repo 的 holder 不判定，holder.cwd 無法解析時放行並寫 stderr 與日誌。豁免範圍：只改票面（豁免清單內路徑）的 commit、閘門自身的寫入（`CLAUDE_SLOT_HELD_BY` 等於 holder pid）、無存活 holder 時的提交。逃生閥：命令前加環境變數 `MERGE_GATE_HOLDER_BYPASS_REASON=<理由>`，理由非空才放行，並寫 stderr 與日誌；holder 檔不可讀時同樣放行並寫 stderr 與日誌。豁免清單只有一份來源：`merge_gate.RETRY_REUSE_EXEMPT_GLOBS`，守衛直接載入該清單，不另存副本。
 
@@ -603,6 +611,8 @@ Ticket 的 `what` / `how` 含以下任一特徵即屬於驗證類：
 
 ---
 
+**Last Updated**: 2026-12-26
+**Version**: 4.45.0 - 〈派發 prompt 必含精準 git staging〉補代理人的鎖與 ref 禁令：不刪 `*.lock`、不對非自己發起的提交執行 update-ref、CAS 失敗重跑後仍失敗即停手寫 NeedsContext
 **Last Updated**: 2026-12-23
 **Version**: 4.44.0 - 〈並行安全檢查（強制）〉清單新增一項，指向 `task-splitting.md` E 小節的跨票組合盤點
 **Version**: 4.43.0 - 隔離派發收尾條文（〈派發位置判準〉worktree 列、〈PM 側 worktree 合入與驗收三軸〉、檢查表第 8 項）改為 PM 只執行 `complete --as rosemary-project-manager`，who 交接由 complete 自動記錄（用戶裁決，2026-12-22）

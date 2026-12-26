@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.13.2（2026-12-26）— 本版變更：
+
+- **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
+
 **Version**: 1.13.1 — 測試註解：`tests/test_check_domain_coverage.py` 的區段註解移除專案票號（本 skill 宣告可攜，不引用他專案識別符），行為不變。
 
 **Version**: 1.13.0 — 事件流標定檢核也讀受檢 spec 內的「到達類別與級別」指派表（標題字面比對，不需上層「通道與協調圖」節），以 1.12.0 的表格列規則取標定，與 map 的標定聯集；spec 內的列未寫 SPEC id 時歸受檢 spec，寫他 spec id 的列不計入。spec 內無此表時行為不變。通過訊息改為不限定 map，缺口尾行後加一行說明 spec 內指派表也是合法落點。

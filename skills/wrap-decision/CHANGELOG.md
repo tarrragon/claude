@@ -2,6 +2,11 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 2.26.1（2026-12-26）— 本版變更：
+
+- **選項空間閘門補四項觸發特徵**：時程與納入與否的選項、轉述他方的選項、票面或規格寫死的選項集、含數字門檻的選項（附量測來源，沒有就寫「無量測依據」），列出前先跑 WRAP W 階段；`askuserquestion-rules` 同步。多線協作中交主控裁定的選項要標明是否已跑 W 階段，沒有標明的由主控提問前先跑（`parallel-dispatch`〈分線時線的義務（強制）〉第 13 條）。
+- **版本回退警告改送模型**：`wrap-skill-yaml-consistency-hook` 偵測到版本低於 HEAD 時，警告改以 PreToolUse 的 `additionalContext` 輸出（原為 exit 0 加 stderr，模型看不到），仍不阻擋。同時移除未使用的匯入與 `pyyaml` 相依宣告。
+
 **Version**: 2.26.0 — 觸發表新增「被閘門或權限擋下」「可行性提問」兩列（兩次事件中本 skill 存在而未被叫用，觸發表無對應情境）；Step 0 的「環境」一項補使用環境數（機器、repo、session）與同步需求；W 階段新增〈先窮舉，再查決策者的紀錄〉：先以窮舉式問法列舉（推薦式問法的回答收斂到推薦項），再查決策者的 blog、事後檢討與實測補取捨，查詢工具不可用時照常進行，附專案落地指標（portability-allow）。為守 5,000 tokens 門檻：A 階段〈10/10/10 規則、核心優先事項對齊、提案系統對接〉逐字移入 `references/detailed-techniques.md`，SKILL.md 留一行路由；〈清單類答案的來源核對〉〈R.2 事實宣稱驗證〉〈悖論識別檢查清單〉三段壓縮，細節原已在 `references/source-verification.md`、`references/pm-checklist.md`、`references/anti-paternalism.md`。
 
 **Version**: 2.25.1 — 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。

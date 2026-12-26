@@ -12,10 +12,10 @@
 ## create 與 list
 
 ```bash
-python3 .claude/skills/framework-issue/scripts/create_issue.py \
+uv run --no-project .claude/skills/framework-issue/scripts/create_issue.py \
   --title "標題" [--body "內文"] [--label bug] [--label canonical]
 
-python3 .claude/skills/framework-issue/scripts/list_issues.py \
+uv run --no-project .claude/skills/framework-issue/scripts/list_issues.py \
   [--state open|closed|all] [--label X] [--limit 30] [--search "關鍵字"]
 ```
 
@@ -24,7 +24,7 @@ python3 .claude/skills/framework-issue/scripts/list_issues.py \
 ## link
 
 ```bash
-python3 .claude/skills/framework-issue/scripts/link_issue.py \
+uv run --no-project .claude/skills/framework-issue/scripts/link_issue.py \
   <error-pattern-id-或路徑> <issue-ref>
 # 例：link PC-020 tarrragon/claude#42
 ```
@@ -37,9 +37,9 @@ python3 .claude/skills/framework-issue/scripts/link_issue.py \
 
 ```bash
 # view：顯示哪些 consumer 修了該壞 change
-python3 .claude/skills/framework-issue/scripts/fix_status.py <issue-ref>
+uv run --no-project --with pyyaml .claude/skills/framework-issue/scripts/fix_status.py <issue-ref>
 # mark-fixed：把「本 consumer」標為 fixed 並回寫 issue body
-python3 .claude/skills/framework-issue/scripts/fix_status.py <issue-ref> --mark-fixed
+uv run --no-project --with pyyaml .claude/skills/framework-issue/scripts/fix_status.py <issue-ref> --mark-fixed
 ```
 
 修復狀態 SSOT 為 body 內 `<!-- fix-matrix -->...<!-- /fix-matrix -->` 區段，內嵌表格 `| consumer | status |`。read 以 `gh issue view --json body` 解析，write 更新區段後 `gh issue edit --body-file` 回寫；矩陣不存在時 `--mark-fixed` 自動初始化。
@@ -49,7 +49,7 @@ consumer 自我識別沿用 `.claude/error-patterns/_project-registry.yaml` 加 
 ## fix-version
 
 ```bash
-python3 .claude/skills/framework-issue/scripts/fix_version.py <issue-ref> \
+uv run --no-project .claude/skills/framework-issue/scripts/fix_version.py <issue-ref> \
   --summary "徵狀摘要" [--version X.Y.Z] [--date YYYY-MM-DD]
 ```
 
@@ -58,7 +58,7 @@ python3 .claude/skills/framework-issue/scripts/fix_version.py <issue-ref> \
 ## close
 
 ```bash
-python3 .claude/skills/framework-issue/scripts/close_issue.py <issue-ref> \
+uv run --no-project .claude/skills/framework-issue/scripts/close_issue.py <issue-ref> \
   [--reason completed|"not planned"] [--comment "說明"]
 ```
 

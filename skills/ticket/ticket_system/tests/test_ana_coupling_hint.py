@@ -210,7 +210,9 @@ def test_set_blocked_by_remove_mode_no_hint(repo):
     waiter = _create(3, target="等待者", blocked_by=[ana])
     err, _, code = _set_blocked_by(waiter, ana, )
     assert code == 0
-    ns = argparse.Namespace(ticket_id=waiter, value=ana, add=False, remove=True)
+    ns = argparse.Namespace(
+        ticket_id=waiter, value=ana, add=False, remove=True, confirm_empty=True
+    )
     err2, _, code2 = _run(track_relations.execute_set_blocked_by, ns, VERSION)
     assert code2 == 0
     assert HINT_KEY not in err2

@@ -6,7 +6,7 @@
 >
 > 溯源：自 SKILL.md 搬移（v1.6.0，因兩個官方門檻皆超標）。
 
-本檔章節：〈嚴禁清單 — 什麼不該放進 Skill〉〈Body 寫作〉（內含〈外部引用：指名身分，不用檔案路徑〉）〈語言包目錄規範〉〈版號規則：合併時才取號〉〈Claude Code 特有功能〉〈一則完整走查：兩個判斷標準只有一個附了可執行動作〉。
+本檔章節：〈嚴禁清單 — 什麼不該放進 Skill〉〈Body 寫作〉（內含〈外部引用：指名身分，不用檔案路徑〉）〈語言包目錄規範〉〈版號規則：發版時一次取號〉〈Claude Code 特有功能〉〈一則完整走查：兩個判斷標準只有一個附了可執行動作〉。
 
 ## 嚴禁清單 — 什麼不該放進 Skill
 
@@ -19,14 +19,14 @@
 | `README.md`（任何層級，含 `references/` 子目錄） | 給人看的入口；AI 經 SKILL.md 進入，README 只是冗餘 | 資料夾用途透過檔名自說明，或在 SKILL.md「參考文件」段落索引 |
 | `INSTALLATION_GUIDE.md` | 安裝是平台職責，非 skill 工作 | 放專案根目錄文件 |
 | `QUICK_REFERENCE.md` | 與 SKILL.md 必有重複 | 直接寫進 SKILL.md 或 reference 檔 |
-| `CHANGELOG.md` | **本專案不禁止**——見下方查證段 | 保留；版號住址與取號時點見本檔〈版號規則：合併時才取號〉 |
+| `CHANGELOG.md` | **本專案不禁止**——見下方查證段 | 保留；版號住址與取號時點見本檔〈版號規則：發版時一次取號〉 |
 | 設計過程紀錄 / 測試報告 | 開發 artifact，非 runtime 需要 | 放專案 worklog 系統 |
 
 **Why**：SKILL.md 是 Claude 進入 skill 的唯一入口，與它平行的檔案若無路由訊號就不會被讀到，卻仍佔目錄的辨識成本；給人看而 AI 不會讀的文件屬此類。
 
 **本表的官方依據到哪為止（2026-09-04 查證）**：官方 best-practices **未禁止**任何額外檔案，且明文相反——「Reference files, data, or documentation don't consume context tokens until actually read」「Bundle comprehensive resources: include complete API docs, extensive examples, large datasets; no context penalty until accessed」；其示範目錄即為 `SKILL.md` 與 `FORMS.md`／`reference.md`／`examples.md` 平鋪。故本表是**本地判斷**，理由是目錄辨識成本而非 context 成本，且僅對「AI 不會讀到的檔案」成立。
 
-`CHANGELOG.md` 因此不在禁止之列：本專案的 skill 走 git 同步、有跨 consumer 版號協定（權威是 frontmatter 的 `metadata.version`，CHANGELOG 首條是必備的衍生住址，見本檔〈版號規則：合併時才取號〉），它是該協定的載體而非給人看的附錄。本庫的 skill 一律帶著它，缺漏由 `skill-residue-check-hook.py` 在 SessionStart 掃出。
+`CHANGELOG.md` 因此不在禁止之列：本專案的 skill 走 git 同步、有跨 consumer 版號協定（權威是 frontmatter 的 `metadata.version`，CHANGELOG 首條是必備的衍生住址，見本檔〈版號規則：發版時一次取號〉），它是該協定的載體而非給人看的附錄。本庫的 skill 一律帶著它，缺漏由 `skill-residue-check-hook.py` 在 SessionStart 掃出。
 
 ### 禁止的內容
 
@@ -185,7 +185,7 @@ description: [...]
 
 主題 skill 還不存在時，由第一個寫入語言包的變更建立它的 `SKILL.md` 骨架：通用核心與〈語言包〉表。
 
-## 版號規則：合併時才取號
+## 版號規則：發版時一次取號
 
 **原則：版號的大小順序必須等於內容的包含順序。** 版號較大的版本，必須包含所有版號較小版本的變更。同步工具與讀者都依「版號較大即較新、較完整」判斷該取哪一份；這個前提一旦不成立，較大的版號會蓋掉較小版號才有的變更，而且外觀上看不出來。
 
@@ -208,20 +208,26 @@ description: [...]
 - **Consequence**：判定只看「沒有 `metadata.version`、有頂層 `version:`」。兩者都沒有仍算缺權威而紅燈；有 `metadata.version` 就是本專案格式，缺 CHANGELOG 照樣紅燈。
 - **Action**：不要為了消紅燈在外部格式的 skill 補 `metadata.version` 或 CHANGELOG。要在本地改這種 skill 時，改完照常推回發佈庫，版號只改頂層 `version:`。
 
-**取號時點**：並行修改同一個 skill 時，不在派發或開工時預留版號，要在合併進主線時才取號。
+**取號時點**：執行期不改任何版號檔，只在變更片段寫 `skill:` 行；發版時由 `changelog-assemble` 一次取號。
+
+**適用範圍**：上述做法適用於框架主控方，即有 `docs/changelog.d/` 與發版組裝的 repo。沒有變更片段與發版組裝的專案（宣告為 skill 開發上游的 consumer，見 `.claude/skills/framework-issue/references/escalation-flow.md`〈例外：skill 開發上游〉），在 `skill-sync push` 之前進一號，權威與衍生住址一起改。這類專案不改版號就推送時，發佈庫會出現版號相同而內容不同的版本，主控方的組裝檢查攔不到這條路徑。
 
 | 做法 | 後果 |
 |------|------|
-| 派發時預留版號（甲票取 1.5.0、乙票取 1.6.0） | 乙先合併時，主線上 1.6.0 不含甲的變更；甲之後以 1.5.0 合入，版號倒退，或者兩者都留下，但 1.6.0 不是 1.5.0 的超集 |
-| 合併時才取號（後合併者以主線當下的版號為基準再進一號） | 版號順序等於合併順序，也等於內容包含順序 |
+| 各票在執行期進號 | 版號檔重疊，不能併批，且先合併者的號可能較大 |
+| 發版時一次取號 | 每個 skill 每版只進一號，內容包含順序等於版號順序 |
 
 **Action**：
 
-1. 開工時照常在分支內進版號，讓分支內的版號一致性測試可以跑。
-2. 合併前先把最新的主線合進自己的分支。如果主線上同一 skill 的版號已經前進，就以主線的版號為基準重新取號，重寫自己那一條 CHANGELOG 條目的版號，並把所有住址一起改。
-3. CHANGELOG 條目依合併順序排列：後合併的條目放在最上方。
+1. 執行期只寫片段。
+2. 發版組裝時取號。
+3. 組裝以 1 結束並列名時，補片段的 `skill:` 行後重跑。
 
-**與批次合併的關係**：改同一個 skill 的多張票，一定都會改到 CHANGELOG 首條與 `metadata.version`，所以這兩處在檔案層級必然重疊。這類「只有版號與 CHANGELOG 重疊」的票能否合成一批、衝突怎麼解，由專案的並行派發規則（同檔排程與批次合併條件）判定；本節只規定版號取哪個值。
+**與批次合併的關係**：各票不改版號檔，改同一個 skill 的票不再因版號與 CHANGELOG 重疊。
+
+## 版號規則：合併時才取號
+
+已改為發版時一次取號，見上一節〈版號規則：發版時一次取號〉。
 
 ## Claude Code 特有功能
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyyaml"]
+# dependencies = ["pyyaml", "filelock>=3.12"]
 # ///
 
 """
@@ -58,12 +58,14 @@ pm-registry 的 `tickets` 是「本 session 目前認領哪些 ticket」的權�
 不論該票是由 PM 直接操作或由本 session 派發的代理人操作，只要仍在認領中
 即會出現在此清單，涵蓋面完整覆蓋本 hook 需要的歸屬判準。
 
-已知殘留（設計上接受，非本次修復範圍）：ticket 剛完成（`complete`）時，
-`recompute_lease` 立即將其自 `tickets` 移除；若該次 complete 自身的
-auto-commit 恰好失敗（極端邊界），此 ticket md 在下一次 turn-end 時已不
-再認領中，會被排除而非兜底提交。此情形發生機率低（complete 自身已有
-獨立的 auto-commit 嘗試）且與「漏提交可由下次互動補上」的既定保守策略
-方向一致，故不視為缺陷。
+接手標記（`ticket_system.lib.pending_commit`）：complete 釋放認領後其
+auto-commit 仍可能失敗，此時認領清單判準會排除該票。CLI 在最終失敗時留標記，
+本 hook 最先處理標記（不受 worktree 判斷、認領清單、活躍代理人判定影響），
+只處理本 session 或建立超過 30 分鐘的標記。hook 恆 exit 0（fail-open）：
+提交失敗時保留標記、寫 stderr，下一輪再試。
+
+``kind=index-sync`` 標記不提交，改由 ``git_ops.resync_pending_index`` 重做共用
+index 同步（同樣不受 worktree 判斷、認領清單、活躍代理人判定影響）。
 """
 
 import os
@@ -89,8 +91,9 @@ from lib import (
     ENV_SESSION_ID,
 )
 from lib.git_utils import GitStatusError, get_uncommitted_files_strict
+from lib.hook_io import emit_model_reminder
 from lib.pm_registry import get_registry_paths, read_registry, DEGRADED_READ_KEY
-from ticket_system.lib import git_ops
+from ticket_system.lib import git_ops, pending_commit
 
 try:
     from lib.dispatch_tracker import get_active_dispatches, cleanup_expired
@@ -105,6 +108,9 @@ except ImportError:  # pragma: no cover - 僅在 lib 缺失時走降級
 HOOK_NAME = "ticket-md-auto-commit"
 GIT_TIMEOUT = 10
 DISPATCH_MAX_AGE_HOURS = 1
+# 他 session 的接手標記超過此時間才代為提交（原 session 可能仍在處理）
+MARKER_TAKEOVER_MINUTES = 30
+_COMPLETED_STATUS_PATTERN = re.compile(r"\A---\n(?:(?!---\n).*\n)*?status: completed\n")
 
 # ticket md 路徑特徵，與 uncommitted-ticket-md-reminder-hook 一致
 # （docs/work-logs/.../tickets/*.md，涵蓋階層與扁平結構）
@@ -246,6 +252,7 @@ def get_changed_ticket_md_files(logger) -> "list[str]":
             "session 歸屬判定來源不可用，保守排除全部候選（%d 個）: %s",
             len(candidates), candidates,
         )
+        _report_excluded_completed(candidates, logger)
         return []
 
     included = []
@@ -263,8 +270,110 @@ def get_changed_ticket_md_files(logger) -> "list[str]":
             "在途工作或本 session 已完成釋放認領）: %s",
             len(excluded), excluded,
         )
+        _report_excluded_completed(excluded, logger)
 
     return included
+
+
+def _report_excluded_completed(excluded, logger) -> None:
+    """已結案卻未入庫的票不會再被認領，排除須讓用戶看見（不只記日誌）。"""
+    completed = []
+    for path in excluded:
+        try:
+            text = Path(path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning("讀取被排除票檔失敗: %s: %s", path, exc)
+            continue
+        if _COMPLETED_STATUS_PATTERN.search(text):
+            completed.append(path)
+    if completed:
+        sys.stderr.write(
+            f"[{HOOK_NAME}] status 為 completed 的票檔未提交且未納入代捕: "
+            f"{', '.join(completed)}\n"
+        )
+
+
+def _is_marker_due(marker, session_id: str, logger) -> bool:
+    """本 session 的標記立即處理；他 session 須超過接手時限。"""
+    if session_id and marker.get("session_id") == session_id:
+        return True
+    try:
+        created = datetime.fromisoformat(marker.get("created_at", ""))
+        age = datetime.now(timezone.utc) - created
+    except (ValueError, TypeError):
+        logger.warning("接手標記建立時間無法解析，視為逾時: %s", marker.get("ticket_id"))
+        return True
+    return age.total_seconds() > MARKER_TAKEOVER_MINUTES * 60
+
+
+def _commit_marker(marker, logger) -> bool:
+    """依標記提交。回傳 True 表已入庫或無差異（標記可刪）。"""
+    repo = marker["repo"]
+    remaining = {}
+    for path, text in (marker.get("append_lines") or {}).items():
+        unrecorded = pending_commit.unrecorded_lines(repo, path, text)
+        if unrecorded:
+            remaining[path] = unrecorded
+    extra = {}
+    if remaining:
+        # 延遲匯入：worklog_appender 需要 filelock，缺相依時不可拖垮一般代捕流程
+        from ticket_system.lib.worklog_appender import worklog_append_spec
+
+        extra["append_lines"] = {p: worklog_append_spec(t) for p, t in remaining.items()}
+    result = git_ops.commit_files_isolated(
+        marker["paths"], marker["message"], cwd=repo, **extra
+    )
+    if result["status"] == "failed":
+        raise RuntimeError(result.get("error") or "git 未回報原因")
+    logger.info(
+        "接手標記已處理: %s status=%s %s",
+        marker["ticket_id"], result["status"], (result.get("commit_sha") or "")[:8],
+    )
+    _relay_guard_output(result, marker["message"], logger)
+    return True
+
+
+def process_pending_markers(logger) -> None:
+    """提交到期的接手標記；單筆失敗保留標記並寫 stderr，不影響其他標記。"""
+    session_id = os.environ.get(ENV_SESSION_ID, "").strip()
+    for path, marker in pending_commit.list_markers():
+        if marker.get("kind") == pending_commit.KIND_INDEX_SYNC:
+            continue  # 已提交過，只需補同步；照 commit 標記處理會提交工作區現況
+        if not _is_marker_due(marker, session_id, logger):
+            logger.info("他 session 的接手標記未逾時，略過: %s", marker["ticket_id"])
+            continue
+        try:
+            _commit_marker(marker, logger)
+        except Exception as exc:  # 任一失敗都保留標記，下一輪再試
+            logger.error("接手標記提交失敗: %s: %s", marker["ticket_id"], exc)
+            sys.stderr.write(
+                f"[{HOOK_NAME}] 接手標記提交失敗，保留標記 {path}: {exc}\n"
+            )
+            continue
+        pending_commit.delete(path)
+        sys.stderr.write(f"[{HOOK_NAME}] 接手標記已處理: {marker['ticket_id']}\n")
+
+
+def resync_pending_index(logger) -> None:
+    """重做本 checkout 上次失敗的共用 index 同步（見 git_ops.resync_pending_index）。"""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=GIT_TIMEOUT,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        logger.warning("取得 repo 根目錄失敗，本輪不補同步: %s", exc)
+        sys.stderr.write(f"[{HOOK_NAME}] 取得 repo 根目錄失敗，本輪不補同步: {exc}\n")
+        return
+    if result.returncode != 0:
+        logger.info("不在 git 工作區，略過共用 index 補同步")
+        return
+    resolved = git_ops.resync_pending_index(result.stdout.strip())
+    if resolved:
+        names = ", ".join(resolved)
+        logger.info("共用 index 待補標記已結清: %s", names)
+        sys.stderr.write(f"[{HOOK_NAME}] 共用 index 待補標記已結清: {names}\n")
 
 
 def find_project_root(logger) -> "Path | None":
@@ -331,6 +440,16 @@ def build_commit_message(ticket_md_files) -> str:
     return f"auto(ticket-md): turn-end commit ({count} files: {preview})"
 
 
+def _relay_guard_output(result, message, logger) -> None:
+    """轉送提交守衛的 stderr；Stop 事件的 stderr 模型看不到，經 additionalContext。"""
+    guard_stderr = str(result.get("guard_stderr") or "").rstrip()
+    if result.get("status") != "committed" or not guard_stderr:
+        return
+    text = f"{git_ops.AUTO_COMMIT_RELAY_HEADER}\n{guard_stderr}"
+    logger.warning(text)
+    emit_model_reminder("Stop", text)
+
+
 def auto_commit_ticket_md(ticket_md_files, message, logger) -> bool:
     """委派 ``ticket_system.lib.git_ops.commit_files_isolated`` 提交。
 
@@ -366,6 +485,7 @@ def auto_commit_ticket_md(ticket_md_files, message, logger) -> bool:
     if result["status"] == "committed":
         commit_sha = result["commit_sha"] or ""
         logger.info("自動 commit 成功: %s (%s)", message, commit_sha[:8])
+        _relay_guard_output(result, message, logger)
         return True
     if result["status"] == "empty":
         logger.debug("無變更需要提交（empty，graceful skip）")
@@ -382,6 +502,10 @@ def main() -> int:
     """Hook 主邏輯。"""
     logger = setup_hook_logging(HOOK_NAME)
     logger.info("Stop hook 開始執行")
+
+    # 接手標記最先處理：明列了路徑，不需歸屬推斷，worktree session 也適用
+    process_pending_markers(logger)
+    resync_pending_index(logger)
 
     # 僅在主 repo（非 worktree）環境中執行；worktree 已由
     # worktree-auto-commit-hook 覆蓋（含 ticket md）

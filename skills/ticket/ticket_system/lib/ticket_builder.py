@@ -1146,7 +1146,8 @@ def _render_dedup_outcome(outcome) -> str:
         label = "查重部分未完成" if getattr(outcome, "partial", False) else "查重未完成"
         text += f"{label}：{outcome.error}\n\n"
     if outcome.hits:
-        hit_lines = "\n".join(f"- #{num} {title}" for num, title in outcome.hits)
+        # 「僅列出」讓以 #N 搜尋票面時可分辨承接與查重列出
+        hit_lines = "\n".join(f"- 僅列出：#{num} {title}" for num, title in outcome.hits)
         text += f"dedup 命中 issue（請覆核關係：重複／切分／引用）：\n\n{hit_lines}\n\n"
     elif not outcome.error:
         text += "dedup 命中 issue：無\n\n"

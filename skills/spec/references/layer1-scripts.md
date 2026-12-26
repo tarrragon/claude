@@ -5,7 +5,7 @@
 **API surface 完整性檢查**（動機：SPEC-014 FR-04 曾寫「analytics API 回 501」卻無 endpoint 路徑定義，缺口到派發實作才暴露）：以 `scripts/check_api_surface.py` 自動掃描每個 FR 段落，比對「描述 API 行為的訊號」與「同段落內是否已有對應主題的 `/v1/...` 路徑定義」。命令：
 
 ```bash
-python3 .claude/skills/spec/scripts/check_api_surface.py {spec-file-path}  # portability-allow: consumer 共通安裝位置
+uv run --no-project .claude/skills/spec/scripts/check_api_surface.py {spec-file-path}  # portability-allow: consumer 共通安裝位置
 ```
 
 輸出缺口清單（`[FR-XX] {行內容}`）或「檢核通過」；exit code 0 = 通過、1 = 有缺口，或 spec 沒有任何可抽出的 FR 段落（印「未抽到任何 FR 段落」與預期標題樣式，並列形似 FR 標題而未被抽出的行；不印通過）。frontmatter 宣告 `has_functional_requirements: false` 且無 FR 標題時 exit 0，輸出明示「未執行 API surface 比對」、不印通過；宣告 false 但有 FR 標題行、宣告非布林或重複宣告仍 exit 1。FR 段落以與 domain 覆蓋檢核同一份規則切出（H3 以上、半形或全形冒號），止於下一個 FR 或同階以上的標題，不含其後的非 FR 章節。**性質為啟發式提醒**（依訊號詞比對，非語意理解），可能有少量誤判（如籠統的架構流程敘述），不構成強制阻擋，僅供撰寫者複核。
@@ -13,7 +13,7 @@ python3 .claude/skills/spec/scripts/check_api_surface.py {spec-file-path}  # por
 **domain-map 覆蓋檢核**（動機：domain map 曾漏覆蓋部分 FR，靠人工四視角審查才抓出）：驗證 version-bootstrap Step 2.5 產出的 domain map 是否覆蓋 spec 全部 FR。適用於規劃波的 domain spec（`docs/spec/{domain}/`），非 ticket 級 feature-spec。命令：
 
 ```bash
-python3 .claude/skills/spec/scripts/check_domain_coverage.py {spec-file-path} [--domain-map {path}]  # portability-allow: consumer 共通安裝位置
+uv run --no-project .claude/skills/spec/scripts/check_domain_coverage.py {spec-file-path} [--domain-map {path}]  # portability-allow: consumer 共通安裝位置
 ```
 
 FR 標題接受半形與全形冒號（`### FR-NN:` / `### FR-NN：`）。抽取略過圍欄程式碼區塊（以三個反引號或三個波浪號開合）內的行，區塊內的 FR 標題不計入（閉合行須同字元、長度不小於開行且其後無文字；反引號開行的標示含反引號者視為行內寫法，不是圍欄）。此遮蔽（另含 HTML 註解，行內程式碼片段內的註解符號不作邊界；未閉合的註解不遮蔽）對抽取、漏抓提醒與宣告矛盾比對成立，事件流標定的切段仍會算入區塊內的行。被圍欄或註解遮掉的區段內若有抽取樣式或形似 FR 的行，另於 stderr 輸出 `WARNING`（字樣為「位於被略過的區段」，與漏抓提醒的「未被抽出」區分）並列行號，同樣不改變 exit code。圍欄開啟後直到檔尾未閉合時，其後內容未被檢視，檢核以 exit code 1 結束並指出開圍欄的行號，不印通過。抽出大於 0 個時另做完整性提醒：形似 FR 定義（判定與宣告矛盾比對共用，見下）、而該編號不在抽出集合內的行（如無冒號的 `### FR-02 名稱`、粗體 `**FR-02**`、H2 的 `## FR-02:`、`## 3.1 FR-02`），逐行於 stderr 輸出 `WARNING` 與行號，表示該行未納入比對；此提醒不改變 exit code，NFR 標題與帶 SPEC 前綴的引用不觸發。呼叫端若只讀 stdout 與 exit code 會看不到這則提醒，判讀「檢核通過」時須一併看 stderr。無 FR 的 SPEC 須於 frontmatter 明示宣告 `has_functional_requirements: false`（布林；未填視同 true；非布林值報錯，不當作 false）。此判定先於 domain map 定位，宣告 false 且通過矛盾檢查者不需要任何 map。四種結果：(1) 宣告 false 且抽出 0 個 FR：exit code 0，輸出明示本 SPEC 宣告無 FR、未執行覆蓋比對，不含通過字樣，且不執行事件流標定檢核；(2) 宣告 false 但存在以 FR 開頭的標題行（與漏抓提醒共用同一套「形似 FR 定義的行」判定：ATX 標題、行首粗體、setext 標題，標題文字可帶編號前綴，實際只認兩種：數字加點的層級編號（如 `3.1 `、`2. `）與「需求 」；`#` 後須有空白（`#FR-01` 不是標題）；縮排 0 至 3 格算標題、4 格以上是縮排程式碼不算；setext 標題須下一行為 `===` 或 `---` 底線，下一行不是底線的段落行不算；frontmatter 內的行不算。標題文字另可帶粗體、方括號、反引號、全形字母，不分大小寫，含 FR01、FR 01、fr-01、全形連字號與 en dash；須含編號，「FR：不適用」「FR 與 NFR 的界線」之類不算；NFR 開頭、清單項、表格列、圍欄與註解內的行不算）：exit code 非 0，列出該行；(3) 未宣告或宣告 true 且抽出 0 個：exit code 非 0，訊息列出預期標題樣式與宣告方式；(4) 抽出大於 0 個：照現行比對，exit code 0 = 全部覆蓋、1 = 有缺口。呼叫端判讀須讀 exit code 與輸出：「未執行比對」（情況 1）不等於「已覆蓋」。已知殘留：宣告 false 的 SPEC 若把 FR 寫在清單項或表格列（如 `- FR-01 …`、`| FR-01 |`）、或以「功能需求 1」等不含 `FR` 字樣的寫法，矛盾檢查抓不到（清單與表格多為對 FR 的引用，刻意不算定義）。宣告鍵在 frontmatter 內重複出現時報錯（不取第一個也不取最後一個）；引號多行字串續行內的同名鍵不算宣告。宣告讀取仍有放行輸入：非頂層（縮排）的引號字串、flow 結構（`{}`、`[]`）內換行、冒號後無空白的寫法，可能使不是 false 的內容被讀成 false；BOM 開頭不認 frontmatter（尚未處理）。
@@ -31,7 +31,7 @@ domain map 定位鏈（省略 `--domain-map` 時）：spec 同目錄 `domain-map
 **標定可落在 spec 或 map**（《事件流負載仲裁方法論》〈執行步驟〉規定標定寫進規格與 domain map 兩處）：受檢 spec 內標題含「到達類別與級別」的章節（標題字面比對，與 map 子表同一個比對式，不需上層「通道與協調圖」節）也會被讀取，以同一套表格列規則取標定，與各 map 的標定聯集後比對。spec 內的列未寫 SPEC id 時歸受檢 spec；寫他 spec id 的列不計給受檢 spec；表後散文同樣不計。spec 內沒有此類章節時，判定只看 map。命令：
 
 ```bash
-python3 .claude/skills/spec/scripts/check_domain_coverage.py {spec-file-path} [--domain-map {path}] --check-event-flow-labeling  # portability-allow: consumer 共通安裝位置
+uv run --no-project .claude/skills/spec/scripts/check_domain_coverage.py {spec-file-path} [--domain-map {path}] --check-event-flow-labeling  # portability-allow: consumer 共通安裝位置
 ```
 
 輸出：命中訊號詞但未見通道標定的 FR 清單（`FR-NN`，請於「通道與協調圖」節之「到達類別與級別實例」子表補上標定，次行說明也可寫在本 spec 的指派表），或「檢核通過」；所有 map 都找不到「通道與協調圖」節時，改印「無法判定：找不到節」並列出同一份 FR 清單，與節內缺標定的訊息分開（兩者 exit code 皆為 1）。未驗證的 FR 另段輸出（「事件流標定檢核未驗證 N 個 FR」，列出 `FR-NN`），不併入未標定清單，尾行補法為在該列「引用來源」欄同列寫出 SPEC id（示範 `SPEC-NNN FR-NN`）；只有未驗證項時同樣 exit code 1。map 中以 `NFR-NN` 寫的引用不算 FR 標定。**性質為啟發式提醒**（依訊號詞比對，非語意理解），僅供撰寫者複核，但有缺口時 exit code 為 1（呼叫端以 exit code 判斷會被擋）；無事件流訊號的 spec 不受影響（與 Layer 2 維度 5 同形的條件式觸發）。

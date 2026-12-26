@@ -27,15 +27,20 @@ class CodeRoot(NamedTuple):
     external: bool
 
 
-def _git_common_dir(directory: str) -> str | None:
+def _git_common_dir(directory: str, ignore_git_env: bool = False) -> str | None:
     """回傳 directory 所屬 repo 的共用 git 目錄（realpath）；不在 repo 內回傳 None。
 
     worktree 與主 checkout 共用同一個 common dir，是辨識「同一個 repo」的依據。
+    ignore_git_env 為真時子行程去掉 `GIT_` 開頭的環境變數：`GIT_DIR` 之類的變數
+    優先於 `-C`，任意目錄都會回報同一個 common dir。
     """
+    env = None
+    if ignore_git_env:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
         result = subprocess.run(
             ["git", "-C", directory, "rev-parse", "--git-common-dir"],
-            capture_output=True, text=True, check=True,
+            capture_output=True, text=True, check=True, env=env,
         )
     except (subprocess.CalledProcessError, FileNotFoundError, OSError):
         # 不在 repo 內或無 git：以 None 表示「無 repo 身份」，由呼叫端判讀，非錯誤

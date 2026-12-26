@@ -250,6 +250,18 @@ def test_completed_to_pending_transition_warns(monkeypatch, capsys):
     assert "transition" in _gate_log_path().read_text(encoding="utf-8")
 
 
+def test_completed_to_in_progress_transition_no_warn(monkeypatch, capsys):
+    """completed -> in_progress 為 restore 開放的出邊，不告警。"""
+    monkeypatch.setattr(ticket_constants, "ENUM_GATE_MODE", "warn")
+    path = _write_ticket_with_status("9.9.9-W2-004", "completed")
+    ticket = load_ticket(_VERSION, "9.9.9-W2-004")
+
+    ticket["status"] = "in_progress"
+    save_ticket(ticket, path)
+
+    assert "[enum-gate" not in capsys.readouterr().err
+
+
 def test_legal_transitions_no_warn(capsys):
     """合法邊（claim / complete 對應轉移）不觸發。"""
     path = _write_ticket_with_status("9.9.9-W2-002", "pending")

@@ -94,6 +94,15 @@ def test_tool_artifacts_not_required_in_gitignore():
         assert not any(name in entry for entry in required), name
 
 
+def test_root_scratch_dir_required_in_gitignore():
+    assert "/scratch/" in manifest.required_gitignore_entries()
+
+
+def test_probe_path_of_root_anchored_entry_stays_inside_repo():
+    # 保留開頭斜線會探測到 repo 外的絕對路徑，git check-ignore 回錯誤
+    assert manifest.gitignore_probe_paths("/scratch/") == ("scratch/_probe",)
+
+
 def test_credential_dimensions_present():
     # H2：憑證 .pem/.key/secret 前綴漏搬為最高風險，驗證仍存在
     assert ".pem" in manifest.EXCLUDE_SUFFIXES

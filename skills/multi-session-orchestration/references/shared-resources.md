@@ -60,7 +60,7 @@ PM 一律逐票各自 `worktree merge`，不再開整合 worktree、不手動列
 
 - 各線共用同一個本地 main，任何一線 `git push` 都會帶出所有本地 commit。
 - 後果：在主 checkout 提交的非票面變更，會被他線的推送一併帶上 main，等於略過閘門，而提交者自己並沒有推送。
-- 因此非票面修改一律在 worktree 做、經閘門合併；暫停推送期間尤其不在主 checkout 提交 `.claude/` 變更。
+- 因此非票面修改一律在 worktree 做、經閘門合併；暫停推送期間尤其不在主 checkout 提交 `.claude/` 變更。.claude/lib、.claude/hooks、.claude/skills 的 .py 由守衛強制：主 checkout 直接編輯、main 上直接提交都會被擋，合併 commit 與只改版號欄位的 commit 除外（`__version__` 的版號豁免只限 `.claude/skills/` 下的 `__init__.py`）。
 - 新增 error-pattern 也照此辦理：在自己的 worktree 配號、填內容、sync 索引，經閘門合併。在主 checkout 提交 pattern 檔，會讓正在驗證的合併在寫入時 CAS 失敗，hooks 套件整套重跑。配號後立刻把 ID 寫進自己的票：票檔是閘門重試的豁免路徑，其他線配號時靠它看見這個編號。流程見 `error-pattern` skill〈add〉步驟 7〈多線並行〉。
 - 推送前以 `git diff --name-only origin/main main | grep -v '^docs/work-logs/'` 確認範圍。
 
@@ -119,7 +119,7 @@ PM 一律逐票各自 `worktree merge`，不再開整合 worktree、不手動列
 
 **主控的做法**：版本進行中不碰 CHANGELOG。發版時依 `docs/roadmap.md` §5 第 3 步執行 `changelog-assemble`，腳本把片段依區段合併為新版本段落、刪除已組裝片段；片段格式錯誤時腳本列出檔名並 exit 1，由主控請該票修正片段後重跑。
 
-**例外**：skill 自己的 CHANGELOG（`.claude/skills/<名稱>/CHANGELOG.md`）不受限，各線可直接改。
+skill 自己的 CHANGELOG（`.claude/skills/<名稱>/CHANGELOG.md`）同樣不直接改：在片段寫 `skill:` 行，發版組裝時產生。
 
 **改採片段的過渡**：片段規則合入 main 的當下，以下三種來源並存，各線不必中途改已在做的票。
 

@@ -9,7 +9,10 @@ CLI 無編輯指令、Edit 工具因白名單限制被拒——三層疊加使�
 `commands/track_multi_view_status.py` 使用，讓 CLI 能對既有
 `multi_view_status:` 行原地覆寫其值，補上事後修正的合法途徑。
 
-SSOT 邊界（刻意不 import）：合法值域的權威定義在
+欄位行的定位由 `.claude/lib/multi_view_field.py` 定義（gate 共用），本模組以
+檔案路徑載入。
+
+SSOT 邊界（只適用合法值清單，刻意不 import）：合法值域的權威定義在
 `.claude/config/ana-solution-schema.yaml`。本模組複製而非動態讀取該 YAML——
 與 `lib/exempt_marker.py` 同理由：`.claude/hooks/` 與 `.claude/config/` 路徑
 在 subagent 隔離測試環境下不保證存在，複製一份固定清單可讓本模組單獨測試
@@ -19,7 +22,9 @@ SSOT 邊界（刻意不 import）：合法值域的權威定義在
 """
 from __future__ import annotations
 
+import importlib.util
 import re
+from pathlib import Path
 from typing import Optional, Tuple
 
 # 與 .claude/config/ana-solution-schema.yaml 的 allowed_values 逐字同步。
@@ -27,11 +32,16 @@ ALLOWED_VALUES = frozenset({"reviewed", "skipped", "n_a"})
 
 REASON_MIN_LEN = 10
 
-# 定位既有 `multi_view_status: <value>` 行（與 multi_view_checker.py 的
-# _parse_field pattern 同語意：MULTILINE + 大小寫不敏感 + 抓到行尾）。
-FIELD_LINE_PATTERN = re.compile(
-    r"^(\s*)multi_view_status\s*:\s*.+$", re.MULTILINE | re.IGNORECASE
-)
+def iter_field_lines(section: str) -> list:
+    """回傳章節內全部 multi_view_status 欄位行（定義同 gate）。
+
+    呼叫時才載入：共用檔損毀只影響本命令，不影響其他 ticket 子命令。
+    """
+    path = Path(__file__).resolve().parents[4] / "lib" / "multi_view_field.py"
+    spec = importlib.util.spec_from_file_location("_multi_view_field_ssot", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.iter_field_lines(section)
 
 
 def validate_new_value(value: str) -> Tuple[bool, Optional[str]]:
@@ -62,7 +72,9 @@ def build_field_line(indent: str, value: str) -> str:
 VALUES_REQUIRING_REASON = frozenset({"skipped", "n_a"})
 
 # 緊接欄位行之後的既有平鋪 reason 行。
-REASON_LINE_PATTERN = re.compile(r"[ \t]*reason[ \t]*:[^\n]*", re.IGNORECASE)
+REASON_LINE_PATTERN = re.compile(
+    r"[ \t]*(?:[-*][ \t]+)?reason[ \t]*[:：][^\n]*", re.IGNORECASE
+)
 
 
 def build_reason_line(indent: str, reason: str) -> str:

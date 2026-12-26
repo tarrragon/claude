@@ -34,6 +34,28 @@ describe('ticketFileCandidates', () => {
     expect(ticketFileCandidates('待定')).toEqual([])
     expect(ticketFileCandidates('W1-001')).toEqual([])
   })
+
+  const own = ['docs/work-logs/v0/v0.4/v0.4.0/tickets/0.4.0-W1-900.md', 'docs/work-logs/v0.4.0/tickets/0.4.0-W1-900.md']
+
+  test('版號與協調票不同：票號版號的兩個候選在前，其後接協調票版本目錄的同名檔', () => {
+    expect(ticketFileCandidates('0.4.0-W1-900', '0.5.0-W1-349')).toEqual([
+      ...own,
+      'docs/work-logs/v0/v0.5/v0.5.0/tickets/0.4.0-W1-900.md',
+      'docs/work-logs/v0.5.0/tickets/0.4.0-W1-900.md',
+    ])
+  })
+
+  test('版號與協調票相同：只有原本兩個', () => {
+    expect(ticketFileCandidates('0.4.0-W1-900', '0.4.0-W1-001')).toEqual(own)
+  })
+
+  test('未給協調票：只有原本兩個', () => {
+    expect(ticketFileCandidates('0.4.0-W1-900')).toEqual(own)
+  })
+
+  test('協調票不是票號：只有原本兩個', () => {
+    expect(ticketFileCandidates('0.4.0-W1-900', '待定')).toEqual(own)
+  })
 })
 
 describe('resolveTicketFile', () => {

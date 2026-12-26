@@ -1,4 +1,4 @@
-// Pane 的端到端繪製：線群組的標題列（session 狀態、目標）與票序、可折疊的各 session 與合併閘門兩區塊、協調票的兩種空狀態，
+// Pane 的端到端繪製：線群組的標題列（結論狀態、目標）與票序、可折疊的各 session 與合併閘門兩區塊、協調票的兩種空狀態，
 // 以及專案設定（協調票）的讀取：有設定才自動開 Pane、沒有設定時 /board 顯示設定提示、協調票與佇列票的票檔路徑推導。
 // 群組的派發列、活動計數、預設展開與手動切換在 boardDispatch.test.ts；佇列細節在 boardQueue.test.ts；各 domain 的純函式在同名的 *.test.ts。
 // 每個 test 以 { timeoutMs: PANE_TEST_TIMEOUT_MS } 設逾時，數值與依據見 paneHarness.ts 的 PANE_TEST_TIMEOUT_MS。
@@ -121,11 +121,11 @@ describe('Pane', () => {
     await ui.unmount()
   })
 
-  test('線標題列 session 旁標狀態：存活者取其 status，pid 已結束或找不到的為離線', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
+  test('線標題列標結論狀態：session 存活且未完成為進行中，停下等回話為等你，pid 已結束或找不到的為待開線', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
     const { ui } = await startBoard($, on, sessionStub({ [`/repo/${COORDINATION_TICKET_FILE}`]: TICKET_349 }))
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L7 graph-project-docs-manager-f9［busy］$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L13 graph-project-docs-manager-1b［waiting：input needed］$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L9 graph-project-docs-manager-3e［離線］$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L7 graph-project-docs-manager-f9［進行中 0／2］$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L13 graph-project-docs-manager-1b［等你：input needed］$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L9 graph-project-docs-manager-3e［待開線・請開 session］$/ })).toBeDefined()
     await ui.unmount()
   })
 
@@ -156,10 +156,10 @@ describe('Pane', () => {
     await ui.unmount()
   })
 
-  test('sessions 目錄無法列出時，各 session 區塊顯示讀取失敗，線標題列標狀態不明', { timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
+  test('sessions 目錄無法列出時，各 session 區塊顯示讀取失敗，線標題列不判待開線',{ timeoutMs: PANE_TEST_TIMEOUT_MS }, async ($, on) => {
     const { ui } = await startBoard($, on, { files: { [`/repo/${COORDINATION_TICKET_FILE}`]: TICKET_349 } })
     expect(await ui.find({ type: 'Text', text: /^讀取 ~\/\.claude\/sessions 失敗/ })).toBeDefined()
-    expect(await ui.find({ type: 'Button', text: /^[▸▾] L7 graph-project-docs-manager-f9［狀態不明］$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /^[▸▾] L7 graph-project-docs-manager-f9［進行中 0／2］$/ })).toBeDefined()
     await ui.unmount()
   })
 

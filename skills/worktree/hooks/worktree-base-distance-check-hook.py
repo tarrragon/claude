@@ -12,12 +12,11 @@ Worktree Base Distance Check Hook - PreToolUse (Agent)
   與 main HEAD 的距離。若任一 worktree 落後超過閾值，輸出警告提醒 PM。
 
 觸發時機: Agent 工具呼叫前 (PreToolUse, matcher: Agent)
-行為: 不阻擋（decision 始終為 "approve"），僅在 additionalContext 輸出警告
+行為: 不阻擋、不輸出決定；有過時 worktree 時以 additionalContext 輸出警告
 
 來源: worktree 分支可能基於舊 commit，代理人在過時程式碼上工作
 """
 
-import json
 import logging
 import subprocess
 import sys
@@ -33,6 +32,7 @@ from lib import (
     extract_tool_input,
     is_subagent_environment,
     get_project_root,
+    emit_hook_output,
 )
 
 # ============================================================================
@@ -201,18 +201,13 @@ def main() -> None:
 
     input_data = read_json_from_stdin(logger)
 
-    # 預設輸出（靜默通過）
-    default_output = {"decision": "approve"}
-
-    # 子代理人環境不觸發
+    # 子代理人環境不觸發（放行路徑一律不輸出決定）
     if is_subagent_environment(input_data):
         logger.debug("subagent environment, skip")
-        print(json.dumps(default_output))
         sys.exit(EXIT_SUCCESS)
 
     if not input_data:
         logger.debug("no input data")
-        print(json.dumps(default_output))
         sys.exit(EXIT_SUCCESS)
 
     tool_input = extract_tool_input(input_data, logger)
@@ -221,7 +216,6 @@ def main() -> None:
     isolation = tool_input.get("isolation", "")
     if isolation != "worktree":
         logger.debug("isolation is not worktree (%s), skip", isolation)
-        print(json.dumps(default_output))
         sys.exit(EXIT_SUCCESS)
 
     # 取得專案根目錄
@@ -231,7 +225,6 @@ def main() -> None:
     worktrees = get_worktree_list(project_root, logger)
     if not worktrees:
         logger.debug("no secondary worktrees found")
-        print(json.dumps(default_output))
         sys.exit(EXIT_SUCCESS)
 
     # 檢查每個 worktree 的基底距離
@@ -250,7 +243,6 @@ def main() -> None:
 
     if not stale_worktrees:
         logger.debug("all worktrees within acceptable distance")
-        print(json.dumps(default_output))
         sys.exit(EXIT_SUCCESS)
 
     # 有過時 worktree，輸出警告
@@ -267,11 +259,7 @@ def main() -> None:
         f"{MSG_STALE_DETECTED.format(count=len(stale_worktrees), threshold=MAX_BASE_DISTANCE)}\n"
     )
 
-    output = {
-        "decision": "approve",
-        "additionalContext": warning_msg,
-    }
-    print(json.dumps(output))
+    emit_hook_output("PreToolUse", additional_context=warning_msg)
     sys.exit(EXIT_SUCCESS)
 
 

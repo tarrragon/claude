@@ -230,7 +230,6 @@ def _run_create_validation(world, blocked_by, parent=PARENT):
                       side_effect=lambda v, tid: dict(world[tid]) if tid in world else None), \
             patch.object(create_module, "validate_blocked_by_references", return_value=True), \
             patch.object(create_module, "enforce_blocking_duplicate", return_value=True), \
-            patch.object(create_module, "detect_duplicate_tickets"), \
             patch.object(create_module, "check_when_blocked_by_consistency"):
         return create_module._validate_before_persist("0.0.0", "0.0.0-W1-001.9", config)
 

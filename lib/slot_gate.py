@@ -64,6 +64,9 @@ except ImportError:
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 SLOT_WAIT_EXIT_CODE = 125
+# 放棄等待時單獨印一行的標記：命令自己也可能以 125 結束，呼叫端靠這一行區分。
+# 不接在說明訊息結尾，因為說明含持有者的命令文字，可能換行
+SLOT_REFUSED_MARK = "[slot-refused]"
 # 同時執行的 heavy 命令數（全機）；2026-10-14 swap 耗盡事件後定為 1
 SLOT_COUNT = 1
 # 持有者超出自身預估的容忍秒數：超過代表持有者異常久，與其無限掛起不如回報讓呼叫端決策
@@ -461,6 +464,24 @@ def list_waiting(directory: str) -> List[dict]:
     return out
 
 
+def command_present(directory: str, command_head: str) -> bool:
+    """排隊中（心跳未過期）或持有中且 pid 存活的命令，是否有 command[0] 等於 command_head 者。
+
+    供定期全套件讓位判定。鎖目錄不存在回 False；其他讀目錄失敗照拋 OSError。
+    """
+    def matches(info) -> bool:
+        command = info.get("command") if isinstance(info, dict) else None
+        return isinstance(command, list) and command[:1] == [command_head]
+
+    try:
+        if any(matches(w) for w in list_waiting(directory)):
+            return True
+    except FileNotFoundError:
+        return False
+    return any(matches(info) and isinstance(info.get("pid"), int) and not _pid_gone(info["pid"])
+               for _path, info in read_holders(directory))
+
+
 def queue_entry_alive(directory: str, name: str) -> bool:
     """排隊檔仍存在且其 pid 存活。"""
     m = _QUEUE_RE.match(name)
@@ -745,11 +766,13 @@ def acquire_slot(command: List[str],
             now = time.monotonic()
             if capped and now - waited_since >= limit:
                 _warn(f"等待名額超過 {limit:g} 秒，放棄執行。{describe_holder(directory)}", label)
+                _warn(SLOT_REFUSED_MARK, label)
                 return None, SLOT_WAIT_EXIT_CODE
             running = _holder_overrun(directory)
             if running is not None and running[0] - running[1] > limit:
                 _warn(f"持有者已持有 {running[0]:.0f} 秒，超出自身預估 {running[1]:.0f} 秒逾 {limit:g} 秒，"
                       f"疑似卡住，放棄等待。{describe_holder(directory)}", label)
+                _warn(SLOT_REFUSED_MARK, label)
                 return None, SLOT_WAIT_EXIT_CODE
             if now >= next_notice:
                 _, remaining = estimate_wait(directory, queue_name)

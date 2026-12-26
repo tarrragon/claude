@@ -29,6 +29,8 @@ from ticket_system.lib.ticket_loader import (
     resolve_version,
 )
 from ticket_system.constants import BACKLOG_VERSION
+from ticket_system.lib.audit_version import check_blocked_ticket
+from ticket_system.lib.constants import STATUS_PENDING
 from ticket_system.lib.paths import get_ticket_state_root, iter_ticket_dirs
 from ticket_system.lib.file_lock import file_lock
 from ticket_system.lib.parser import parse_frontmatter
@@ -49,6 +51,7 @@ from ticket_system.lib.command_tracking_messages import (
 from ticket_system.lib.git_utils import (
     EXIT_AUTO_COMMIT_FAILED,
     commit_ticket_mds_reporting,
+    paths_in_head,
 )
 
 # scope_blocker 有值代表該票是凍結範圍內的必要票，搬出版本須明示旗標
@@ -65,6 +68,9 @@ _TERMINAL_STATUSES = ("completed", "closed")
 _SUBTREE_PREFLIGHT_FAILED = "[ERROR] 子樹遷移 preflight 失敗（零寫入），共 {count} 項："
 _SUBTREE_MIDWAY_FAILED = "[ERROR] 子樹遷移中途失敗：{error}；以下檔案已寫入工作區："
 _ALREADY_THERE = "[INFO] {ticket_id} 已在版本 {version}，無需搬移"
+_UNBLOCKED = "[解鎖] {ticket_id}：前驅皆已結案，blocked → pending"
+_DRY_RUN_UNBLOCK = "  {ticket_id}: blocked → pending"
+_BLOCKER_NOT_FOUND = "[WARNING] {ticket_id}：查不到前驅票 {blockers}，維持 blocked"
 
 
 @dataclass
@@ -178,6 +184,19 @@ def _preflight(members: List[tuple], target_version: str) -> List[str]:
     return failures
 
 
+def _recheck_blocked(tid: str, ticket: Dict[str, Any], unblocked_message: str) -> bool:
+    """blocked 票重算解鎖並印出結果；回傳是否應改為 pending（不修改 ticket）。"""
+    check = check_blocked_ticket(ticket)
+    if check is None:
+        return False
+    resolved, missing = check
+    if resolved:
+        print(unblocked_message.format(ticket_id=tid))
+    elif missing:
+        print(_BLOCKER_NOT_FOUND.format(ticket_id=tid, blockers=", ".join(missing)))
+    return resolved
+
+
 def _migrate_ticket_files(
     version: str,
     source_id: str,
@@ -237,6 +256,8 @@ def _migrate_ticket_files(
         print(f"{MigrateMessages.DRY_RUN_STATUS_PREFIX} {ticket.get('status', 'N/A')}")
         for tid, _p, member in members:
             print(f"  {tid}: version {member.get('version')} → {target_version}")
+        for tid, _p, member in members:
+            _recheck_blocked(tid, member, _DRY_RUN_UNBLOCK)
         return 0, None
 
     if backup:
@@ -263,6 +284,8 @@ def _migrate_ticket_files(
                 if dest != old_path and dest.exists():
                     raise OSError(_TARGET_EXISTS.format(path=dest))
                 member["version"] = target_version
+                if _recheck_blocked(tid, member, _UNBLOCKED):
+                    member["status"] = STATUS_PENDING
                 save_ticket(member, dest)
                 written.append(dest)
                 if old_path != dest and old_path.exists():
@@ -296,7 +319,10 @@ def _commit_migrations(records: List[_MigrationRecord]) -> bool:
     if not records:
         return False
     paths = [str(r.target_path) for r in records if r.target_path.exists()]
-    paths.extend(str(r.source_path) for r in records if r.source_path != r.target_path)
+    removed = [str(r.source_path) for r in records if r.source_path != r.target_path]
+    # 未入庫的來源檔搬走後工作區與 HEAD 皆無，交給 git 會 pathspec 不符；查詢失敗不過濾
+    tracked = paths_in_head(removed, str(records[0].target_path.parent)) if removed else []
+    paths.extend(removed if tracked is None else tracked)
     first = records[0]
     single = len(records) == 1
     return commit_ticket_mds_reporting(

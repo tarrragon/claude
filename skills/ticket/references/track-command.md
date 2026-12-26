@@ -67,14 +67,14 @@
 | `add-spawn-request` | 追加結構化 spawn request 至 Spawn Requests 章節 | 〈UPDATE 操作補充：commit 副作用與欄位語意〉 |
 | `resolve-spawn-request` | 標記 spawn request 狀態並回填 `spawned_tickets` | 〈UPDATE 操作補充：commit 副作用與欄位語意〉 |
 | `add-exempt-marker` | 對既有行補上 PC-093-exempt marker | 〈UPDATE 操作補充：commit 副作用與欄位語意〉 |
-| `fix-multi-view-status` | 覆寫 ANA Solution 的 `multi_view_status` 行值；skipped／n_a 同步寫入平鋪 `reason:` 行，章節缺欄位行時於章節末新增兩行 | 〈UPDATE 操作補充：commit 副作用與欄位語意〉 |
+| `fix-multi-view-status` | 覆寫 ANA Solution 的 `multi_view_status` 行值；skipped／n_a 同步寫入平鋪 `reason:` 行，章節缺欄位行時於章節末新增兩行；多行並存時改寫最後一行，其餘各印「未改寫：<原文>」（`--match` 可指定其他行，仍對到多行即拒絕） | 〈UPDATE 操作補充：commit 副作用與欄位語意〉 |
 | `register-artifact` | 登記實驗器材至 Solution 章節 | 〈track register-artifact / resolve-artifact / list-artifacts 子命令〉 |
 | `resolve-artifact` | 標記實驗器材狀態為 removed/kept | 〈track register-artifact / resolve-artifact / list-artifacts 子命令〉 |
 | `list-artifacts` | 列出 ticket 已登記的實驗器材 | 〈track register-artifact / resolve-artifact / list-artifacts 子命令〉 |
 | `set-exit-status` | 設定 Exit Status 章節（CLI 生成 fenced YAML） | 〈track set-exit-status 子命令〉 |
 | `set-completion-info` | 設定 Completion Info 章節（CLI 生成格式） | --help |
 | `audit` | 執行驗收檢查 | 〈track audit 子命令〉 |
-| `audit-version` | 掃描並驗證 Ticket 版本歸屬一致性 | --help |
+| `audit-version` | 掃描並驗證 Ticket 版本歸屬一致性；另列出前驅皆已結案仍為 `blocked` 的票（有命中時結束碼 1，`--fix` 不處理） | --help |
 | `board` | 顯示樹狀看板視圖 | 〈track board 子命令〉 |
 | `snapshot` | 產出專案全局狀態快照 | --help |
 | `agent-status` | 印出 TaskOutput 安全查詢指引 | --help |
@@ -143,6 +143,21 @@
 ### `--no-stage` 的覆蓋範圍
 
 > 已移至 `track-command-update.md`〈`--no-stage` 的覆蓋範圍〉。
+
+### complete 副作用：清理已交付的 worktree
+
+`complete`（含 `finish`）與 `batch-complete` 在票面提交後，對分支為 `feat/<票號>` 的 worktree 執行 `worktree cleanup <票號> --if-removable`。可否清除由 worktree skill 判定；不可清時印「略過：<理由>」。結案結果與結束碼不受清理影響，失敗只在 stderr 印一行 `[complete] worktree 清理失敗（不影響結案）：<原因>`。
+
+| 情境 | 行為 |
+|------|------|
+| 沒有對應的 worktree | 無輸出 |
+| 票面提交失敗（結束碼 75）或 `--no-stage`（僅 `complete` 有此旗標） | 不清除，印「此票仍有 worktree：<路徑>，未自動清理」 |
+| `close` | 只印上述路徑訊息，不清除 |
+| 票已 completed 而重跑 `complete` | 只清該票的派發紀錄（有清掉才印 `[dispatch-cleanup]`），不清 worktree |
+
+派發紀錄在清理判定之後才清除。代理人回合未結束而略過的 worktree 之後不會自動重試，以 `worktree cleanup --merged` 處理。
+
+`.gitignore` 排除的檔案（例如 `.env`、`scratch/`）不擋清理，會連同目錄一起刪除且不列出，刪除後無法還原。要留的檔案在結案前移到 worktree 以外；整個 worktree 都要留時，結案前執行 `git worktree lock <路徑>`。
 
 ### claim 推薦用法（subagent 派發時的身份申報）
 

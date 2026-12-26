@@ -422,6 +422,18 @@ class TestDuplicateDetection:
         # parent 應被排除，不輸出 WARNING
         assert captured.out == ""
 
+    def test_b014_related_ids_excluded_from_warning(self, mock_list_tickets, capsys):
+        """B-014：related_ids 指定的票不列入警告（3.11.0-W1-789）"""
+        detect_duplicate_tickets(
+            version="0.1.2",
+            new_title="實作 SRP 偵測功能",
+            new_what="新增 SRP 自動偵測",
+            new_ticket_id="0.1.2-W3-003",
+            related_ids=frozenset({"0.1.2-W3-001.2"}),
+        )
+
+        assert capsys.readouterr().out == ""
+
     # 內容邊界
     def test_b008_empty_title_use_what(self, mocker, capsys):
         """B-008：title 為空時使用 what 進行比對"""

@@ -86,6 +86,8 @@ def _delegate_to_append_log(
         version=version,
         force=bool(getattr(args, "force", False)),
         replace=True,
+        # 固定 schema 章節每次整章重寫是正常語意，不要求 --confirm-drop
+        fixed_schema=True,
     )
     return execute_append_log(append_args, version)
 

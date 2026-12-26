@@ -78,6 +78,12 @@ import sys
 from pathlib import Path
 from typing import Callable, Optional
 
+_claude_dir = Path(__file__).parent.parent.parent
+if str(_claude_dir) not in sys.path:
+    sys.path.insert(0, str(_claude_dir))
+
+from lib.markdown_sections import extract_h2_section
+
 from acceptance_checkers.spawn_request_checker import iter_spawn_request_entries
 
 # 套用本檢查的票型（2026-11-12 由 ANA 擴及 DOC）
@@ -215,11 +221,9 @@ def _strip_excluded_tables(section: str) -> str:
 
 def _extract_solution_section(content: str) -> str | None:
     """擷取 ## Solution 區段（到下一個 ## 或檔尾為止）。"""
-    pattern = r"^## Solution\s*\n(.*?)(?=^## |\Z)"
-    match = re.search(pattern, content, re.MULTILINE | re.DOTALL)
-    if not match:
+    section = extract_h2_section(content, "Solution")
+    if section is None:
         return None
-    section = match.group(1)
     # 移除 HTML 註解（模板 placeholder）
     section = re.sub(r"<!--.*?-->", "", section, flags=re.DOTALL)
     # 移除來源票對照類表格（不影響其他計數邏輯）

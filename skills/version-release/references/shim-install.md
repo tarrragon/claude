@@ -7,6 +7,6 @@
 **檢查 / 安裝指令**（SessionStart 會自動執行安裝）：
 
 ```bash
-python3 .claude/scripts/install-skill-clis.py          # 安裝 / 更新 shim
-python3 .claude/scripts/install-skill-clis.py --check  # 檢查是否已 shim 化（exit 0/1）
+uv run --no-project .claude/scripts/install-skill-clis.py          # 安裝 / 更新 shim
+uv run --no-project .claude/scripts/install-skill-clis.py --check  # 檢查是否已 shim 化（exit 0/1）
 ```

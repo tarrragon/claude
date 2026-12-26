@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 
 _SCRIPT = Path(__file__).resolve().parent.parent / "test-hook-imports.sh"
-_TOOLS = ["bash", "env", "dirname", "basename", "grep", "find", "sort", "head", "cat", "mktemp", "rm"]
+_TOOLS = ["bash", "env", "dirname", "basename", "grep", "find", "sort", "head", "cat", "mktemp", "rm", "xargs"]
 
 
 def _make_project(tmp_path: Path, hooks: dict[str, str]) -> Path:
@@ -252,3 +252,105 @@ def test_import_timeout_does_not_hang(tmp_path):
     root = _make_project(tmp_path, {"slow-hook.py": "import time\ntime.sleep(30)\n"})
     result = _run(root, _make_bin(tmp_path, with_python=True))
     assert "Total: 1" in result.stdout
+
+
+# ---- 並行載入（3.11.0-W1-816） ----
+
+_SLOW_HOOK_SECONDS = 1
+_CONCURRENCY_HOOK_COUNT = 12
+_MAX_IMPORT_JOBS = 4
+
+
+def test_results_keep_list_order_when_first_hook_is_slowest(tmp_path):
+    """較慢的 hook 排在前面時，結果仍依清單順序，失敗仍反映在結束碼。"""
+    root = _make_project(tmp_path, {
+        "a-slow-hook.py": f"import time\ntime.sleep({_SLOW_HOOK_SECONDS})\n",
+        "b-broken-hook.py": "import module_that_does_not_exist_816\n",
+        "c-good-hook.py": "import json\n",
+    })
+    result = _run(root, _make_bin(tmp_path, with_python=True))
+    assert result.returncode == 1, result.stdout + result.stderr
+    lines = [line for line in result.stdout.splitlines() if line.startswith("[")]
+    assert lines == [
+        "[PASS] .claude/hooks/a-slow-hook.py",
+        "[FAIL] .claude/hooks/b-broken-hook.py",
+        "[PASS] .claude/hooks/c-good-hook.py",
+    ]
+
+
+def test_missing_result_files_are_reported_as_unexecuted(tmp_path):
+    """xargs 沒有執行任何載入（沒有結果檔）時，全部列為失敗，不可當成通過。"""
+    root = _make_project(tmp_path, {
+        "a-good-hook.py": "import json\n",
+        "b-good-hook.py": "import json\n",
+    })
+    bin_dir = _make_bin(tmp_path, with_python=True)
+    fake_xargs = bin_dir / "xargs"
+    fake_xargs.unlink()
+    fake_xargs.write_text("#!/bin/sh\ncat >/dev/null\nexit 0\n", encoding="utf-8")
+    fake_xargs.chmod(0o755)
+    result = _run(root, bin_dir)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "[PASS]" not in result.stdout
+    for name in ("a-good-hook.py", "b-good-hook.py"):
+        assert f"[FAIL] .claude/hooks/{name} (未執行，rc=127)" in result.stdout
+
+
+def _max_overlap(intervals: list[tuple[float, float]]) -> int:
+    events = sorted([(start, 1) for start, _ in intervals] + [(end, -1) for _, end in intervals])
+    running = peak = 0
+    for _, delta in events:
+        running += delta
+        peak = max(peak, running)
+    return peak
+
+
+def test_hooks_are_loaded_concurrently_within_job_limit(tmp_path):
+    """同時執行數大於 1 且不超過並行上限。"""
+    record_dir = tmp_path / "records"
+    record_dir.mkdir()
+    body = (
+        "import os, time\n"
+        "start = time.time()\n"
+        f"time.sleep({_SLOW_HOOK_SECONDS})\n"
+        f"with open(os.path.join({str(record_dir)!r}, str(os.getpid())), 'w') as fh:\n"
+        "    fh.write(f'{start} {time.time()}')\n"
+    )
+    hooks = {f"slow-{i:02d}-hook.py": body for i in range(_CONCURRENCY_HOOK_COUNT)}
+    root = _make_project(tmp_path, hooks)
+    result = _run(root, _make_bin(tmp_path, with_python=True))
+    assert result.returncode == 0, result.stdout + result.stderr
+    intervals = [tuple(map(float, p.read_text().split())) for p in record_dir.iterdir()]
+    assert len(intervals) == _CONCURRENCY_HOOK_COUNT
+    assert 1 < _max_overlap(intervals) <= _MAX_IMPORT_JOBS
+
+
+def test_hook_names_with_space_and_quotes_are_passed_intact(tmp_path):
+    """檔名含空白與引號時，經 xargs 傳遞後路徑不被切開或改寫。"""
+    root = _make_project(tmp_path, {
+        "a b'c-hook.py": "import json\n",
+        "d \"e-hook.py": "import module_that_does_not_exist_816\n",
+    })
+    result = _run(root, _make_bin(tmp_path, with_python=True))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "[PASS] .claude/hooks/a b'c-hook.py" in result.stdout
+    assert "[FAIL] .claude/hooks/d \"e-hook.py" in result.stdout
+
+
+def test_absent_xargs_is_not_reported_as_pass(tmp_path):
+    """PATH 找不到 xargs 時，全部列為未執行。"""
+    root = _make_project(tmp_path, {"good-hook.py": "import json\n"})
+    bin_dir = _make_bin(tmp_path, with_python=True)
+    (bin_dir / "xargs").unlink()
+    result = _run(root, bin_dir)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "[FAIL] .claude/hooks/good-hook.py (未執行，rc=127)" in result.stdout
+    assert "[PASS]" not in result.stdout
+
+
+def test_no_hooks_exits_zero(tmp_path):
+    """清單為空時不呼叫載入，結束碼 0。"""
+    root = _make_project(tmp_path, {})
+    result = _run(root, _make_bin(tmp_path, with_python=True))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Total: 0 " in result.stdout

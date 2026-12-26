@@ -104,17 +104,20 @@ def test_unregistered_version_hint_falls_back_to_current_active_version(
     assert "目前進行中版本" in stdout
 
 
-def test_unregistered_version_hint_prefers_source_ticket_version(
+def test_new_feature_with_open_source_ticket_adopts_its_version(
     single_active_version_root,
 ):
-    """帶 --source-ticket 時，優先以其 ID 前綴推導版本（比 wave 更可靠）。"""
+    """帶 --source-ticket 且來源票版本開放時，新功能沿用該版本，不落到未註冊版本。
+
+    fixture 沒有來源票檔：選版通過後停在來源票存在性檢查，故結束碼為 1。
+    """
     args = _make_args(source_ticket="0.2.1-W3-387")
     stdout, _, exit_code = _capture(args)
 
+    assert "[版本] 選定 0.2.1（沿用來源票版本）" in stdout
+    assert "VERSION_NOT_REGISTERED" not in stdout
+    assert "errno: SOURCE_TICKET_NOT_FOUND" in stdout
     assert exit_code == 1
-    assert "errno: VERSION_NOT_REGISTERED" in stdout
-    assert "--version 0.2.1" in stdout
-    assert "--source-ticket 0.2.1-W3-387" in stdout
 
 
 def test_unregistered_version_hint_omitted_when_no_registered_candidate(

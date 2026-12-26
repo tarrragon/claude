@@ -165,9 +165,10 @@ VALID_STATUSES: frozenset = frozenset(TICKET_STATUS.values())
 # per-command guard 為語意層，本矩陣為落盤前最後防線）。
 # 邊集依現行 CLI 語意定稿：claim 接受 pending/blocked（blocked 可重新認領）、
 # complete 僅 in_progress、release 依 blockedBy 退 pending 或 blocked、
-# close 接受三個非終態。completed 唯一出邊為 superseded（被後繼票取代）——
-# 現行 CLI 無寫入 superseded 的命令（grep 實證），此邊為前瞻保留；warn 期
-# 出現其他 completed 出邊即為異常訊號。superseded 為終態無出邊。
+# close 接受三個非終態。completed 的出邊為 superseded（被後繼票取代）——
+# 現行 CLI 無寫入 superseded 的命令（grep 實證），此邊為前瞻保留；另開放
+# in_progress，僅供 `ticket track restore` 觸發（合併失敗或誤結案的回退）。
+# warn 期出現其他 completed 出邊即為異常訊號。superseded 為終態無出邊。
 # closed -> pending：補上唯一出邊，僅供 `ticket track restore` 觸發
 # （誤關票的還原路徑）。release/claim 對 closed 票仍由各自 command-level
 # guard 擋下（release 明確拒絕 closed；claim 恆將 closed 導向 in_progress，
@@ -179,7 +180,7 @@ STATUS_TRANSITIONS: Dict[str, frozenset] = {
         {STATUS_COMPLETED, STATUS_PENDING, STATUS_BLOCKED, STATUS_CLOSED}
     ),
     STATUS_BLOCKED: frozenset({STATUS_PENDING, STATUS_IN_PROGRESS, STATUS_CLOSED}),
-    STATUS_COMPLETED: frozenset({STATUS_SUPERSEDED}),
+    STATUS_COMPLETED: frozenset({STATUS_SUPERSEDED, STATUS_IN_PROGRESS}),
     STATUS_SUPERSEDED: frozenset(),
     STATUS_CLOSED: frozenset({STATUS_PENDING}),
 }

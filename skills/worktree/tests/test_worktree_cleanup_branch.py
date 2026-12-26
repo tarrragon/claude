@@ -44,6 +44,9 @@ def env(monkeypatch):
         return True, "ok"
 
     monkeypatch.setattr("cleanup_command._cleanup_execute", fake_execute)
+    monkeypatch.setattr(
+        "cleanup_command.not_removable_reasons",
+        lambda wt: ["分支沒有對應票號"] if wt["branch"] == AGENT_BRANCH else [])
     return removed
 
 
@@ -58,21 +61,16 @@ def _run_main(monkeypatch, argv):
 
 
 class TestSuggestedCommandRoundTrip:
-    def test_scan_suggestion_for_agent_branch_parses_and_locates(self, env, monkeypatch, capsys):
-        """主防線：掃描建議指令照原文執行，可解析並清理到該 worktree"""
+    def test_scan_suggestion_for_agent_branch_parses_and_locates(self, env, capsys):
+        """沒有票號的代理人分支列在「需注意」，不印任何清理指令。
+
+        指令可解析的防線由票號案例與 --force 案例保留。
+        """
         assert cleanup_command._cleanup_scan_all() == 0
-        cmds = [c for c in _suggested_commands(capsys) if AGENT_BRANCH in c]
-        assert cmds, "掃描報告應對 agent 分支印出建議指令"
-        for cmd in cmds:
-            argv = shlex.split(cmd.split("：", 1)[-1])
-            assert argv[0] == "/worktree"
-            capsys.readouterr()
-            env.clear()
-            code = _run_main(monkeypatch, argv[1:])
-            out = capsys.readouterr().out
-            assert code == 0, out
-            assert "INVALID" not in out and "格式" not in out
-            assert env == [(AGENT_PATH, AGENT_BRANCH)]
+        out = capsys.readouterr().out
+        attention = out.split("需注意", 1)[1]
+        assert AGENT_BRANCH in attention and "分支沒有對應票號" in attention
+        assert not [l for l in out.splitlines() if "/worktree cleanup" in l and AGENT_BRANCH in l]
 
     def test_scan_suggestion_for_ticket_unchanged(self, env, capsys):
         """E2：ticket 分支仍印 ticket ID 用法，不帶 --branch"""

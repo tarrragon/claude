@@ -12,7 +12,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Tuple, Optional
+from typing import Any, Dict, List, Literal, Sequence, Tuple, Optional
 
 from ticket_system.lib.constants import (
     STATUS_PENDING,
@@ -26,10 +26,13 @@ from ticket_system.lib.constants import (
     CLOSE_REASON_RETROSPECTIVE_UNKNOWN,
 )
 from ticket_system.lib.close_resolution_check import check_closed_by
+from ticket_system.lib.file_conflict import write_files
 from ticket_system.lib.file_lock import file_lock
 from ticket_system.lib.identity_guard import PM_AGENT_NAME
 from ticket_system.lib.who_history import last_non_pm_executor, record_who_change
-from ticket_system.lib.precondition import require_in_progress
+from ticket_system.lib.managed_subsections import DISPATCH_LOG_SECTION, find_h3_subsection
+from ticket_system.lib.section_locator import find_section
+from ticket_system.lib.precondition import require_in_progress, write_force_usage_log
 from ticket_system.lib.ticket_loader import (
     get_project_root,
     get_ticket_path,
@@ -64,7 +67,7 @@ from ticket_system.lib.command_tracking_messages import (
 )
 from ticket_system.lib.claude_lib_loader import load_claude_lib
 from ticket_system.lib.git_ops import AppendSpec, commit_files_isolated
-from ticket_system.lib import git_utils
+from ticket_system.lib import git_utils, pending_commit
 from ticket_system.lib.git_utils import (
     EXIT_AUTO_COMMIT_FAILED,
     format_write_command_commit_failure,
@@ -553,31 +556,251 @@ def _judge_review_status(ticket: Dict[str, Any]) -> Optional[str]:
 
 
 def _print_runtime_review_warnings(ticket: Dict[str, Any]) -> None:
-    """complete 執行期對 Phase 4 審查證據與 ANA multi_view_status 輸出警告（不阻擋）。
+    """complete 執行期輸出 ANA multi_view_status 與 IMP 審查者身份警告（不阻擋）。
 
     重用 hooks/acceptance_checkers 的判定（與 gate 同一份）；判定器不可用或
     判定拋例外時寫 stderr 後略過，不影響 complete 結果。
     """
+    root = Path(__file__).resolve().parents[5]
+    hooks_dir = str(root / ".claude" / "hooks")
+    if hooks_dir not in sys.path:
+        sys.path.insert(0, hooks_dir)
+    log = logging.getLogger(__name__)
     try:
-        root = Path(__file__).resolve().parents[5]
-        hooks_dir = str(root / ".claude" / "hooks")
-        if hooks_dir not in sys.path:
-            sys.path.insert(0, hooks_dir)
-        from acceptance_checkers.phase4_review_checker import check_phase4_review_evidence
         from acceptance_checkers.multi_view_checker import check_multi_view_status
-        log = logging.getLogger(__name__)
-        body = ticket.get("_body", "")
-        phase4_msg = check_phase4_review_evidence(body, ticket.get("type", ""), log)
-        _, mv_msg = check_multi_view_status(body, ticket, root, log)
+        _, mv_msg = check_multi_view_status(ticket.get("_body", ""), ticket, root, log)
     except Exception as exc:  # noqa: BLE001 — 警告類重判失敗不阻擋 complete
-        sys.stderr.write(f"[complete] 執行期 Phase 4／multi_view 重判失敗，略過: {exc}\n")
-        return
-    if phase4_msg:
-        print()
-        print(format_warning(phase4_msg.replace("complete 被阻擋", "執行期僅警告，不阻擋")))
+        sys.stderr.write(f"[complete] 執行期 multi_view 重判失敗，略過: {exc}\n")
+        mv_msg = None
     if mv_msg:
         print()
         print(format_warning(mv_msg))
+
+    try:
+        from acceptance_checkers.phase4_review_checker import check_reviewer_identity
+        reviewer_msg = check_reviewer_identity(ticket.get("_body", ""), ticket, log)
+    except Exception as exc:  # noqa: BLE001 — 警告類重判失敗不阻擋 complete
+        sys.stderr.write(f"[complete] 執行期審查者身份重判失敗，略過: {exc}\n")
+        return
+    if reviewer_msg:
+        print()
+        print(format_warning(f"[審查者身份] {ticket.get('id')}：{reviewer_msg}"))
+
+
+_GATE_LOG_NAME = "ticket-complete-gate"
+
+
+def _open_gate_logger() -> logging.Logger:
+    """結案判定日誌：hook-logs/ticket-complete-gate/；目錄不可寫時改寫 stderr。"""
+    logger = logging.Logger(_GATE_LOG_NAME)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    try:
+        log_dir = _hook_logs_root() / _GATE_LOG_NAME
+        log_dir.mkdir(parents=True, exist_ok=True)
+        handler: logging.Handler = logging.FileHandler(
+            log_dir / f"{_GATE_LOG_NAME}-{datetime.now():%Y%m%d}.log",
+            encoding="utf-8",
+            delay=True,
+        )
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+        )
+    except OSError as exc:
+        sys.stderr.write(f"[{_GATE_LOG_NAME}] 日誌檔無法開啟，改寫 stderr：{exc}\n")
+        handler = logging.StreamHandler(sys.stderr)
+    logger.addHandler(handler)
+    return logger
+
+
+def _used_bypass_flags(
+    unmerged_ok: Optional[str], force: bool, skip_body_check: bool
+) -> List[str]:
+    """本次命令實際帶的旁路旗標名，順序固定。"""
+    used = (
+        ("unmerged-ok", unmerged_ok is not None),
+        ("force", force),
+        ("skip-body-check", skip_body_check),
+    )
+    return [name for name, present in used if present]
+
+
+def _log_gate_verdict(
+    command: str,
+    ticket_id: str,
+    sources: List[str],
+    collector_ran: bool = True,
+    bypass_flags: Sequence[str] = (),
+) -> None:
+    """記錄一次結案判定：票號、結果、命中來源、帶了哪些旁路旗標。
+
+    收集器沒有執行時加 collector=not_run；無其他未滿足項時 result 為 not_run，
+    不得與通過同形。
+    """
+    if sources:
+        result = "blocked"
+    else:
+        result = "passed" if collector_ran else "not_run"
+    logger = _open_gate_logger()
+    try:
+        logger.info(
+            "ticket=%s command=%s result=%s sources=%s%s bypass=%s",
+            ticket_id,
+            command,
+            result,
+            ",".join(sources) or "-",
+            "" if collector_ran else " collector=not_run",
+            ",".join(bypass_flags) or "none",
+        )
+    finally:
+        for handler in logger.handlers:
+            handler.close()
+
+
+def _collect_gate_blockers(
+    ticket: Dict[str, Any],
+    ticket_id: str,
+    version: str,
+    sources: Optional[Tuple[str, ...]] = None,
+) -> Optional[List[Tuple[str, str]]]:
+    """以磁碟上的票檔執行 gate 同款阻擋檢查（completion_blockers）。
+
+    收集器無法匯入或票檔讀不到時寫 stderr 並回傳 None（未執行，呼叫端放行）。
+    """
+    logger = _open_gate_logger()
+    try:
+        hooks_dir = str(Path(__file__).resolve().parents[4] / "hooks")
+        if hooks_dir not in sys.path:
+            sys.path.insert(0, hooks_dir)
+        from acceptance_checkers.completion_blockers import collect_completion_blockers
+        from lib import parse_ticket_frontmatter
+
+        path = Path(ticket.get("_path") or get_ticket_path(version, ticket_id))
+        content = path.read_text(encoding="utf-8")
+        return collect_completion_blockers(
+            ticket_id,
+            content,
+            parse_ticket_frontmatter(content),
+            get_ticket_state_root(),
+            logger,
+            sources=sources,
+        )
+    except Exception as exc:  # noqa: BLE001 — 收集器故障不得封死所有結案
+        notice = f"[{_GATE_LOG_NAME}] {ticket_id} 無法執行結案阻擋檢查，放行: {exc}"
+        sys.stderr.write(notice + "\n")
+        logger.error(notice)
+        return None
+    finally:
+        for handler in logger.handlers:
+            handler.close()
+
+
+_GIT_STATUS_TIMEOUT_SECONDS = 5
+
+
+def _git_status_of(paths: List[str]) -> List[str]:
+    """回傳 paths 中有未提交修改（含未追蹤）的路徑；git 無法判定時拋出 OSError 或逾時。
+
+    --untracked-files=all：未追蹤目錄內的宣告檔以檔名列出，且不受使用者的
+    status.showUntrackedFiles=no 影響。
+    """
+    result = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "status", "--porcelain",
+         "--untracked-files=all", "--", *paths],
+        cwd=get_project_root(),
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=_GIT_STATUS_TIMEOUT_SECONDS,
+    )
+    if result.returncode != 0:
+        raise OSError(result.stderr.strip() or f"git 結束碼 {result.returncode}")
+    return [line[3:] for line in result.stdout.splitlines()]
+
+
+def _warn_uncommitted_write_files(ticket: Dict[str, Any], ticket_id: str) -> None:
+    """結案前列出仍有未提交修改的寫入宣告檔；只警告，不影響結束碼與票的寫入。"""
+    paths = write_files(ticket)
+    if not paths:
+        return
+
+    count = "unknown"
+    try:
+        dirty = _git_status_of(paths)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        reason = (
+            f"git status 逾時（{_GIT_STATUS_TIMEOUT_SECONDS} 秒）"
+            if isinstance(exc, subprocess.TimeoutExpired)
+            else " ".join(str(exc).split())
+        )
+        sys.stderr.write(f"[警告] 無法檢查宣告檔的提交狀態：{reason}\n")
+    else:
+        count = str(len(dirty))
+        if dirty:
+            sys.stderr.write(
+                "[警告] 寫入宣告檔仍有未提交的修改，結案後不會自動提交：\n"
+                + "".join(f"  {path}\n" for path in dirty)
+                + "可能是本票的產出，也可能是他人的修改。"
+                f"屬本票時請以 ticket track commit {ticket_id} 提交。\n"
+            )
+
+    # 不帶「 command=」欄：與 _log_gate_verdict 的判定行區分
+    logger = _open_gate_logger()
+    try:
+        logger.info("ticket=%s uncommitted_write_files=%s", ticket_id, count)
+    finally:
+        for handler in logger.handlers:
+            handler.close()
+
+
+def _find_unfilled_sections(
+    ticket_type: str, body: str
+) -> Tuple[List[str], Optional[str]]:
+    """回傳 (未填的必填章節, 缺自檢子章節時的標籤)。"""
+    _, typed_unfilled = validate_execution_log_by_type(ticket_type, body)
+    # Layer 1 自檢子章節（`### 自檢結果`）warning 升 gate。
+    # IMP/ANA 缺該子章節時併入同一阻擋輸出；DOC 沿用免填規則（函式內
+    # 已對非 IMP/ANA type 直接放行，見 validate_self_check_subsection）。
+    self_check_passed, self_check_label = validate_self_check_subsection(
+        ticket_type, body
+    )
+    return list(typed_unfilled), None if self_check_passed else self_check_label
+
+
+def _print_unfilled_sections(
+    ticket_id: str,
+    ticket_type: str,
+    typed_unfilled: List[str],
+    self_check_label: Optional[str],
+) -> None:
+    """印出必填章節缺項與修法命令。"""
+    unfilled_sections = list(typed_unfilled)
+    if self_check_label:
+        unfilled_sections.append(self_check_label)
+    print()
+    print(f"[Error] {ticket_id} body 未依 {ticket_type} schema 填寫必填章節")
+    print()
+    print("   未填寫的必填章節：")
+    for section in unfilled_sections:
+        note = get_schema_note(ticket_type, section)
+        suffix = f"（{note}）" if note else ""
+        print(f"   - {section}{suffix}")
+    print()
+    print("   依 .claude/pm-rules/ticket-body-schema.md，此 type 以下章節為必填且須替換佔位符：")
+    for section in typed_unfilled:
+        print(f'   ticket track append-log {ticket_id} "內容" --section "{section}"')
+    if self_check_label:
+        print(f'   ticket track append-log {ticket_id} "內容" --section "Solution"')
+        print(
+            "     # 於 Solution 內新增 ### 自檢結果 子章節"
+            "（依 .claude/references/agent-self-check-template.md）"
+        )
+        print(
+            "     # 標題須為 ### 自檢結果，後接空白、括號或「與」"
+            "（### 自檢結果摘要 不合格）"
+        )
+    print()
+    print("   逃生閥：--skip-body-check（需附理由於 Completion Info）")
 
 
 def _advance_tdd_phase_on_complete(ticket: Dict[str, Any]) -> None:
@@ -589,6 +812,167 @@ def _advance_tdd_phase_on_complete(ticket: Dict[str, Any]) -> None:
         return
     ticket["tdd_phase"] = stages[-1]
     ticket["tdd_phase_source"] = TDD_PHASE_SOURCE_AUTO
+
+
+def _check_ticket_branch_merged(ticket_id: str) -> Tuple[str, str]:
+    """查詢 feat/<ticket_id> 是否已合入 main。
+
+    Returns:
+        (狀態, 說明)：狀態為 no_branch／merged／unmerged／unknown；
+        只有 unknown 帶說明（git 的錯誤文字）。
+    """
+    branch = f"feat/{ticket_id}"
+
+    def run_git(*args: str) -> "subprocess.CompletedProcess[str]":
+        return subprocess.run(
+            ["git", *args],
+            cwd=get_project_root(),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+
+    try:
+        result = run_git("rev-parse", "-q", "--verify", f"refs/heads/{branch}")
+        if result.returncode == 1:
+            return "no_branch", ""
+        if result.returncode == 0:
+            result = run_git("merge-base", "--is-ancestor", branch, "main")
+            if result.returncode in (0, 1):
+                return ("merged" if result.returncode == 0 else "unmerged"), ""
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "unknown", str(exc)
+    return "unknown", result.stderr.strip() or f"git 結束碼 {result.returncode}"
+
+
+def _is_branch_unmerged(ticket_id: str) -> bool:
+    """feat/<ticket_id> 未合入 main 時為 True；查不出來時警告並回 False。"""
+    state, detail = _check_ticket_branch_merged(ticket_id)
+    if state == "unknown":
+        sys.stderr.write(
+            f"[警告] 無法確認 feat/{ticket_id} 是否已合入 main：{detail}；略過分支合入檢查\n"
+        )
+    return state == "unmerged"
+
+
+def _check_unmerged_branch(
+    ticket_id: str, unmerged_ok: Optional[str]
+) -> Tuple[bool, str]:
+    """回傳 (是否阻擋, 已採用的旁路理由)；阻擋時印出說明。"""
+    if not _is_branch_unmerged(ticket_id):
+        return False, ""
+
+    reason = (unmerged_ok or "").strip()
+    if reason:
+        return False, reason
+    sys.stderr.write(
+        f"[阻擋] Ticket {ticket_id} 的分支 feat/{ticket_id} 尚未合入 main，不能完成。\n"
+        "請由 PM 合併並驗證後，在主 checkout 執行 complete。\n"
+        "確定要在合入前完成時，加上 --unmerged-ok <理由>（會記入 hook-logs）。\n"
+    )
+    return True, ""
+
+
+def _record_unmerged_bypass(ticket_id: str, status: str, reason: str) -> None:
+    """全部檢查通過後記錄 --unmerged-ok 旁路。"""
+    try:
+        write_force_usage_log(
+            ticket_id, "complete", status, reason=f"unmerged-ok: {reason}"
+        )
+    except OSError as exc:
+        sys.stderr.write(f"[Warning] force-log 寫入失敗（不阻斷主流程）：{exc}\n")
+    print(f"[提示] 已以 --unmerged-ok 略過分支合入檢查：{reason}")
+
+
+def _check_acceptance_requirement(ticket: Dict[str, Any], ticket_id: str) -> bool:
+    """驗收條件未全勾時列出並回 True。"""
+    passed, incomplete_items = validate_acceptance_criteria(
+        ticket_id, ticket.get("acceptance")
+    )
+    if passed:
+        return False
+    print(f"[Error] {ticket_id} 有未完成的驗收條件")
+    print()
+    print("   未完成項:")
+    for item in incomplete_items:
+        print(f"   {item}")
+    print()
+    print("   請完成所有驗收條件後再執行 complete")
+    print(f"   ticket track set-acceptance {ticket_id} --check <編號>")
+    return True
+
+
+def _check_body_requirement(
+    ticket: Dict[str, Any], ticket_id: str, skip_body_check: bool
+) -> bool:
+    """必填章節或自檢缺漏時列出並回 True；--skip-body-check 只提醒。
+
+    對照 .claude/pm-rules/ticket-body-schema.md 各 type 必填章節；含佔位符則阻擋。
+    """
+    body = ticket.get("_body", "")
+    ticket_type = ticket.get("type", "")
+    if not body:
+        return False
+    if not skip_body_check:
+        typed_unfilled, self_check_label = _find_unfilled_sections(ticket_type, body)
+        if not typed_unfilled and not self_check_label:
+            return False
+        _print_unfilled_sections(ticket_id, ticket_type, typed_unfilled, self_check_label)
+        return True
+
+    # 逃生閥啟用：仍執行舊 soft check 作為可見提醒
+    log_filled, unfilled_sections = validate_execution_log(ticket_id, body)
+    self_check_passed, self_check_label = validate_self_check_subsection(
+        ticket_type, body
+    )
+    if not log_filled or not self_check_passed:
+        print()
+        print(format_warning(WarningMessages.EXECUTION_LOG_NOT_FILLED))
+        for section in unfilled_sections:
+            print(f"   - {section}")
+        if not self_check_passed:
+            print(f"   - {self_check_label}")
+        print()
+        print("   --skip-body-check 已啟用，強制完成；請於 Completion Info 記錄理由")
+        print()
+    return False
+
+
+def _check_completion_requirements(
+    ticket: Dict[str, Any],
+    ticket_id: str,
+    version: str,
+    unmerged_ok: Optional[str],
+    skip_body_check: bool,
+    force: bool,
+) -> Tuple[List[str], str, bool]:
+    """依序執行單張 complete 的全部阻擋檢查，逐項印出、不提前返回。
+
+    --force 只略過 children（狀態檢查在呼叫端）；--skip-body-check 只略過章節類。
+
+    Returns:
+        (未滿足的來源清單, 已採用的 --unmerged-ok 理由, 收集器是否執行)
+    """
+    unmet: List[str] = []
+
+    branch_blocked, bypass_reason = _check_unmerged_branch(ticket_id, unmerged_ok)
+    if branch_blocked:
+        unmet.append("unmerged_branch")
+    if _check_acceptance_requirement(ticket, ticket_id):
+        unmet.append("acceptance")
+    if _check_body_requirement(ticket, ticket_id, skip_body_check):
+        unmet.append("body_sections")
+    if not force:
+        _print_runtime_review_warnings(ticket)
+    if _handle_pending_children_block(ticket, version, force) is not None:
+        unmet.append("children")
+    blockers = _collect_gate_blockers(ticket, ticket_id, version)
+    for source, message in blockers or []:
+        print()
+        print(f"[Error] [{source}] {message}")
+        unmet.append(source)
+
+    return unmet, bypass_reason, blockers is not None
 
 
 # ============================================================================
@@ -653,7 +1037,27 @@ class TicketLifecycle:
             # 驗證是否可認領
             can_claim, error_msg = validate_claimable_status(ticket_id, status)
             if not can_claim:
+                if status != STATUS_IN_PROGRESS:
+                    print(f"[Warning] {error_msg}")
+                    return 1
+                if _take_over_by_dispatch(ticket, as_agent):
+                    save_ticket(ticket, resolve_ticket_path(ticket, self.version, ticket_id))
+                    print(f"[OK] {ticket_id} 已由 {as_agent.strip()} 接手（派發紀錄指名）")
+                    return 0
                 print(f"[Warning] {error_msg}")
+                print("   需由 PM 以 ticket track dispatch <id> --as <代理人> 指名，或執行 set-who")
+                return 1
+
+            # 目錄級寫入宣告：與 dispatch 同一判定。函式內匯入避免模組載入環
+            from ticket_system.commands.track_dispatch import (
+                _directory_declaration_block_message,
+            )
+
+            block_message = _directory_declaration_block_message(
+                ticket, ticket_id, self.version, action="拒絕認領"
+            )
+            if block_message:
+                print(block_message)
                 return 1
 
             # 檢查 Phase 前置條件（若 Ticket 有 tdd_phase 欄位）
@@ -869,6 +1273,7 @@ class TicketLifecycle:
         force: bool = False,
         no_stage: bool = False,
         as_agent: Optional[str] = None,
+        unmerged_ok: Optional[str] = None,
     ) -> int:
         """
         完成 Ticket - 使用「先查後做」驗證流程
@@ -876,8 +1281,8 @@ class TicketLifecycle:
         驗證步驟：
         1. 載入 Ticket
         2. 檢查狀態（已完成 → 友好訊息；未認領/被阻塞 → 阻止）
-        3. 檢查驗收條件（有未完成項 → 列出並阻止）
-        3.5. 執行日誌 soft check
+        3. 全部阻擋檢查（分支合入、驗收、章節與自檢、children、completion_blockers），
+           逐項列出；任一未滿足回傳 1 且票不變
         3.6. ANA spawned 非 terminal blocking confirmation
         4. 執行完成操作
 
@@ -885,6 +1290,7 @@ class TicketLifecycle:
             ticket_id: Ticket ID，例如 "<ticket-id>"
             yes_spawned: 非互動環境下旁路 ANA spawned 非 terminal 的 confirmation
             as_agent: --as 申報的身份；為 PM 時自動把 who.current 交接給 PM
+            unmerged_ok: feat/<id> 未合入 main 時仍要完成的理由；空白視為未帶
 
         Returns:
             0 表示成功，2 表示 spawned 阻擋/取消，其他非 0 表示失敗
@@ -913,6 +1319,8 @@ class TicketLifecycle:
             # 若已完成，顯示友好訊息並返回 0
             if is_already_complete:
                 print(format_info(status_msg))
+                # 前次結案若在收尾前中斷，派發紀錄會留下；只清紀錄，不動 worktree
+                _clear_dispatch_for_completed_ticket(ticket_id)
                 return 0
 
             # body-op precondition（status 必須 in_progress；force 旁路與既有 children-force 共用旗標）
@@ -932,104 +1340,34 @@ class TicketLifecycle:
                 print(f"[Error] {status_msg}")
                 return 1
 
-            # Step 3：驗證驗收條件
-            acceptance_list = ticket.get("acceptance")
-            criteria_complete, incomplete_items = validate_acceptance_criteria(
-                ticket_id,
-                acceptance_list
+            # Step 3：全部阻擋檢查先收集再判定，一次列出全部未滿足項
+            unmet, bypass_reason, collector_ran = _check_completion_requirements(
+                ticket, ticket_id, self.version, unmerged_ok, skip_body_check, force
             )
-
-            # 若有未完成的驗收條件，列出並阻止
-            if not criteria_complete:
-                print(f"[Error] {ticket_id} 有未完成的驗收條件")
+            _log_gate_verdict(
+                "complete",
+                ticket_id,
+                unmet,
+                collector_ran=collector_ran,
+                bypass_flags=_used_bypass_flags(unmerged_ok, force, skip_body_check),
+            )
+            if unmet:
                 print()
-                print("   未完成項:")
-                for item in incomplete_items:
-                    print(f"   {item}")
-                print()
-                print("   請完成所有驗收條件後再執行 complete")
+                print(
+                    f"[阻擋] {ticket_id} 有 {len(unmet)} 項未滿足，票未變更："
+                    + " ".join(f"[{source}]" for source in unmet)
+                )
                 return 1
-
-            # Step 3.5：type-aware body schema 驗證（hard block + escape valve）
-            # 對照 .claude/pm-rules/ticket-body-schema.md 各 type 必填章節；含佔位符則阻擋。
-            body = ticket.get("_body", "")
-            ticket_type = ticket.get("type", "")
-            if body and not skip_body_check:
-                typed_passed, typed_unfilled = validate_execution_log_by_type(ticket_type, body)
-                # Layer 1 自檢子章節（`### 自檢結果`）warning 升 gate。
-                # IMP/ANA 缺該子章節時併入同一阻擋輸出；DOC 沿用免填規則（函式內
-                # 已對非 IMP/ANA type 直接放行，見 validate_self_check_subsection）。
-                self_check_passed, self_check_label = validate_self_check_subsection(
-                    ticket_type, body
-                )
-                if not typed_passed or not self_check_passed:
-                    unfilled_sections = list(typed_unfilled)
-                    if not self_check_passed:
-                        unfilled_sections.append(self_check_label)
-                    print()
-                    print(f"[Error] {ticket_id} body 未依 {ticket_type} schema 填寫必填章節")
-                    print()
-                    print("   未填寫的必填章節：")
-                    for section in unfilled_sections:
-                        note = get_schema_note(ticket_type, section)
-                        suffix = f"（{note}）" if note else ""
-                        print(f"   - {section}{suffix}")
-                    print()
-                    print("   依 .claude/pm-rules/ticket-body-schema.md，此 type 以下章節為必填且須替換佔位符：")
-                    for section in typed_unfilled:
-                        print(
-                            f'   ticket track append-log {ticket_id} "內容" --section "{section}"'
-                        )
-                    if not self_check_passed:
-                        print(
-                            f'   ticket track append-log {ticket_id} "內容" --section "Solution"'
-                        )
-                        print(
-                            "     # 於 Solution 內新增 ### 自檢結果 子章節"
-                            "（依 .claude/references/agent-self-check-template.md）"
-                        )
-                        print(
-                            "     # 標題須為 ### 自檢結果，後接空白、括號或「與」"
-                            "（### 自檢結果摘要 不合格）"
-                        )
-                    print()
-                    print("   逃生閥：--skip-body-check（需附理由於 Completion Info）")
-                    return 1
-            elif body and skip_body_check:
-                # 逃生閥啟用：仍執行舊 soft check 作為可見提醒
-                log_filled, unfilled_sections = validate_execution_log(ticket_id, body)
-                self_check_passed, self_check_label = validate_self_check_subsection(
-                    ticket_type, body
-                )
-                if not log_filled or not self_check_passed:
-                    print()
-                    print(format_warning(WarningMessages.EXECUTION_LOG_NOT_FILLED))
-                    for section in unfilled_sections:
-                        print(f"   - {section}")
-                    if not self_check_passed:
-                        print(f"   - {self_check_label}")
-                    print()
-                    print("   --skip-body-check 已啟用，強制完成；請於 Completion Info 記錄理由")
-                    print()
-
-            # Step 3.55：執行期重判 Phase 4 證據與 multi_view_status（只警告，不阻擋）
-            # 同鏈 complete 時 hook 讀到滯後票面而略過這兩項，此處讀的是同鏈寫入後的票面。
-            if not force:
-                _print_runtime_review_warnings(ticket)
+            if bypass_reason:
+                _record_unmerged_bypass(ticket_id, status, bypass_reason)
 
             # Step 3.6：ANA spawned 非 terminal blocking confirmation
             spawned_exit = _handle_ana_spawned_confirmation(ticket, self.version, yes_spawned)
             if spawned_exit is not None:
                 return spawned_exit
 
-            # Step 3.7：pending children blocking
-            # 父 ticket 含未完成（非 terminal）children 時阻擋 complete；--force 旁路（警告但成功）。
-            # cascade 解鎖在通過此 step 後（含 --force 路徑）仍會執行。
-            children_exit = _handle_pending_children_block(ticket, self.version, force)
-            if children_exit is not None:
-                return children_exit
-
             # Step 4：執行完成操作
+            _warn_uncommitted_write_files(ticket, ticket_id)
             _handoff_who_to_pm_on_complete(ticket, as_agent)  # 驗證全部通過後才改 who
             ticket["status"] = STATUS_COMPLETED
             ticket["completed_at"] = datetime.now().isoformat(timespec="seconds")
@@ -1063,9 +1401,6 @@ class TicketLifecycle:
             save_ticket(ticket, ticket_path)
 
         print(format_info(InfoMessages.TICKET_COMPLETED, ticket_id=ticket_id))
-
-        # Ticket 轉終態時同步清除其 dispatch-active 條目（fail-open，見函式 docstring）
-        _clear_dispatch_for_completed_ticket(ticket_id)
 
         # self-verify — 讀回真實 status 附在 stdout（opinionated-default）
         verified_ticket = load_ticket(self.version, ticket_id)
@@ -1111,15 +1446,8 @@ class TicketLifecycle:
         # 被解鎖且 save 成功的票檔路徑（可跨版本）經 unblocked_paths 帶回，
         # 併入下方 post-completion commit：解鎖寫入屬 complete 的連帶寫入，
         # 留在工作區會被他人提交吸入或被 restore 回 blocked。
-        unblocked_paths: List[str] = []
-        _post_complete_cascade(
-            ticket, self.version, ticket_map, saved_paths=unblocked_paths
-        )
-
-        # children cascade 之外，反向掃描 blockedBy 引用者解鎖非 children
-        # 關係的兄弟 Ticket。
-        _reverse_unblock_blockedby(
-            ticket_id, self.version, ticket_map, saved_paths=unblocked_paths
+        unblocked_paths = run_terminal_side_effects(
+            ticket, self.version, ticket_map, clear_dispatch=False
         )
 
         # 方案 D：IMP complete 後檢查 source ANA 是否可 complete
@@ -1155,13 +1483,21 @@ class TicketLifecycle:
                         f"[auto-commit] worklog 路徑解析失敗（略過）：{exc}\n"
                     )
             modified_paths.extend(unblocked_paths)
+            marker_written: List[bool] = []
             if _auto_commit_completion_files(
-                ticket_id, modified_paths, unblocked_paths, worklog_append
+                ticket_id, modified_paths, unblocked_paths, worklog_append,
+                marker_out=marker_written,
             ):
                 # 狀態已寫入 working tree 但未入庫：以專用 exit code 反映，
                 # 與 complete 本身失敗（1）區分；WARNING 已由函式輸出。
+                # stdout 的 [OK] 已完成 之後補一行，避免被讀成已入庫。
+                print(
+                    "尚未入庫，已留接手標記" if marker_written == [True] else "尚未入庫"
+                )
+                finalize_concluded_ticket(ticket_id, committed=False)
                 return EXIT_AUTO_COMMIT_FAILED
 
+        finalize_concluded_ticket(ticket_id, committed=not no_stage)
         return 0
 
     def release(self, ticket_id: str) -> int:
@@ -1294,6 +1630,7 @@ class TicketLifecycle:
         reason_code: str,
         reason_note: str = "",
         retrospective: bool = False,
+        unblocked_paths: Optional[List[str]] = None,
     ) -> int:
         """
         關閉 Ticket - 問題已在其他 Ticket 一併解決，無需獨立處理
@@ -1311,6 +1648,7 @@ class TicketLifecycle:
             reason_code: close_reason 枚舉值（必填，PC-090 C1）
             reason_note: 關閉原因補充說明（選填）
             retrospective: 是否為回顧式 close 補填（允許 unknown）
+            unblocked_paths: 選用，被解鎖且存檔成功的票檔路徑會 append 於此
 
         Returns:
             0 表示成功，非 0 表示失敗
@@ -1360,6 +1698,25 @@ class TicketLifecycle:
                 ))
                 return 1
 
+            # 以 goal_achieved 關閉等同宣告 IMP 做完，須有 Phase 4 審查證據；
+            # 未開工（started_at 空）的票沒有可審查的實作，不查
+            if (
+                reason_code == "goal_achieved"
+                and str(ticket.get("type") or "").upper() == "IMP"
+                and ticket.get("started_at")
+            ):
+                blockers = _collect_gate_blockers(
+                    ticket, ticket_id, self.version, sources=("phase4_review",)
+                )
+                unmet = [source for source, _ in blockers or []]
+                _log_gate_verdict(
+                    "close", ticket_id, unmet, collector_ran=blockers is not None
+                )
+                if blockers:
+                    message = blockers[0][1].replace("complete 被阻擋", "close 被阻擋")
+                    print(f"[Error] [phase4_review] {message}")
+                    return 1
+
             # completed 可轉為 closed（事後發現應為 close 而非 complete）
             if status == STATUS_COMPLETED:
                 print(f"[INFO] {ticket_id} 從 completed 轉為 closed")
@@ -1387,6 +1744,14 @@ class TicketLifecycle:
             print(f"   回顧式補填（retrospective: true）")
         print(f"   補充說明: {close_note}")
         print(f"   關閉時間: {ticket['closed_at']}")
+
+        # 鎖外執行：cascade 只寫其他票檔
+        ticket_map = {t.get("id"): t for t in list_tickets(self.version)}
+        saved = run_terminal_side_effects(ticket, self.version, ticket_map)
+        if unblocked_paths is not None:
+            unblocked_paths.extend(saved)
+        # 關閉的票分支可能沒有合併，只列出不移除
+        _report_remaining_worktree(ticket_id)
 
         return 0
 
@@ -2317,7 +2682,7 @@ def _load_dispatch_tracker():
 
 
 def _clear_dispatch_for_completed_ticket(ticket_id: str) -> None:
-    """Ticket 轉終態（complete）時清除 `dispatch-active.json` 對應條目。
+    """Ticket 轉終態（complete、batch-complete、close）時清除 `dispatch-active.json` 對應條目。
 
     背景：ticket 綁定派發在此之前完全沒有隨 complete 事件清除的路徑——
     `clear_dispatch_by_id` 等舊有刪除式函式已不由 SubagentStop 呼叫（見
@@ -2353,11 +2718,140 @@ def _clear_dispatch_for_completed_ticket(ticket_id: str) -> None:
         )
 
 
+def run_terminal_side_effects(
+    ticket: Dict[str, Any],
+    version: str,
+    ticket_map: Dict[str, Any],
+    clear_dispatch: bool = True,
+) -> List[str]:
+    """票轉終態（complete、batch-complete、close）並存檔後的結案後處理。
+
+    依序清除派發紀錄、解鎖 blocked children、解鎖 blockedBy 引用者。
+    呼叫端須先存檔本票；`ticket_map` 會被原地 mutate。
+
+    Args:
+        ticket: 已轉終態且已存檔的 ticket dict
+        version: 版本字串
+        ticket_map: 本版本 {ticket_id: ticket_dict}
+        clear_dispatch: complete 與 batch-complete 傳 False，派發紀錄改由
+            finalize_concluded_ticket 在 worktree 清理判定之後清除
+
+    Returns:
+        被解鎖且存檔成功的票檔路徑（可跨版本），供呼叫端併入提交範圍
+    """
+    ticket_id = ticket.get("id")
+    if clear_dispatch:
+        _clear_dispatch_for_completed_ticket(ticket_id)
+    saved_paths: List[str] = []
+    _post_complete_cascade(ticket, version, ticket_map, saved_paths=saved_paths)
+    # children cascade 之外，反向掃描 blockedBy 引用者解鎖非 children 關係的兄弟票
+    _reverse_unblock_blockedby(ticket_id, version, ticket_map, saved_paths=saved_paths)
+    return saved_paths
+
+
+# 移除本身上限 300 秒，外層多留 30 秒給 uv 啟動與判定
+_WORKTREE_CLEANUP_TIMEOUT_SECONDS = 330
+
+
+def _warn_worktree_cleanup_failed(reason: str) -> None:
+    sys.stderr.write(f"[complete] worktree 清理失敗（不影響結案）：{reason}\n")
+
+
+def _find_ticket_worktree(ticket_id: str) -> Optional[str]:
+    """回傳分支為 feat/<ticket_id> 的 worktree 路徑；沒有回 None。
+
+    查詢失敗時印一行原因並回 None。
+    """
+    try:
+        result = subprocess.run(
+            ["git", "worktree", "list", "--porcelain"],
+            cwd=get_ticket_state_root(),
+            capture_output=True,
+            text=True,
+            # git 以 UTF-8 輸出路徑，不隨系統編碼
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        _warn_worktree_cleanup_failed(str(exc))
+        return None
+    if result.returncode != 0:
+        _warn_worktree_cleanup_failed(
+            result.stderr.strip() or f"git 結束碼 {result.returncode}"
+        )
+        return None
+    path = None
+    for line in result.stdout.splitlines():
+        if line.startswith("worktree "):
+            path = line[len("worktree "):]
+        elif line == f"branch refs/heads/feat/{ticket_id}":
+            return path
+    return None
+
+
+def _report_remaining_worktree(ticket_id: str) -> None:
+    # 列出路徑是附加動作，close 此時尚未提交：任何失敗（如系統編碼印不出路徑）都不可中斷
+    try:
+        path = _find_ticket_worktree(ticket_id)
+        if path:
+            print(f"此票仍有 worktree：{path}，未自動清理")
+    except Exception as exc:  # noqa: BLE001
+        _warn_worktree_cleanup_failed(f"{type(exc).__name__}: {exc}")
+
+
+def _cleanup_delivered_worktree(ticket_id: str) -> None:
+    """有該票的 worktree 時交給 worktree skill 判定並移除；失敗只印原因。
+
+    不指定子行程 cwd：worktree CLI 以呼叫者目錄判定「呼叫者在此 worktree 內」。
+    """
+    if not _find_ticket_worktree(ticket_id):
+        return
+    skill_dir = get_ticket_state_root() / ".claude" / "skills" / "worktree"
+    try:
+        result = subprocess.run(
+            ["uv", "run", "--quiet", "--project", str(skill_dir),
+             "worktree", "cleanup", ticket_id, "--if-removable"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=_WORKTREE_CLEANUP_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        _warn_worktree_cleanup_failed(f"逾時（{_WORKTREE_CLEANUP_TIMEOUT_SECONDS} 秒）")
+        return
+    except OSError as exc:
+        _warn_worktree_cleanup_failed(f"無法執行 uv：{exc}")
+        return
+    sys.stdout.write(result.stdout)
+    sys.stderr.write(result.stderr)
+    if result.returncode != 0:
+        _warn_worktree_cleanup_failed(f"cleanup 結束碼 {result.returncode}")
+
+
+def finalize_concluded_ticket(ticket_id: str, committed: bool) -> None:
+    """complete／batch-complete 的最後一步：處理該票的 worktree，再清派發紀錄。
+
+    順序固定：清理判定要看得到本票的派發條目，代理人回合未結束時才不會被清。
+    票面未提交時不移除 worktree，只列出。任何例外都不改變結案結果。
+    """
+    try:
+        if committed:
+            _cleanup_delivered_worktree(ticket_id)
+        else:
+            _report_remaining_worktree(ticket_id)
+    except Exception as exc:  # noqa: BLE001 — 結案已完成，清理屬附加動作
+        _warn_worktree_cleanup_failed(f"{type(exc).__name__}: {exc}")
+    finally:
+        _clear_dispatch_for_completed_ticket(ticket_id)
+
+
 def _auto_commit_completion_files(
     ticket_id: str,
     modified_paths: List[str],
     unblocked_paths: Optional[List[str]] = None,
     append_lines: Optional[Dict[str, AppendSpec]] = None,
+    marker_out: Optional[List[bool]] = None,
 ) -> bool:
     """complete 後以隔離索引自動提交已知 modified 路徑，取代原「auto-stage +
     人工裸 commit」流程。
@@ -2398,6 +2892,7 @@ def _auto_commit_completion_files(
         append_lines: 以行層級提交的檔案（worklog 進度行）：路徑 -> AppendSpec。
             不整檔 stage，工作區內他人未提交的修改不會被帶入；失敗警告的
             補救指令仍列出這些路徑。
+        marker_out: 選用；最終失敗時 append 接手標記是否寫入成功。
 
     Returns:
         True 表最終提交失敗（含例外），已輸出含原因與補救指令的 WARNING；
@@ -2414,6 +2909,15 @@ def _auto_commit_completion_files(
     unblocked_ids = [Path(p).stem for p in dict.fromkeys(unblocked_paths or [])]
     if unblocked_ids:
         message += "\n\n被解鎖的票：" + "、".join(unblocked_ids)
+    def leave_marker() -> None:
+        # 整檔路徑只取 deduped：append_lines 的檔案以行層級提交
+        written = pending_commit.write(
+            ticket_id, deduped, message,
+            append_lines={p: spec.text for p, spec in (append_lines or {}).items()},
+        )
+        if marker_out is not None:
+            marker_out.append(written)
+
     try:
         # append_lines 僅在有值時才傳入，無 worklog 行時呼叫形態不變
         extra_kwargs = {"append_lines": append_lines} if append_lines else {}
@@ -2424,6 +2928,7 @@ def _auto_commit_completion_files(
         sys.stderr.write(_format_complete_commit_failure(
             ticket_id, reported, f"{type(exc).__name__}: {exc}"
         ))
+        leave_marker()
         return True
 
     status = result.get("status")
@@ -2444,6 +2949,7 @@ def _auto_commit_completion_files(
             ticket_id, reported, str(result.get("error") or ""),
             int(result.get("attempts") or 1),
         ))
+        leave_marker()
         return True
     return False
 
@@ -2829,6 +3335,41 @@ def _apply_claim_identity(ticket: Dict[str, Any], as_agent: Optional[str]) -> No
         ticket["who"] = {"current": as_agent, "history": {}}
 
 
+# 派發日誌行：`- [時間] {--note｜}對象=<代理人>｜readiness=N ...`（track_dispatch 寫入）
+_DISPATCH_TARGET_LINE = re.compile(
+    r"^- \[[^\]]+\] (?:.*｜)?對象=([^｜\s]+)｜readiness=", re.MULTILINE
+)
+
+
+def _dispatched_agent(ticket: Dict[str, Any]) -> Optional[str]:
+    """回傳派發日誌中最近一筆指名的代理人；沒有指名紀錄回傳 None。"""
+    parent = find_section(ticket.get("_body") or "", "Problem Analysis")
+    if not parent.found:
+        return None
+    log = find_h3_subsection(parent.content, DISPATCH_LOG_SECTION)
+    if not log:
+        return None
+    targets = _DISPATCH_TARGET_LINE.findall(log[3])
+    return targets[-1] if targets else None
+
+
+def _take_over_by_dispatch(ticket: Dict[str, Any], as_agent: Optional[str]) -> bool:
+    """進行中的票由派發指名者接手 who.current（原地修改，不存檔）。
+
+    Returns:
+        bool: 是否實際接手。未帶 --as、已是持有者、未被最近一筆指名皆為 False。
+    """
+    agent = (as_agent or "").strip()
+    if not agent or _dispatched_agent(ticket) != agent:
+        return False
+    who = ticket.get("who")
+    current = who.get("current") if isinstance(who, dict) else who
+    if current == agent:
+        return False
+    _apply_claim_identity(ticket, agent)
+    return True
+
+
 def reassign_who_from_pm_if_takeover(
     version: str, ticket_id: str, as_agent: Optional[str]
 ) -> bool:
@@ -2928,10 +3469,17 @@ def _apply_auto_tdd_phase(ticket: Dict[str, Any], as_agent: Optional[str]) -> No
     ticket["tdd_phase_source"] = TDD_PHASE_SOURCE_AUTO
 
 
-def _commit_lifecycle_write(label: str, version: str, ticket_id: str, rc: int) -> int:
+def _commit_lifecycle_write(
+    label: str,
+    version: str,
+    ticket_id: str,
+    rc: int,
+    extra_paths: Optional[List[str]] = None,
+) -> int:
     """claim/release/close 成功寫入後的 auto-commit 收尾，回傳最終 exit code。
 
     rc 非 0 表命令本身未寫入（驗證失敗等），原樣回傳；提交最終失敗以 75 反映。
+    extra_paths 為同一命令連帶寫入的票檔（close 解鎖的下游），併入同一筆提交。
     """
     if rc != 0:
         return rc
@@ -2939,9 +3487,16 @@ def _commit_lifecycle_write(label: str, version: str, ticket_id: str, rc: int) -
     if not ticket:
         return rc
     ticket_path = resolve_ticket_path(ticket, version, ticket_id)
-    if git_utils.commit_ticket_md_reporting(
-        label, str(ticket_path), ticket_id, "status", operation=label,
-    ):
+    if extra_paths:
+        failed = git_utils.commit_ticket_mds_reporting(
+            label, [str(ticket_path), *extra_paths], ticket_id, "status",
+            operation=label,
+        )
+    else:
+        failed = git_utils.commit_ticket_md_reporting(
+            label, str(ticket_path), ticket_id, "status", operation=label,
+        )
+    if failed:
         return EXIT_AUTO_COMMIT_FAILED
     return rc
 
@@ -3082,6 +3637,7 @@ def execute_complete(args: argparse.Namespace, version: str) -> int:
         force=force,
         no_stage=no_stage,
         as_agent=getattr(args, "as_agent", None),
+        unmerged_ok=getattr(args, "unmerged_ok", None),
     )
 
 
@@ -3102,14 +3658,18 @@ def execute_close(args: argparse.Namespace, version: str) -> int:
     reason_note = getattr(args, "reason_note", "") or ""
     retrospective = bool(getattr(args, "retrospective", False))
     lifecycle = TicketLifecycle(version)
+    unblocked_paths: List[str] = []
     rc = lifecycle.close(
         args.ticket_id,
         resolved_by,
         reason_code,
         reason_note=reason_note,
         retrospective=retrospective,
+        unblocked_paths=unblocked_paths,
     )
-    return _commit_lifecycle_write("close", version, args.ticket_id, rc)
+    return _commit_lifecycle_write(
+        "close", version, args.ticket_id, rc, extra_paths=unblocked_paths
+    )
 
 
 def execute_release(args: argparse.Namespace, version: str) -> int:

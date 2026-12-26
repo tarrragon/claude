@@ -651,5 +651,44 @@ class TestKillProcessGroupZombie:
             proc.wait()
 
 
+class TestTimeoutWithoutProcessGroup:
+    """模擬 Windows：沒有 os.killpg 與 signal.SIGKILL。"""
+
+    def test_timeout_is_reported_and_child_is_gone(self, tmp_path, monkeypatch):
+        import signal
+
+        pid_file = tmp_path / "pid"
+        vc = _make_vc(
+            command=f"echo $$ > '{pid_file}'; exec /bin/sleep 10", timeout_sec=1
+        )
+        with monkeypatch.context() as patcher:
+            patcher.delattr(os, "killpg")
+            patcher.delattr(signal, "SIGKILL")
+            patcher.setenv("PATH", str(tmp_path))  # 找不到 taskkill
+            result = execute_verification(_make_ac(0), vc, str(tmp_path))
+
+        assert result.status == "timeout"
+        pid = int(pid_file.read_text())
+        os.waitpid(pid, 0)  # 已被終止者立即回收；仍在執行則等滿 sleep
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    @pytest.mark.parametrize(
+        "loader",
+        [Mock(return_value=None), Mock(side_effect=ImportError("boom"))],
+        ids=["missing", "import-error"],
+    )
+    def test_unloadable_git_utils_falls_back_to_os_kill(self, monkeypatch, loader):
+        import signal
+
+        from ticket_system.commands import claim_verification as cv
+
+        kill = Mock()
+        monkeypatch.setattr(cv, "os", Mock(spec=["kill"], kill=kill))
+        monkeypatch.setattr(cv, "load_claude_lib", loader, raising=False)
+        cv._kill_process_group(4242)
+        kill.assert_called_once_with(4242, signal.SIGTERM)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

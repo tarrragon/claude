@@ -115,13 +115,12 @@ class TestScanDomainImports:
         )
         assert scan_domain_imports(str(project_root)) == []
 
-    def test_forbidden_data_import_detected(self, tmp_path):
+    def test_package_import_not_listed_by_full_scan(self, tmp_path):
+        """套件名衍生樣式不在全量掃描內（只判定新增行）。"""
         project_root = _make_domain_project(
-            tmp_path, "import 'package:flutter_balance/data/repo.dart';\n"
+            tmp_path, "import 'package:other_app/data/repo.dart';\n"
         )
-        violations = scan_domain_imports(str(project_root))
-        assert len(violations) == 1
-        assert "foo.dart:1" in violations[0]
+        assert scan_domain_imports(str(project_root)) == []
 
     def test_forbidden_flutter_import_detected(self, tmp_path):
         project_root = _make_domain_project(
@@ -227,11 +226,11 @@ class TestMainBlockPath:
     def test_merge_with_violation_denied(self, monkeypatch, tmp_path, capsys):
         project_root = _make_domain_project(
             tmp_path,
-            "import 'package:flutter_balance/presentation/widget.dart';\n",
+            "import 'package:flutter/widgets.dart';\n",
         )
         exit_code = _run_hook(monkeypatch, "git merge feature", project_root=project_root)
         assert exit_code == 2
-        assert "presentation" in capsys.readouterr().err
+        assert "flutter" in capsys.readouterr().err
 
 
 # ============================================================================
@@ -476,3 +475,245 @@ class TestParseCauseMessages:
         err = capsys.readouterr().err
         assert "非命令位置" in err
         assert "未閉合引號" not in err
+
+
+# ============================================================================
+# 套件名衍生樣式：只擋相對 HEAD 的新增行
+# ============================================================================
+
+import subprocess  # noqa: E402
+
+_DATA = "import 'package:other_app/data/repo.dart';"
+_PRESENTATION = "import 'package:other_app/presentation/page.dart';"
+_CORE_UI = "import 'package:other_app/core/ui/button.dart';"
+_ALLOWED = "import 'package:other_app/domain/entity.dart';"
+_THIRD_DATA = "import 'package:third_party/data/x.dart';"
+_FLUTTER = "import 'package:flutter/material.dart';"
+_FOO = "lib/domain/foo.dart"
+_NOT_CHECKED = "讀不到套件名，套件名衍生的三條樣式本次未檢查"
+_UNRESOLVED = "無法取得新增行，無法區分新增與存量"
+
+
+def _git(root, *args):
+    subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t",
+         "-c", "core.hooksPath=/dev/null", *args],
+        check=True, capture_output=True,
+    )
+
+
+def _write(root, rel, *lines):
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
+def _commit_all(root):
+    _git(root, "init", "-q", "-b", "fixture")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "init")
+
+
+def _repo(root, *lines, pubspec="name: other_app\n", commit=True, rel=_FOO):
+    """建 git repo（pubspec + 一個 domain 檔）並提交；回傳作用根。"""
+    root.mkdir(parents=True, exist_ok=True)
+    if pubspec is not None:
+        (root / "pubspec.yaml").write_text(pubspec, encoding="utf-8")
+    _write(root, rel, *lines)
+    if commit:
+        _commit_all(root)
+    return root
+
+
+def _exec(monkeypatch, capsys, root, command='git commit -m "x"'):
+    capsys.readouterr()
+    code = _run_hook(monkeypatch, command, project_root=root)
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def _context(stdout):
+    payload = json.loads(stdout)["hookSpecificOutput"]
+    assert "permissionDecision" not in payload
+    return payload["additionalContext"]
+
+
+def _log(root):
+    files = (root / ".claude" / "hook-logs" / "domain-import-lint-hook").glob("*.log")
+    return "".join(f.read_text(encoding="utf-8") for f in files)
+
+
+class TestPackagePatternsAddedLinesOnly:
+    @pytest.fixture
+    def root(self, tmp_path):
+        return tmp_path / "app"
+
+    def test_existing_line_in_head_reminds_without_blocking(
+        self, monkeypatch, capsys, root
+    ):
+        _repo(root, _DATA, _ALLOWED, _PRESENTATION)
+        code, out, err = _exec(monkeypatch, capsys, root)
+        assert (code, err) == (0, "")
+        note = _context(out)
+        assert "\n" not in note
+        assert "提醒（不阻擋）" in note and "2 行" in note and f"{_FOO}:1" in note
+
+    def test_no_stock_no_reminder(self, monkeypatch, capsys, root):
+        _repo(root, _ALLOWED, _THIRD_DATA)
+        assert _exec(monkeypatch, capsys, root) == (0, "", "")
+
+    def test_added_line_blocked_and_stock_reminder_in_message(
+        self, monkeypatch, capsys, root
+    ):
+        _repo(root, _DATA)
+        _write(root, _FOO, _DATA, _PRESENTATION)
+        code, out, err = _exec(monkeypatch, capsys, root)
+        assert (code, out) == (2, "")
+        assert f"  {_FOO}:2: {_PRESENTATION}" in err
+        assert "1 行" in err and f"{_FOO}:1" in err
+
+    def test_stock_reminder_logged(self, monkeypatch, capsys, root):
+        _repo(root, _DATA)
+        _exec(monkeypatch, capsys, root)
+        assert "套件名樣式存量命中 1 行" in _log(root)
+
+    @pytest.mark.parametrize("line", [_DATA, _PRESENTATION, _CORE_UI],
+                             ids=["data", "presentation", "core-ui"])
+    def test_added_unstaged_line_blocked(self, monkeypatch, capsys, root, line):
+        _repo(root, _DATA, _ALLOWED)
+        _write(root, _FOO, _DATA, _ALLOWED, line)
+        code, _out, err = _exec(monkeypatch, capsys, root)
+        assert code == 2
+        assert f"  {_FOO}:3: {line}" in err
+        assert f"{_FOO}:1: " not in err
+
+    def test_added_staged_line_blocked(self, monkeypatch, capsys, root):
+        _repo(root, _ALLOWED)
+        _write(root, _FOO, _ALLOWED, _DATA)
+        _git(root, "add", _FOO)
+        code, _out, err = _exec(monkeypatch, capsys, root)
+        assert code == 2 and f"{_FOO}:2: {_DATA}" in err
+
+    def test_untracked_new_file_blocked(self, monkeypatch, capsys, root):
+        _repo(root, _ALLOWED)
+        _write(root, "lib/domain/bar.dart", _ALLOWED, _DATA)
+        code, _out, err = _exec(monkeypatch, capsys, root)
+        assert code == 2 and f"lib/domain/bar.dart:2: {_DATA}" in err
+
+    def test_merge_command_uses_same_rule(self, monkeypatch, capsys, root):
+        _repo(root, _DATA)
+        code, out, _err = _exec(monkeypatch, capsys, root, "git merge feature")
+        assert code == 0 and "提醒（不阻擋）" in _context(out)
+        _write(root, "lib/domain/bar.dart", _DATA)
+        assert _exec(monkeypatch, capsys, root, "git merge feature")[0] == 2
+
+    def test_third_party_data_import_added_not_blocked(self, monkeypatch, capsys, root):
+        _repo(root, _ALLOWED)
+        _write(root, _FOO, _ALLOWED, _THIRD_DATA)
+        assert _exec(monkeypatch, capsys, root)[0] == 0
+
+    def test_base_pattern_existing_line_still_blocked(self, monkeypatch, capsys, root):
+        _repo(root, _FLUTTER)
+        code, _out, err = _exec(monkeypatch, capsys, root)
+        assert code == 2 and f"{_FOO}:1: {_FLUTTER}" in err
+
+    @pytest.mark.parametrize("pubspec", [None, "version: 1.0.0\n"],
+                             ids=["no-pubspec", "no-name"])
+    def test_no_package_name_reminds_check_skipped(
+        self, monkeypatch, capsys, root, pubspec
+    ):
+        _repo(root, _ALLOWED, pubspec=pubspec)
+        _write(root, _FOO, _ALLOWED, _DATA)
+        code, out, err = _exec(monkeypatch, capsys, root)
+        assert (code, err) == (0, "")
+        note = _context(out)
+        assert "\n" not in note and _NOT_CHECKED in note
+        log = _log(root)
+        assert "讀不到套件名，只判定不含套件名的樣式" in log
+        assert "未檢查：讀不到套件名" in log
+
+    def test_no_package_name_with_base_violation_blocked_and_notice_in_message(
+        self, monkeypatch, capsys, root
+    ):
+        _repo(root, _FLUTTER, pubspec=None)
+        code, out, err = _exec(monkeypatch, capsys, root)
+        assert (code, out) == (2, "")
+        assert f"{_FOO}:1: {_FLUTTER}" in err and _NOT_CHECKED in err
+
+    def test_package_name_readable_no_skip_notice(self, monkeypatch, capsys, root):
+        _repo(root, _ALLOWED)
+        assert _exec(monkeypatch, capsys, root) == (0, "", "")
+
+    def test_not_a_git_repo_package_hits_blocked(self, monkeypatch, capsys, root):
+        _repo(root, _DATA, commit=False)
+        code, out, err = _exec(monkeypatch, capsys, root)
+        assert (code, out) == (2, "")
+        assert f"{_FOO}:1: {_DATA}" in err
+        assert _UNRESOLVED in err and "重試" in err
+        log = _log(root)
+        assert "取不到新增行" in log and "無法區分新增與存量 1 處" in log
+
+    def test_git_failure_blocks_stock_lines(self, monkeypatch, capsys, root):
+        _repo(root, _DATA)
+        assert _exec(monkeypatch, capsys, root)[0] == 0
+        monkeypatch.setattr(hook_module, "_added_domain_lines", lambda *a, **k: None)
+        code, _out, err = _exec(monkeypatch, capsys, root)
+        assert code == 2 and "無法取得新增行" in err
+
+    def test_not_a_git_repo_without_package_hits_not_blocked(
+        self, monkeypatch, capsys, root
+    ):
+        _repo(root, _THIRD_DATA, commit=False)
+        assert _exec(monkeypatch, capsys, root) == (0, "", "")
+
+    def test_block_log_states_both_counts(self, monkeypatch, capsys, root):
+        _repo(root, _ALLOWED)
+        _write(root, _FOO, _ALLOWED, _DATA)
+        _exec(monkeypatch, capsys, root)
+        assert (
+            "全量掃描 0 處、相對 HEAD 新增行的套件名樣式 1 處、無法區分新增與存量 0 處"
+            in _log(root)
+        )
+
+    def test_match_forbidden_import_with_package_name(self):
+        match = hook_module.match_forbidden_import
+        assert match(_DATA, "other_app") and not match(_DATA)
+        assert not match(_THIRD_DATA, "other_app")
+        assert match(_FLUTTER, "other_app")
+
+    def test_no_consumer_package_literal_in_module(self):
+        source = (HOOKS_DIR / "domain-import-lint-hook.py").read_text(encoding="utf-8")
+        assert "flutter_" + "balance" not in source
+
+    # 以下：git 輸出格式隨設定與路徑改變時，新增行仍須認得出來（認不出即
+    # 落入存量而放行）。
+
+    @pytest.mark.parametrize("key", ["diff.noprefix", "diff.mnemonicprefix"])
+    def test_added_line_blocked_under_diff_prefix_config(
+        self, monkeypatch, capsys, root, key
+    ):
+        _repo(root, _ALLOWED)
+        _git(root, "config", key, "true")
+        _write(root, _FOO, _ALLOWED, _DATA)
+        assert _exec(monkeypatch, capsys, root)[0] == 2
+
+    @pytest.mark.parametrize("name", ["訂單.dart", "has space.dart"])
+    @pytest.mark.parametrize("tracked", [True, False], ids=["tracked", "untracked"])
+    def test_added_line_blocked_in_special_filename(
+        self, monkeypatch, capsys, root, name, tracked
+    ):
+        rel = f"lib/domain/{name}"
+        _repo(root, _ALLOWED, rel=rel if tracked else _FOO)
+        _write(root, rel, _ALLOWED, _DATA)
+        code, _out, err = _exec(monkeypatch, capsys, root)
+        assert code == 2 and f"{rel}:2: {_DATA}" in err
+
+    def test_added_line_blocked_when_action_root_is_repo_subdirectory(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        repo = tmp_path / "mono"
+        app = _repo(repo / "app", _ALLOWED, commit=False)
+        _commit_all(repo)
+        _write(app, _FOO, _ALLOWED, _DATA)
+        code, _out, err = _exec(monkeypatch, capsys, app)
+        assert code == 2 and f"{_FOO}:2: {_DATA}" in err

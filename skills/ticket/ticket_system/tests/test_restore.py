@@ -211,3 +211,227 @@ class TestClosedTerminalStillEnforced:
 
         fm = _read_ticket(patch_paths_to_repo, "0.0.0-W0-200")
         assert fm["status"] == "closed"
+
+
+# ---------------------------------------------------------------------------
+# completed -> in_progress 還原（合併失敗或誤結案的回退路徑）
+# 不替身化：在拋棄式 git repo 內以真實 loader／save／commit 執行。
+# ---------------------------------------------------------------------------
+
+_VER = "0.31.1"
+_DONE = "0.31.1-W1-001"
+_LOG_DIR = "docs/work-logs/v0/v0.31/v0.31.1"
+_WORKLOG = f"{_LOG_DIR}/v{_VER}-main.md"
+_OLD_TIME = "2026-01-02T03:04:05"
+_BODY = """# Execution Log
+
+## Solution
+
+done.
+
+## Test Results
+
+passed.
+
+## Completion Info
+
+**Completion Time**: {time}
+**Executing Agent**: thyme-python-developer
+**Review Status**: reviewed
+"""
+
+
+def _write_real_ticket(repo: Path, tid: str, status: str, blocked_by: str = "[]") -> None:
+    completed = f"completed_at: '{_OLD_TIME}'\n" if status == "completed" else ""
+    closed = "close_reason: duplicate\nclosed_by: x\n" if status == "closed" else ""
+    path = repo / _LOG_DIR / "tickets" / f"{tid}.md"
+    path.write_text(
+        f"---\nid: {tid}\ntitle: title of {tid}\ntype: DOC\nstatus: {status}\n"
+        f"version: {_VER}\nwave: 1\nassigned: true\nchildren: []\n"
+        f"blockedBy: {blocked_by}\nspawned_tickets: []\n"
+        "who:\n  current: thyme-python-developer\n  history: {}\n"
+        "started_at: '2026-01-01T00:00:00'\n"
+        "acceptance:\n- '[x] item'\n"
+        f"{completed}{closed}---\n\n" + _BODY.format(time=_OLD_TIME),
+        encoding="utf-8",
+    )
+
+
+@pytest.fixture
+def real_repo(tmp_path: Path, monkeypatch):
+    from ticket_system.lib.paths import (
+        reset_project_root_cache,
+        reset_ticket_state_root_cache,
+    )
+
+    repo = tmp_path / "real"
+    (repo / _LOG_DIR / "tickets").mkdir(parents=True)
+    (repo / "CLAUDE.md").write_text("x\n", encoding="utf-8")
+    (repo / "docs" / "todolist.yaml").write_text(
+        f"versions:\n- version: {_VER}\n  status: active\n", encoding="utf-8"
+    )
+    (repo / _WORKLOG).write_text(
+        f"# log\n\n### 2026-01-02\n\n- 2026-01-02: {_DONE} 完成 -- t\n\n---\n",
+        encoding="utf-8",
+    )
+    _write_real_ticket(repo, _DONE, "completed")
+    _run_git(repo, "init", "-b", "main")
+    _run_git(repo, "config", "user.email", "test@test.com")
+    _run_git(repo, "config", "user.name", "test")
+    _run_git(repo, "add", "-A")
+    _run_git(repo, "commit", "-m", "init")
+    monkeypatch.delenv("TICKET_SYSTEM_TEST_ISOLATION", raising=False)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(repo))
+    monkeypatch.setenv("HOOK_LOGS_DIR", str(tmp_path / "hook-logs"))
+    monkeypatch.chdir(repo)
+    reset_project_root_cache()
+    reset_ticket_state_root_cache()
+    yield repo
+    reset_project_root_cache()
+    reset_ticket_state_root_cache()
+
+
+def _restore_real(tid: str, reason: str) -> int:
+    from ticket_system.commands.track_restore import execute_restore
+
+    ns = argparse.Namespace(ticket_id=tid, reason=reason, as_agent="")
+    return execute_restore(ns, _VER)
+
+
+def _real_ticket(repo: Path, tid: str = _DONE):
+    text = (repo / _LOG_DIR / "tickets" / f"{tid}.md").read_text(encoding="utf-8")
+    return parse_frontmatter(text)
+
+
+def _head_files(repo: Path) -> set:
+    out = _run_git(repo, "show", "--name-only", "--format=", "HEAD").stdout
+    return set(out.split())
+
+
+class TestRestoreCompleted:
+    def test_returns_to_in_progress_and_resets_completion(self, real_repo, capsys):
+        rc = _restore_real(_DONE, "合併失敗\n  需重做")
+
+        assert rc == 0
+        fm, body = _real_ticket(real_repo)
+        assert fm["status"] == "in_progress"
+        assert "completed_at" not in fm
+        assert fm["restore_reason"] == "合併失敗\n  需重做"
+        assert fm["restored_by"] == "PM"
+        assert "restored_at" in fm
+        assert str(fm["started_at"]).startswith("2026-01-01")
+        assert fm["who"]["current"] == "thyme-python-developer"
+        assert "[x] item" in fm["acceptance"][0]
+        assert "**Completion Time**: (pending)" in body
+        assert "**Review Status**: pending" in body
+        assert "**Executing Agent**: thyme-python-developer" in body
+        out = capsys.readouterr().out
+        assert f"{_DONE} 已從 completed 還原為 in_progress" in out
+        assert "已清除欄位: completed_at\n" in out
+
+    def test_commit_has_ticket_and_single_restore_line(self, real_repo):
+        _restore_real(_DONE, "合併失敗\n  需重做")
+
+        assert _head_files(real_repo) == {
+            f"{_LOG_DIR}/tickets/{_DONE}.md", _WORKLOG,
+        }
+        log = (real_repo / _WORKLOG).read_text(encoding="utf-8")
+        assert f"{_DONE} 退回 in_progress -- 合併失敗 需重做\n" in log
+        # 拋棄式 repo 無 .gitignore，lock 檔為未追蹤檔，只看已追蹤檔
+        assert _run_git(real_repo, "status", "--porcelain", "-uno").stdout == ""
+
+    def test_closed_restore_commit_has_only_ticket(self, real_repo):
+        _write_real_ticket(real_repo, "0.31.1-W1-002", "closed")
+        _run_git(real_repo, "add", "-A")
+        _run_git(real_repo, "commit", "-m", "closed")
+        before = (real_repo / _WORKLOG).read_text(encoding="utf-8")
+
+        assert _restore_real("0.31.1-W1-002", "誤關") == 0
+
+        assert _real_ticket(real_repo, "0.31.1-W1-002")[0]["status"] == "pending"
+        assert _head_files(real_repo) == {f"{_LOG_DIR}/tickets/0.31.1-W1-002.md"}
+        assert (real_repo / _WORKLOG).read_text(encoding="utf-8") == before
+
+    def test_missing_worklog_still_restores(self, real_repo):
+        (real_repo / _WORKLOG).unlink()
+
+        assert _restore_real(_DONE, "r") == 0
+        assert _real_ticket(real_repo)[0]["status"] == "in_progress"
+
+    @pytest.mark.parametrize("status", ["pending", "in_progress"])
+    def test_rejects_other_status(self, real_repo, capsys, status):
+        _write_real_ticket(real_repo, "0.31.1-W1-003", status)
+
+        assert _restore_real("0.31.1-W1-003", "r") == 1
+        assert (
+            "restore 僅適用 status=closed 或 completed 的票，"
+            f"0.31.1-W1-003 現況為 '{status}'"
+        ) in capsys.readouterr().out
+
+    def test_blank_reason_leaves_ticket_untouched(self, real_repo):
+        before = _real_ticket(real_repo)
+
+        assert _restore_real(_DONE, "  \n ") == 1
+        assert _real_ticket(real_repo) == before
+
+    def test_claim_still_rejects_completed(self, real_repo):
+        from ticket_system.commands.lifecycle import TicketLifecycle
+
+        assert TicketLifecycle(_VER).claim(_DONE) == 1
+        assert _real_ticket(real_repo)[0]["status"] == "completed"
+
+    def test_complete_again_appends_new_completion(self, real_repo):
+        from ticket_system.commands.lifecycle import TicketLifecycle
+
+        _restore_real(_DONE, "合併失敗")
+        assert TicketLifecycle(_VER).complete(_DONE) == 0
+
+        fm, body = _real_ticket(real_repo)
+        assert fm["status"] == "completed"
+        assert str(fm["completed_at"]) != _OLD_TIME
+        assert f"**Completion Time**: {fm['completed_at']}" in body
+        events = [
+            line.split(f"{_DONE} ", 1)[1].split(" -- ")[0]
+            for line in (real_repo / _WORKLOG).read_text(encoding="utf-8").splitlines()
+            if _DONE in line
+        ]
+        assert events == ["完成", "退回 in_progress", "完成"]
+
+
+class TestRestoreUnblockedHint:
+    HEADER = "[WARNING] 這些票因本票結案而解鎖，請確認是否繼續："
+
+    def test_lists_pending_and_in_progress_dependents(self, real_repo, capsys):
+        blocked_by = f"['{_DONE}']"
+        _write_real_ticket(real_repo, "0.31.1-W1-010", "pending", blocked_by)
+        _write_real_ticket(real_repo, "0.31.1-W1-011", "in_progress", blocked_by)
+        _write_real_ticket(real_repo, "0.31.1-W1-012", "completed", blocked_by)
+
+        assert _restore_real(_DONE, "r") == 0
+
+        out = capsys.readouterr().out
+        assert self.HEADER in out
+        assert "   - 0.31.1-W1-010（pending）title of 0.31.1-W1-010" in out
+        assert "   - 0.31.1-W1-011（in_progress）title of 0.31.1-W1-011" in out
+        assert "0.31.1-W1-012" not in out
+        assert _real_ticket(real_repo, "0.31.1-W1-010")[0]["status"] == "pending"
+
+    def test_silent_without_dependents(self, real_repo, capsys):
+        _write_real_ticket(real_repo, "0.31.1-W1-010", "pending")
+
+        assert _restore_real(_DONE, "r") == 0
+        assert self.HEADER not in capsys.readouterr().out
+
+    def test_scan_failure_is_visible_and_restore_succeeds(
+        self, real_repo, monkeypatch, capsys
+    ):
+        from ticket_system.commands import track_restore
+
+        def boom(*_args):
+            raise OSError("scan boom")
+
+        monkeypatch.setattr(track_restore, "_reverse_unblock_candidates", boom)
+
+        assert _restore_real(_DONE, "r") == 0
+        assert "scan boom" in capsys.readouterr().err
+        assert _WORKLOG in _head_files(real_repo)

@@ -149,7 +149,9 @@ def skip_warning(cli: str, target: Path, state: str) -> str:
 
 def _write_shim(target: Path, body: str) -> None:
     # O_NOFOLLOW：判定後若目標被換成 symlink，open 失敗而不是寫穿
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o755)
+    # 沒有此常數的平台（Windows）不帶旗標，失去「判定後被換成 symlink」的保護
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(target, flags, 0o755)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(body)
     target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

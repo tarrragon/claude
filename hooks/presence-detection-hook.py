@@ -47,6 +47,7 @@ from lib import (
     run_hook_safely,
     setup_hook_logging,
 )
+from lib.checkout_identity import is_outside_checkouts
 from presence_profiles import get_profile_for_path, merge_project_overrides
 
 
@@ -225,6 +226,16 @@ def main() -> int:
     profile = get_profile_for_path(file_path)
     if profile is None:
         logger.debug("跳過: 無對應 profile 的副檔名 %s", file_path)
+        return 0
+
+    try:
+        outside = is_outside_checkouts(file_path, str(get_project_root()))
+    except Exception as exc:  # noqa: BLE001
+        # 判不出來時維持阻擋側；例外穿到 run_hook_safely 會以 1 結束而放行
+        logger.warning("outside_checkout 判定失敗，照常檢查 %s: %s", file_path, exc)
+        outside = False
+    if outside:
+        logger.info("outside_checkout file=%s", file_path)
         return 0
 
     # 專案級覆寫：只附加 skip_patterns；出錯時退回基礎 profile，錯誤寫 stderr 與日誌

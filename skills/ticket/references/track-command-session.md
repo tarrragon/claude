@@ -202,6 +202,24 @@ ticket track conflicts --among <id1,id2,...> [--include-heuristic] [--format {ta
 - `--for <ticket-id>`：列出該票與其他 `pending`/`in_progress` 票之間的全部衝突對
 - `--among <id1,id2,...>`：僅比對指定票組彼此之間（逗號分隔，票組外的票不出現）
 
+兩者指名的票不受版本範圍限制（`--version` 也不排除）：掃描範圍外的票依票檔
+載入，版本以票檔內容為準。`--for` 指定的票屬其他版本時，同時載入該版本的票
+一起比對；`--among` 只加入指名的票。
+
+指名的票未參與比對時，stderr 逐行輸出 `[track conflicts] <票號> 未比對：<原因>`
+（查無此票、票檔讀取失敗、或狀態不是 `pending`／`in_progress`），其餘票照常比對；
+沒有同檔時 table 印「（已比對的票沒有同檔；另有票未比對，見 stderr）」。
+`--format json` 在 `--for`／`--among` 時一律帶 `unresolved`（每項 `{id, reason}`，
+沒有時為空清單），全量模式不帶。
+
+### Exit code
+
+| Exit code | 意義 |
+|-----------|------|
+| 0 | 無衝突 |
+| 1 | 偵測到衝突 |
+| 2 | `--for`／`--among` 有指名的票未參與比對（其餘衝突照列，不可當作可並行） |
+
 兩者皆預設隱藏純目錄層級宣告命中（如 `.claude/hooks/` 對任何位於該目錄下
 的檔案宣告皆會匹配，屬噪音來源），需顯式加 `--include-heuristic` 開啟；
 未帶 `--for`/`--among` 的既有全量輸出行為不受影響（仍照舊顯示目錄層級命中）。

@@ -6,4 +6,4 @@
 from .mermaid_ascii_renderer import MermaidAsciiRenderer, render_mermaid
 
 __all__ = ["MermaidAsciiRenderer", "render_mermaid"]
-__version__ = "1.1.3"
+__version__ = "1.1.4"

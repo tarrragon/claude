@@ -192,7 +192,7 @@ async function refresh($: EngineInterface): Promise<void> {
     const laneIds = lanes.kind === 'ok' ? laneTicketIds(lanes.lanes) : []
     const dispatchIds = dispatches.kind === 'ok' ? dispatchTicketIds(dispatches.records) : []
     const ids = [...laneIds, ...dispatchIds.filter(id => !laneIds.includes(id))]
-    const tickets = await Promise.all(ids.map(id => readTicketStatus($, mainPath, id)))
+    const tickets = await Promise.all(ids.map(id => readTicketStatus($, mainPath, id, config.coordinationTicket)))
     const sessions = await readSessions($, checkoutPaths)
     const usages = await readContextUsages($, mainPath, sessions)
     if (sessions.kind === 'ok' && readAtMs - lastOrphanSweepAt >= ORPHAN_SWEEP_MS) {

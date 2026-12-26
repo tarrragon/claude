@@ -10,6 +10,8 @@ Bare Commit Guard Hook - PreToolUse Hook
       （-- pathspec / --only / -o），依 staged 範圍安全性判斷 DENY 或放行，
       阻擋跨 ticket 汙染共用 git index；非並行期僅 WARN 提醒（見下方
       「修正」段，index-discarding form 已不再是無條件豁免）。
+      另一項與並行期無關：同一命令內 commit 以分號或換行接 push 一律
+      DENY（判定見 lib.git_command_parse.find_commit_push_break）。
 
 Hook Event: PreToolUse
 Matcher: Bash
@@ -310,6 +312,7 @@ from lib.git_command_parse import (
     GitInvocation,
     classify_parse_cause,
     contains_git_word,
+    find_commit_push_break,
     find_git_invocations,
 )
 from lib.git_operation_state import (  # noqa: F401  re-export 原頂層名稱
@@ -337,6 +340,7 @@ from lib.hook_base import get_shared_state_root
 
 from bare_commit_guard.messages import (  # noqa: F401  re-export 原頂層名稱
     _build_all_flag_deny_message,
+    _build_commit_push_break_deny_message,
     _build_deny_message,
     _build_dispatch_mapping_block,
     _build_index_discarding_deny_message,
@@ -424,6 +428,12 @@ def main() -> int:
     if not contains_git_word(command):
         logger.debug("命令不含 git 字樣，放行")
         return 0
+
+    # 與並行期無關，主線程與代理人都適用
+    if find_commit_push_break(command) is not None:
+        logger.warning("decision=deny reason=commit_push_break")
+        print(_build_commit_push_break_deny_message(), file=sys.stderr)
+        return 2
 
     project_root = get_project_root()
     base_dir = _base_dir(input_data.get("cwd"), project_root)

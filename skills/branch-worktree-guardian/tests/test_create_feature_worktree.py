@@ -15,9 +15,13 @@ Test suite for create_feature_worktree.py
 import inspect
 import os
 import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from create_feature_worktree import (
     branch_exists,

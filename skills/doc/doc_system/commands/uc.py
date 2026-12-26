@@ -26,6 +26,7 @@ from doc_system.core.uc_registry import (
     find_uc_tokens_in_text,
     find_worktree_root,
     get_fingerprint_sidecar_path,
+    get_ssot_path,
     get_uc_summary,
     get_valid_uc_map,
     is_exempt_path,
@@ -238,16 +239,48 @@ def _is_under(file_path: str, root: str) -> bool:
     return file_abs == root_abs or file_abs.startswith(root_abs + os.sep)
 
 
+def _exit_empty_main_set() -> None:
+    """主 checkout 的合法集合為空且需要它時中止。"""
+    print(
+        f"錯誤：合法 UC 白名單為空（SSOT 解析結果為空: {USE_CASES_SPEC_RELATIVE_PATH}），"
+        "無法驗證，中止以避免誤導性全違規清單。",
+        file=sys.stderr,
+    )
+    sys.exit(2)
+
+
+def _load_worktree_valid_map(wt_root: str) -> dict[str, str]:
+    """讀取 worktree 的合法集合。定義檔不存在時警告並回傳空字典，存在而解析為空時中止。"""
+    ssot_path = get_ssot_path(wt_root)
+    if not ssot_path.is_file():
+        print(
+            f"[uc] {wt_root} 沒有 {USE_CASES_SPEC_RELATIVE_PATH}，改用主 checkout 的 UC 清單",
+            file=sys.stderr,
+        )
+        return {}
+    valid = get_valid_uc_map(wt_root)
+    if not valid:
+        print(f"錯誤：{ssot_path} 沒有任何 UC 標題，無法驗證該 worktree 的檔案。", file=sys.stderr)
+        sys.exit(2)
+    return valid
+
+
 def _valid_map_for_file(
     abs_path: str, project_root: str, main_valid: dict[str, str], cache: dict[str, dict[str, str]]
 ) -> dict[str, str]:
-    """worktree 下的檔案取該 worktree 的 SSOT；worktree SSOT 缺失或為空、非 worktree 路徑取主 checkout。"""
+    """worktree 下的檔案取該 worktree 的 SSOT；非 worktree 路徑或 worktree 無定義檔時取主 checkout。
+
+    cache 以 worktree 根為鍵，空字典代表該根沒有定義檔（已警告過）。
+    """
     wt_root = find_worktree_root(abs_path, project_root)
-    if wt_root is None:
-        return main_valid
-    if wt_root not in cache:
-        cache[wt_root] = get_valid_uc_map(wt_root)
-    return cache[wt_root] or main_valid
+    if wt_root is not None:
+        if wt_root not in cache:
+            cache[wt_root] = _load_worktree_valid_map(wt_root)
+        if cache[wt_root]:
+            return cache[wt_root]
+    if not main_valid:
+        _exit_empty_main_set()
+    return main_valid
 
 
 def _cmd_verify(args: argparse.Namespace) -> None:
@@ -266,13 +299,6 @@ def _cmd_verify(args: argparse.Namespace) -> None:
 
     main_valid = get_valid_uc_map(project_root)
     worktree_maps: dict[str, dict[str, str]] = {}
-    if not main_valid:
-        print(
-            f"錯誤：合法 UC 白名單為空（SSOT 解析結果為空: {USE_CASES_SPEC_RELATIVE_PATH}），"
-            "無法驗證，中止以避免誤導性全違規清單。",
-            file=sys.stderr,
-        )
-        sys.exit(2)
 
     violations: list[tuple[str, int, str]] = []
     scanned_count = 0
@@ -299,6 +325,10 @@ def _cmd_verify(args: argparse.Namespace) -> None:
                 if is_violation_token(token, valid):
                     rel = _label_path(file_path, project_root, code.path, code.external)
                     violations.append((rel, lineno, normalize_token(token)))
+
+    # 沒有任何檔案用到 worktree 集合（含沒有檔案、全部豁免）時，空的主集合仍屬無法驗證
+    if not main_valid and not any(worktree_maps.values()):
+        _exit_empty_main_set()
 
     if scanned_count == 0:
         print(

@@ -8,13 +8,17 @@ session-start-todo-delta-hook.py（讀取端）共用。
 成本結構）。本登記檔把「有哪些列尚未被處理」這件事，改由**寫入端在每次
 成功寫入後增量維護**，讀取端因此只需一次本地檔案讀取，不需任何 gh 呼叫。
 
-同步模型（`sync_section_rows`）：呼叫端傳入一個「issue+owner 範圍內，此
-次寫入後的完整列集合」，本模組對該範圍做全量同步——狀態為「待裁票」的列
+同步模型（`sync_section_rows`）：呼叫端傳入一個「issue+owner+comment_id
+範圍（即一個區段）內，此次寫入後的完整列集合」，本模組對該範圍做全量同
+步，同一 owner 的其他區段不受影響——狀態為「待裁票」的列
 upsert 進 pending；範圍內原本在 pending 但這次不再是「待裁票」（狀態改變
 或整列消失）的項目視為**已處理**（ack）並移除。ack 訊號因此不是獨立的
 「已讀」動作，而是隨 curator 正常的裁票／更新流程自然發生——這是
 ack-based（而非 seen-based：本模組從不因為「被 SessionStart 印過」而
 移除 pending 項目，只有底層資料真正變化才會移除）。
+
+沒有 comment_id 的舊項目：來源票出現在本次的列中（不論狀態）即併入本次
+範圍、由本次結果取代，否則保留。
 
 推送範圍的裁決：本登記檔只記錄**本 consumer 透過本機 section_comment.py
 寫入**所產生的列——他方 consumer 或繞過本 CLI、直接以 `gh api` 寫入的列
@@ -34,6 +38,7 @@ Schema（v1）：
         {
           "issue": 33,
           "owner": "graph-project-docs-manager-66",
+          "comment_id": "5523472948",  // 選填：舊項目無此欄或為 null
           "source_ticket": "<ticket-id>",
           "type": "IMP",
           "task": "...",
@@ -47,12 +52,11 @@ Schema（v1）：
 
 讀取失敗語意：缺檔／JSON 損毀／結構不符 schema 一律回傳 None（同
 `owned_issues_registry` 慣例）。None 代表「無法判定目前有哪些未處理
-項目」——呼叫端（`session-start-todo-delta-hook.py`）依此**選擇全列
-沉默**而非全列重印：全列重印需要重建完整 baseline，即呼叫
-`todo --json`，違反本機制的成本前提；沉默的代價是遺失期間新增的列
-不會被通報，直到下一次寫入端呼叫重新建立範圍內的 pending 項目（見該
-hook 檔頭的退化行為說明）。空清單（pending=[]）代表「已確認目前無未
-處理項目」，兩者語意不同，呼叫端不可合併判斷。
+項目」；`load_status` 進一步區分缺檔（missing）與損毀（corrupt），呼叫端
+（`session-start-todo-delta-hook.py`）依此通報「這次沒有完成檢查」並附
+重建命令（`section_comment.py todo --rebuild-pending`），不在 SessionStart
+重建。空清單（pending=[]）代表「已確認目前無未處理項目」，兩者語意不同，
+呼叫端不可合併判斷。
 
 誤報定義：本登記檔的內容可能落後於 canonical 真實狀態——若某列被
 繞過本 CLI 的方式（直接 `gh api` 編輯 comment）標記為已處理，本登記檔
@@ -125,6 +129,22 @@ def load_pending(project_root: Optional[Path] = None) -> Optional[Dict]:
     return data
 
 
+def load_status(project_root: Optional[Path] = None) -> str:
+    """回傳 "ok"、"missing"、"corrupt" 之一；讀不到內容（含非 UTF-8、權限）
+    一律算 corrupt。"""
+    try:
+        if not registry_path(project_root).exists():
+            return "missing"
+        return "ok" if load_pending(project_root) is not None else "corrupt"
+    except (OSError, ValueError):
+        return "corrupt"
+
+
+def reset_pending(project_root: Optional[Path] = None) -> None:
+    """以空清單覆寫登記檔（供重建命令使用）；寫入失敗拋 OSError。"""
+    _write_atomic({"schema_version": SCHEMA_VERSION, "pending": []}, project_root)
+
+
 def pending_entries(project_root: Optional[Path] = None) -> Optional[List[Dict]]:
     """回傳登記檔內的 pending 項目清單；registry 缺失／損毀回傳 None。"""
     data = load_pending(project_root)
@@ -143,16 +163,37 @@ def _write_atomic(data: Dict, project_root: Optional[Path]) -> None:
     os.replace(tmp_path, path)
 
 
+def _in_sync_scope(
+    entry: Dict,
+    issue_number: int,
+    owner: str,
+    comment_id: Optional[str],
+    row_tickets: set,
+) -> bool:
+    """既有項目是否屬於本次同步範圍（舊項目規則見檔頭「同步模型」）。"""
+    if entry.get("issue") != issue_number or entry.get("owner") != owner:
+        return False
+    entry_comment_id = entry.get("comment_id")
+    if entry_comment_id is not None:
+        return entry_comment_id == comment_id
+    if comment_id is None:
+        return True
+    return normalize_source_ticket(entry.get("source_ticket", "")) in row_tickets
+
+
 def sync_section_rows(
     issue_number: int,
     owner: str,
     rows: List[Dict[str, str]],
     updated_at: str,
     project_root: Optional[Path] = None,
+    *,
+    comment_id: Optional[str] = None,
 ) -> Tuple[int, int]:
-    """對 `(issue_number, owner)` 範圍做一次全量同步，`rows` 為此次寫入後
-    該範圍內的完整表格列集合（`來源票`／`做什麼`／`acceptance 條數`／
-    `優先級`／`階段`／`狀態`，選填 `型別`）。
+    """對 `(issue_number, owner, comment_id)` 範圍做一次全量同步，`rows` 為
+    此次寫入後該區段的完整表格列集合（`來源票`／`做什麼`／`acceptance 條數`／
+    `優先級`／`階段`／`狀態`，選填 `型別`）。`comment_id` 為 None 時只處理
+    沒有 comment_id 的項目。
 
     狀態為 `PENDING_STATUS_VALUE`（待裁票）的列 upsert 進 pending；範圍內
     原本在 pending 但本次不再是「待裁票」（狀態改變或整列消失）的項目
@@ -168,17 +209,17 @@ def sync_section_rows(
             "schema_version": SCHEMA_VERSION,
             "pending": [],
         }
-        existing = data["pending"]
-        out_of_scope = [
-            entry
-            for entry in existing
-            if not (entry.get("issue") == issue_number and entry.get("owner") == owner)
-        ]
-        in_scope = {
-            _identity(entry.get("issue"), entry.get("owner"), entry.get("source_ticket", "")): entry
-            for entry in existing
-            if entry.get("issue") == issue_number and entry.get("owner") == owner
-        }
+        comment_id = None if comment_id is None else str(comment_id)
+        row_tickets = {normalize_source_ticket(row.get("來源票", "")) for row in rows}
+        out_of_scope = []
+        in_scope = set()
+        for entry in data["pending"]:
+            if _in_sync_scope(entry, issue_number, owner, comment_id, row_tickets):
+                in_scope.add(
+                    _identity(issue_number, owner, entry.get("source_ticket", ""))
+                )
+            else:
+                out_of_scope.append(entry)
 
         new_scoped = []
         current_ids = set()
@@ -195,6 +236,7 @@ def sync_section_rows(
                 {
                     "issue": issue_number,
                     "owner": owner,
+                    "comment_id": comment_id,
                     "source_ticket": source_ticket,
                     "type": row.get("型別", ""),
                     "task": row.get("做什麼", ""),

@@ -104,6 +104,7 @@ Prompt / agent hook 必須在設計文件中說明為何 deterministic script �
 - [ ] Python AST 語法驗證通過
 - [ ] Hook 不影響其他 Hook 的運作
 - [ ] settings.json 中的 Hook 註冊已更新（如適用）
+- [ ] 搜尋類攔截掛 Bash matcher；macOS、Linux、WSL 的預設工具集沒有 Grep、Glob，工具不在時以它們為 matcher 的 hook 不會觸發，也沒有訊號
 - [ ] 修改原因已記錄在 Ticket 或 commit 訊息中
 
 ---

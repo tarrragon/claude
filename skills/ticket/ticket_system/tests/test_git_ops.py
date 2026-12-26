@@ -1287,6 +1287,10 @@ class TestPrevalidateGuardEnv:
                 return state["git"].get("sym", (True, _BRANCH_REF + "\n", ""))
             if args[:2] == ["git", "rev-parse"] and "MERGE_HEAD" in args:
                 return state["git"].get("merge", (False, "", ""))
+            if args[:3] == ["git", "diff", "--raw"]:
+                return state["git"].get("diff", (False, "", ""))
+            if args[:3] == ["git", "log", "-1"]:
+                return state["git"].get("log", (True, "msg\n", ""))
             raise AssertionError(f"未預期的 git 呼叫 {args}")
 
         def fake_guard(repo_root, stdin_text):
@@ -1353,6 +1357,62 @@ class TestPrevalidateGuardEnv:
         assert "[WARNING]" in capsys.readouterr().err
         logs = list(Path(stub["root"], ".claude", "hook-logs", "git-ops-prevalidate").glob("*.log"))
         assert logs and logs[0].read_text(encoding="utf-8").strip()
+
+
+    _TICKET_DIFF = (
+        ":100644 100644 " + "1" * 40 + " " + "2" * 40 + " M\0"
+        "docs/work-logs/v0/tickets/票.md\0"
+    )
+
+    def _call_twice(self, stub):
+        self._call(stub)
+        self._call(stub)
+        return len(stub["guard_calls"])
+
+    def test_control_ticket_only_diff_reuses_clean_result(self, stub):
+        stub["git"]["diff"] = (True, self._TICKET_DIFF, "")
+        assert self._call_twice(stub) == 1
+
+    @pytest.mark.parametrize("diff", [
+        (True, "", ""),                     # 新舊 tree 相同
+        (True, "garbage\0", ""),            # 解析不出路徑
+        (False, "", "fatal: bad object"),   # 結束碼非 0
+    ])
+    def test_unusable_diff_produces_no_key(self, stub, diff):
+        stub["git"]["diff"] = diff
+        assert self._call_twice(stub) == 2
+
+    def test_unreadable_message_produces_no_key(self, stub):
+        stub["git"]["diff"] = (True, self._TICKET_DIFF, "")
+        stub["git"]["log"] = (False, "", "fatal")
+        assert self._call_twice(stub) == 2
+
+
+class TestPrevalidateReusePaths:
+    """沿用範圍須與合併閘門的放行路徑一致。"""
+
+    @pytest.mark.parametrize("path", [
+        "docs/work-logs/v3/v3.11/v3.11.0/tickets/a.md",
+        "docs/work-logs/tickets/a.md",
+        "docs/work-logs/v3/v3.11.0-main.md",
+        "docs/work-logs/v1-main.md",
+        "docs/work-logs/topic-assignments.txt",
+        "docs/work-logs/v3/tickets/sub/a.md",
+        "docs/work-logs/v3/tickets/a.txt",
+        "docs/work-logs/v3/notes.md",
+        "docs/work-logs/v3/topic-assignments.txt",
+        "docs/changelog.d/a.md",
+        "src/x.py",
+        "x/docs/work-logs/tickets/a.md",
+    ])
+    def test_matches_merge_gate_exempt_paths(self, path, monkeypatch):
+        scripts = _CLAUDE_DIR / "skills" / "worktree" / "scripts"
+        monkeypatch.syspath_prepend(str(scripts))
+        spec = importlib.util.spec_from_file_location("_merge_gate_w1007", scripts / "merge_gate.py")
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, spec.name, module)
+        spec.loader.exec_module(module)
+        assert bool(git_ops._PREVALIDATE_REUSE_RE.match(path)) == module.is_reuse_exempt(path)
 
 
 class TestPrevalidateEnvPropagation:

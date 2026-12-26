@@ -17,11 +17,13 @@ ticket track commit <ticket_id> -m "<commit message>" -- <exact files...>
 ticket track commit <ticket_id> -m "<commit message>" --worktree <worktree 絕對路徑> -- <exact files...>
 ```
 
+`-m` 可重複給，各段以一個空行相接。
+
 ### Flag 說明
 
 | Flag | 必要 | 說明 |
 |------|------|------|
-| `-m` / `--message` | 必要 | commit message |
+| `-m` / `--message` | 必要 | commit message；可重複，各段以一個空行相接 |
 | `--worktree` | 條件必要 | 檔案實際變更所在的 linked worktree 絕對路徑 |
 | `files`（位置參數） | 必要 | 欲提交的檔案路徑，**須為 ticket `where.files` 寫入子集**，超出範圍整批拒絕提交（不部分提交、不自動裁切清單） |
 
@@ -60,16 +62,20 @@ ticket track commit <ticket_id> -m "<commit message>" --worktree <worktree 絕�
 
 本命令、`append-log`（每次寫入自動 commit ticket md）、`complete`（自動以隔離索引 commit ticket metadata）是三條互不重疊的 commit 路徑——本命令提交程式碼變更，另兩者提交 ticket 狀態，三者恆分屬不同 commit（見上方「complete 副作用」節）。
 
+**自動提交最終失敗的接手標記**：`complete` 與票面寫入命令（`append-log`、`set-*`、`claim` 等）的自動提交重試用盡仍失敗時（結束碼 75），在 git common dir 的 `ticket-pending/<票號>-commit.json` 留下標記；`complete` 另在 stdout 印「尚未入庫，已留接手標記」，標記寫不進去時只印「尚未入庫」。Stop hook `ticket-md-auto-commit` 依標記提交票檔與本次追加的工作日誌行，成功或已無差異即刪除標記，失敗則保留並寫 stderr。hook 只處理本 session 的標記，或建立超過 30 分鐘的標記。`create` 的提交失敗與提交前行程被終止不留標記，依警告中的補救指令處理。標記指向的票檔已被改名或刪除時，hook 每輪都會提交失敗：確認內容已入庫後手動刪除該標記檔。
+
+**共用 index 同步失敗的待補標記**：票務提交成功、但同步共用 index 失敗（例如 `index.lock` 存在）時，結束碼仍為 0，stderr 印 `[WARNING] 共用 index 同步失敗`，並在 `ticket-pending/<首個失敗路徑的檔名主幹>-index-sync.json` 留下標記（同名標記屬另一個 checkout 時，檔名另帶 repo 摘要）。同一 checkout 的下一次成功提交或 Stop hook 依當下 HEAD 重做同步：成功即刪除標記，仍失敗則保留。共用 index 內該路徑有他方另外 stage 的內容時不覆寫，印 WARNING 後刪除標記。標記所屬的 worktree 已移除時直接刪除。限制：本次提交新增、提交前 HEAD 沒有的檔案，補同步時會被當成他方狀態而不處理，依 WARNING 的 `git restore --staged` 指令人工處置。
+
 ### Fallback 條件
 
-僅當本命令發生**環境性失敗**（隔離索引的 git 步驟失敗、update-ref 撞鎖或 HEAD 競爭；先重跑本命令，持續失敗才降級）或不可用時，才降級為「精確 `git add` + `git diff --cached --name-only` 核對 + 裸 `git commit`」（無 pathspec / `--only` / `-o` / `-a`），見 `.claude/rules/core/bash-tool-usage-rules.md` 規則七。**判準性拒絕不適用 fallback**（worktree 票面、where.files 未宣告、範圍外檔案、提交範圍自我驗證失敗）：這是命令在執行範圍保護，改走裸 commit 等於繞過；應停手回報 PM 以 set-where 補宣告或移除檔案。**守衛中止同屬判準性拒絕**（git 的 `reference-transaction` hook 中止 update-ref，輸出含 `ref updates aborted by hook`）：不得改走 fallback，原樣立即重跑也會再被擋；依輸出中的守衛訊息處置後重新提交，內容檢查命中時修正內容，合併閘門持有名額時等名額釋放。**提交前檢查擋下亦屬判準性拒絕**（見上方〈提交前檢查：hook 測試與 tracking_schema〉）：修正後重新提交，不得改走 fallback。輸入錯誤（ticket 不存在、`--worktree` 非 git 目錄）修正輸入後重跑本命令。拒絕訊息尾端的 `[NEXT]` 行即依此分類給出指示。本命令走隔離索引、全程不觸碰共用 index，是本框架消除「共用 index 被反覆吸入他票內容」風險的權威路徑，非 fallback 的替代品，不因方便而優先選 fallback。**並行度註記**：fallback 一旦選用即回到共用 index，`append-log`／`complete` 的隔離索引 CAS 可能已在同一視窗把 HEAD 往前推進，使 fallback 前已 `git add` 的 entry 相對新 HEAD 過期；裸 commit 前須先比對 `git show :<path>` 與 `git show HEAD:<path>`，判定過期則 `git restore --staged <path>` 後重新 add，見 `.claude/rules/core/bash-tool-usage-rules.md` 規則七「版本邊界（過期 index 快照）」。
+僅當本命令發生**環境性失敗**（隔離索引的 git 步驟失敗、update-ref 撞鎖或 HEAD 競爭；撞鎖與 HEAD 競爭命令內已自動重試，仍失敗時先重跑本命令，持續失敗才降級）或不可用時，才降級為「精確 `git add` + `git diff --cached --name-only` 核對 + 裸 `git commit`」（無 pathspec / `--only` / `-o` / `-a`），見 `.claude/rules/core/bash-tool-usage-rules.md` 規則七。**判準性拒絕不適用 fallback**（worktree 票面、where.files 未宣告、範圍外檔案、提交範圍自我驗證失敗）：這是命令在執行範圍保護，改走裸 commit 等於繞過；應停手回報 PM 以 set-where 補宣告或移除檔案。**守衛中止同屬判準性拒絕**（git 的 `reference-transaction` hook 中止 update-ref，輸出含 `ref updates aborted by hook`）：不得改走 fallback，原樣立即重跑也會再被擋；依輸出中的守衛訊息處置後重新提交，內容檢查命中時修正內容，合併閘門持有名額時等名額釋放。**提交前檢查擋下亦屬判準性拒絕**（見上方〈提交前檢查：hook 測試與 tracking_schema〉）：修正後重新提交，不得改走 fallback。輸入錯誤（ticket 不存在、`--worktree` 非 git 目錄）修正輸入後重跑本命令。拒絕訊息尾端的 `[NEXT]` 行即依此分類給出指示。本命令走隔離索引、全程不觸碰共用 index，是本框架消除「共用 index 被反覆吸入他票內容」風險的權威路徑，非 fallback 的替代品，不因方便而優先選 fallback。**並行度註記**：fallback 一旦選用即回到共用 index，`append-log`／`complete` 的隔離索引 CAS 可能已在同一視窗把 HEAD 往前推進，使 fallback 前已 `git add` 的 entry 相對新 HEAD 過期；裸 commit 前須先比對 `git show :<path>` 與 `git show HEAD:<path>`，判定過期則 `git restore --staged <path>` 後重新 add，見 `.claude/rules/core/bash-tool-usage-rules.md` 規則七「版本邊界（過期 index 快照）」。
 
 ### Exit code
 
 | 值 | 說明 |
 |----|------|
 | 0 | commit 成功，或檔案內容與 HEAD 相同（空 tree 短路，視為成功） |
-| 1 | ticket 不存在／`where.files` 未宣告寫入路徑／檔案超出宣告範圍／目標本身是 symlink 或其路徑解 symlink 後落在 repo 之外／`--worktree` 非合法 git 目錄或不屬本 repo 的 `git worktree list --porcelain`（`rev-parse` 或 `worktree list` 查詢失敗時同樣拒絕，保守一側）／提交前檢查未通過／提交失敗。symlink 與 worktree 歸屬拒絕屬判準性拒絕，不得改走 fallback，與 `track move-lines` 共用 `lib/write_scope.py` 同一判準 |
+| 1 | `-m` 任一段為空或僅空白／ticket 不存在／`where.files` 未宣告寫入路徑／檔案超出宣告範圍／目標本身是 symlink 或其路徑解 symlink 後落在 repo 之外／`--worktree` 非合法 git 目錄或不屬本 repo 的 `git worktree list --porcelain`（`rev-parse` 或 `worktree list` 查詢失敗時同樣拒絕，保守一側）／提交前檢查未通過／提交失敗。symlink 與 worktree 歸屬拒絕屬判準性拒絕，不得改走 fallback，與 `track move-lines` 共用 `lib/write_scope.py` 同一判準 |
 
 **提交成功時轉印守衛輸出**：`reference-transaction` hook 放行但寫了 stderr 時（提醒、守衛內部錯誤已放行、單支檢查例外已隔離），本命令在 `[OK] 已提交` 之後把全文轉印到 stderr，前置一行 `[track commit] reference-transaction 輸出：`，exit code 維持 0。hook 沒有輸出時不印這一行。看到守衛內部錯誤的訊息，代表該次提交的內容檢查沒有生效。
 

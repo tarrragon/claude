@@ -36,7 +36,7 @@ dry-run 在非主控方只印判定與「正式推送會被擋」，exit 1，不
    - 更新 `.claude/CHANGELOG.md`（腳本不產生條目，遠端內容即本地檔）
    - 更新 `.claude/VERSION` 為新版號，須數值上高於遠端 VERSION，且遠端不得已有 `v<版號>` tag；否則腳本 exit 1 拒絕推送
    - 例外：帶 `--clean` 且版號等於遠端時，視為同版號清理推送，只接受僅含刪除的內容，完成後把同名 tag 移到新 commit；遠端 tag 不指向遠端 main HEAD、或內容含新增或修改時 exit 1。移動 tag 以 force-with-lease 推送，屬 force push，依 CLAUDE.md〈常駐操作授權〉執行前須逐次取得用戶確認
-   - 推送前先跑 `python3 ./.claude/scripts/sync-claude-push.py --dry-run`，看〈--clean 刪除預覽〉段決定首次推送是否帶 `--clean`
+   - 推送前先跑 `uv run --no-project ./.claude/scripts/sync-claude-push.py --dry-run`，看〈--clean 刪除預覽〉段決定首次推送是否帶 `--clean`
    - dry-run 與正式推送在 clone 後都會比對 `.claude/sync-base.json` 的 base 與 canonical HEAD，不阻擋推送：
      - canonical 在上次同步後前進：印 `[WARNING]` 與前進的 commit 數。推送會以本地內容覆蓋同路徑檔案，把他方的修改蓋回，先 `/sync-pull` 收入再推送。
      - base 不在 canonical 歷史中：印 `[WARNING]`。
@@ -51,11 +51,11 @@ dry-run 在非主控方只印判定與「正式推送會被擋」，exit 1，不
 3. **執行推送腳本**（推送版號 = 本地 `.claude/VERSION`，腳本不遞增、不回寫）
    - 自動分析模式（推薦）：腳本自動分析 .claude/ 相關 commit 生成 commit 訊息（僅作訊息，與版號無關）
      ```bash
-     python3 ./.claude/scripts/sync-claude-push.py --expect-head <dry-run 印出的預覽 commit> --clean   # 或 --no-clean
+     uv run --no-project ./.claude/scripts/sync-claude-push.py --expect-head <dry-run 印出的預覽 commit> --clean   # 或 --no-clean
      ```
    - 手動訊息模式：用戶指定 commit 訊息（覆蓋自動生成）
      ```bash
-     python3 ./.claude/scripts/sync-claude-push.py "提交訊息" --expect-head <預覽 commit> --clean   # 或 --no-clean
+     uv run --no-project ./.claude/scripts/sync-claude-push.py "提交訊息" --expect-head <預覽 commit> --clean   # 或 --no-clean
      ```
    - `--expect-head`（選用，建議帶）：要推送的 commit 與 dry-run 預覽的 commit 不一致時，在 clone 前以 1 結束並列出差異 commit，避免查證後他方合入的內容一併推出
    - `--clean`／`--no-clean`：偵測到真孤兒（本地已刪除、遠端仍有）而兩者都沒帶時，推送前以 1 結束；要一併刪除遠端孤兒帶 `--clean`，只推送不刪除帶 `--no-clean`。沒有真孤兒時兩者都可省略

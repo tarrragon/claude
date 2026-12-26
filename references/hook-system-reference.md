@@ -333,6 +333,8 @@ uv run --quiet --script .claude/hooks/lsp-environment-check.py
 
 ## 撰寫紀律：掃描 / 路徑 / 執行事實
 
+> 寫阻擋閘門或樣式比對守衛的測試時，必測輸入見 `.claude/references/test-assertion-design-details.md`〈規則 E2 的必測輸入〉。
+
 > 來源：跨票收斂分析（同一天六張路徑處理與掃描相關 P0/P1 缺陷的共同根因整理）。局部修復已各自完成，本節是收斂結論的落地，避免下一個遍歷函式、路徑比較或執行事實推斷再度重現同一形態。
 
 ### 紀律一：掃描上限
@@ -525,6 +527,8 @@ uv run --quiet --script .claude/hooks/lsp-environment-check.py
 這個 Hook 系統確保專案始終維持最高的品質標準，是專案成功的重要基礎設施。
 
 ---
+
+**Last Updated**: 2026-12-25 | **Version**: 1.3.2 — 〈撰寫紀律：掃描 / 路徑 / 執行事實〉節首加一行路由，指向 `test-assertion-design-details.md`〈規則 E2 的必測輸入〉。
 
 **Last Updated**: 2026-08-22 | **Version**: 1.3.1 — 更正 1.3.0 引入的 LSP 環境檢查解譯器前綴：`lsp-environment-check.py` 檔頭為 `#!/usr/bin/env -S uv run --quiet --script` + `# /// script` PEP 723 區塊（`dependencies = ["pyyaml"]`），依 PC-148 判準應以 `uv run --quiet --script` 呼叫，非 `python3`。原誤用 `python3` 曾實測 exit=0 可執行，但查證該次成功來自這台機器的系統 python3（`/opt/homebrew/lib/python3.14/site-packages/`）剛好已安裝 pyyaml，非 hook 自帶依賴——換無此套件的環境會 `ModuleNotFoundError`（PC-124 / IMP-069 記載的同型問題）。教訓：單次執行成功不能作為依賴正確性的證據，需檢查 hook 檔頭宣告的執行方式。
 

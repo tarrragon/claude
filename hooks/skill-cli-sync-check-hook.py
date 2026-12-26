@@ -23,7 +23,7 @@ Skill CLI Sync-Check Hook - PostToolUse Bash Matcher
 
 偵測流程:
   1. 驗證 tool_name == "Bash" 且為 git commit 成功命令
-  2. git show --name-only HEAD 取本次 commit 的 file list
+  2. lib.git_utils.list_commit_files 取本次 commit 的 file list（含合併 commit）
   3. 依 SKILL_CLI_REGISTRY 逐一比對 src_prefix，找出有變更的 skill
   4. commit msg 詞元過濾：feat / refactor 觸發；fix / test / docs / chore 跳過
   5. meta 防護：
@@ -40,7 +40,6 @@ Skill CLI Sync-Check Hook - PostToolUse Bash Matcher
 
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -49,6 +48,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from lib.git_command_parse import match_git_commit
+from lib.git_utils import list_commit_files
 from lib import (
     setup_hook_logging,
     run_hook_safely,
@@ -167,30 +167,17 @@ def extract_commit_type(command: str) -> str:
     return ""
 
 
-def get_commit_files(project_root: Path, logger) -> List[str]:
+def get_commit_files(project_root: Path, logger) -> Optional[List[str]]:
     """
-    執行 git show --name-only HEAD 取得 commit file list。
+    取得 HEAD commit 的 file list（合併 commit 取相對第一親代者）。
 
     Returns:
-        list[str] - 檔案路徑（相對 repo root）；失敗時回傳空 list
+        list[str] - 檔案路徑（相對 repo root）；git 失敗時回傳 None
     """
-    try:
-        result = subprocess.run(
-            ["git", "show", "--name-only", "-z", "--pretty=format:", "HEAD"],
-            cwd=str(project_root),
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if result.returncode != 0:
-            logger.debug("git show 非零退出: %s", result.stderr.strip())
-            return []
-        # -z：以 NUL 分隔原始路徑，不受 quotepath 加引號/跳脫影響
-        files = [path for path in result.stdout.split("\0") if path]
-        return files
-    except Exception as e:
-        logger.warning("取得 commit file list 失敗: %s", e)
-        return []
+    files = list_commit_files(project_root)
+    if files is None:
+        logger.warning("取得 commit file list 失敗（git show HEAD, root=%s）", project_root)
+    return files
 
 
 def find_skill_src_changes(files: List[str]) -> Dict[str, List[str]]:

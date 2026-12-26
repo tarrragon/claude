@@ -20,6 +20,7 @@ if __name__ == "__main__":
 
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import logging
@@ -41,7 +42,9 @@ from ticket_system.lib.git_ops import (
     FAILURE_HOOK_REJECTED,
     AppendSpec,
     commit_files_isolated,
+    relay_guard_stderr,
 )
+from ticket_system.lib.git_utils import commit_files_isolated_with_retry
 from ticket_system.lib.messages import ErrorMessages, format_error
 from ticket_system.lib.write_scope import (
     out_of_scope_files as _out_of_scope_files,
@@ -84,6 +87,12 @@ GUARD_RELAY_HEADER = "[track commit] reference-transaction 輸出："
 ENVIRONMENT_FAILURE_GUIDANCE = (
     "[NEXT] 此為環境性失敗；請先重跑本命令（index.lock／HEAD 競爭通常重跑即成功），"
     "持續失敗才走規則七 fallback。"
+)
+
+FAILURE_WORKTREE_CHANGED = "worktree_changed"
+WORKTREE_CHANGED_GUIDANCE = (
+    "[NEXT] 重試前的提交前檢查不涵蓋改後內容；請重跑本命令（會重新檢查），"
+    "不得改走 fallback（裸 git commit）。"
 )
 
 _ENVIRONMENT_KINDS = frozenset({FAILURE_CAS, FAILURE_GIT_STEP})
@@ -454,11 +463,60 @@ def _pre_commit_blocks(files: List[str], repo_root: str) -> List[str]:
     return [b for b in blocks if b]
 
 
-def _relay_guard_stderr(guard_stderr: str) -> None:
-    """提交成功時把 reference-transaction 的 stderr 全文轉印；無輸出時不印標頭。"""
-    if not guard_stderr.strip():
-        return
-    sys.stderr.write(f"{GUARD_RELAY_HEADER}\n{guard_stderr.rstrip()}\n")
+def _relay_guard_stderr(result: Dict[str, object]) -> None:
+    """以 track commit 的標頭轉印守衛輸出。"""
+    relay_guard_stderr(result, GUARD_RELAY_HEADER)
+
+
+def _join_message_parts(raw: "str | List[str]") -> Optional[str]:
+    """依 git 慣例以空行合併多個 -m；字串視為單段。任一段空白時回傳 None。"""
+    parts = [raw] if isinstance(raw, str) else raw
+    if any(not part.strip() for part in parts):
+        return None
+    return "\n\n".join(parts)
+
+
+def _file_fingerprint(path: str) -> Tuple[bool, str]:
+    """回傳 ``(是否為符號連結, 內容指紋)``；不存在或讀不到以錯誤類別名表示。"""
+    is_link = os.path.islink(path)
+    try:
+        if is_link:
+            return is_link, os.readlink(path)
+        with open(path, "rb") as fh:
+            return is_link, hashlib.sha256(fh.read()).hexdigest()
+    except OSError as exc:
+        return is_link, type(exc).__name__
+
+
+def _commit_if_unchanged(paths: List[str], repo_root: str) -> Callable[..., Dict[str, object]]:
+    """包住 ``commit_files_isolated``：第二次以後的嘗試先核對 ``paths`` 未變。
+
+    提交前三項檢查只涵蓋呼叫本函式當下的內容，而每次嘗試都重讀工作區；重試期間
+    被改即回傳不可重試的失敗（訊息不含鎖或 CAS 字樣），由呼叫端要求重跑。
+    """
+
+    def snapshot() -> Dict[str, Tuple[bool, str]]:
+        return {p: _file_fingerprint(os.path.join(repo_root, p)) for p in paths}
+
+    checked = snapshot()
+    attempted = False
+
+    def commit(*args, **kwargs) -> Dict[str, object]:
+        nonlocal attempted
+        if attempted:
+            current = snapshot()
+            changed = [p for p in paths if current[p] != checked[p]]
+            if changed:
+                return {
+                    "status": "failed",
+                    "commit_sha": None,
+                    "failure_kind": FAILURE_WORKTREE_CHANGED,
+                    "error": "工作區在重試期間被改，未提交：" + ", ".join(changed),
+                }
+        attempted = True
+        return commit_files_isolated(*args, **kwargs)
+
+    return commit
 
 
 def execute_commit(args: argparse.Namespace, version: str) -> int:
@@ -467,8 +525,14 @@ def execute_commit(args: argparse.Namespace, version: str) -> int:
 
     Returns:
         0：commit 成功或空 tree 短路（視為成功，無需提交）
-        1：ticket 不存在 / where.files 未宣告 / 檔案超出宣告範圍 / 提交失敗
+        1：-m 任一段空白 / ticket 不存在 / where.files 未宣告 / 檔案超出宣告範圍 /
+           提交失敗
     """
+    joined_message = _join_message_parts(args.message)
+    if joined_message is None:
+        print("[ERROR] -m 訊息為空或僅空白，拒絕提交")
+        return 1
+
     ticket = load_ticket(version, args.ticket_id)
     if not ticket:
         print(format_error(ErrorMessages.TICKET_NOT_FOUND, ticket_id=args.ticket_id))
@@ -604,18 +668,25 @@ def execute_commit(args: argparse.Namespace, version: str) -> int:
               + "\n" + GATE_REJECTION_GUIDANCE)
         return 1
 
-    message, attribution_warning = apply_attribution(args.message, repo_root)
+    message, attribution_warning = apply_attribution(joined_message, repo_root)
     if attribution_warning:
         print(attribution_warning)
-    result = commit_files_isolated(
-        normalized_input, message, cwd=repo_root, append_lines=append_lines or None
+    result = commit_files_isolated_with_retry(
+        _commit_if_unchanged(normalized_input, repo_root),
+        normalized_input,
+        message,
+        args.ticket_id,
+        repo_root,
+        log_path=str(get_ticket_path(version, args.ticket_id)),
+        append_lines=append_lines or None,
+        relay_header=None,
     )
     status = result["status"]
     if status == "committed":
         print(f"[OK] 已提交 {result['commit_sha']}")
         for p in list(normalized_input) + list(append_lines):
             print(f"  - {p}")
-        _relay_guard_stderr(result.get("guard_stderr") or "")
+        _relay_guard_stderr(result)
         return 0
     if status == "empty":
         # 3-H 案 3：主倉庫 cwd 對 linked worktree 內的變更零感知，未帶
@@ -634,6 +705,8 @@ def execute_commit(args: argparse.Namespace, version: str) -> int:
     failure_kind = result.get("failure_kind")
     if failure_kind == FAILURE_HOOK_REJECTED:
         print(HOOK_REJECTION_GUIDANCE)
+    elif failure_kind == FAILURE_WORKTREE_CHANGED:
+        print(WORKTREE_CHANGED_GUIDANCE)
     elif classify_failure(failure_kind) == FAILURE_CRITERIA:
         print(CRITERIA_REJECTION_GUIDANCE)
     else:
@@ -653,7 +726,8 @@ def register_commit_command(subparsers: "argparse._SubParsersAction") -> None:
         "--message",
         dest="message",
         required=True,
-        help="commit message",
+        action="append",
+        help="commit message；可重複給，各段以一個空行相接",
     )
     p_commit.add_argument(
         "--worktree",

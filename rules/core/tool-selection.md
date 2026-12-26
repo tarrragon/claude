@@ -32,7 +32,7 @@
 
 **放寬範圍**：subagent 寫 checkout 外與非受管路徑（scratchpad、暫存目錄、不受任何守衛管的檔）時，可用 Bash 改檔。主線程不適用此放寬。
 
-**受管路徑維持 Edit / Write**：`.claude/**`、`docs/**`、ticket md、產品碼（`lib/`、`test/`、`src/`）仍用 Edit / Write。理由是守衛覆蓋，不是正確率：內容守衛只掛在 Edit / Write，Bash 寫入要到 commit 層才被檢查（檔案已落地），部分守衛完全沒有 Bash 對應；路徑層另有 Bash 守衛直接 deny。
+**受管路徑維持 Edit / Write**：`.claude/**`、`docs/**`、ticket md、產品碼（`lib/`、`test/`、`src/`）仍用 Edit / Write。理由是守衛覆蓋，不是正確率：內容守衛只掛在 Edit / Write，Bash 寫入要到 commit 層才被檢查（檔案已落地），部分守衛完全沒有 Bash 對應；路徑層另有 Bash 守衛直接 deny。以 Bash 寫 `docs/**` 等受管文件，代理人由守衛擋下，主線程只警告。
 
 **Bash 改檔寫法條件（放寬範圍內，三項全守）**：
 
@@ -82,4 +82,4 @@
 
 ---
 
-**Last Updated**: 2026-11-25 | **Version**: 1.4.0（版本歷史：`.claude/references/auto-load-version-history.md`）
+**Last Updated**: 2026-12-25 | **Version**: 1.5.0（版本歷史：`.claude/references/auto-load-version-history.md`）

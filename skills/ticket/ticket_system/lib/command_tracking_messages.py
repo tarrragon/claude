@@ -271,6 +271,11 @@ class AuditVersionMessages:
     ORPHAN_PARENT_SPAWNED = "  父票 spawned_tickets 現有內容: {spawned_tickets}"
     ORPHAN_SUGGESTION = "  建議: ticket track add-spawned {parent_id} {child_id}"
 
+    # 殘留 blocked 項目格式
+    SECTION_STALE_BLOCKED = "[殘留 blocked] 發現以下 Ticket 的前驅皆已結案，status 仍為 blocked："
+    STALE_BLOCKED_ITEM = "[殘留 blocked] {ticket_id} / blockedBy: {blocked_by}"
+    STALE_BLOCKED_FILE = "  檔案: {file_path}"
+
     # 不一致項目格式
     MISMATCH_ITEM = "[不一致] {ticket_id}"
     MISMATCH_DIR_VERSION = "  目錄版本: {version}（source of truth）"

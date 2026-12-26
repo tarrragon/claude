@@ -164,4 +164,4 @@ B⁗ 與 B⁵ 測的都是一段文字被讀成什麼，而**有一種缺陷小�
 
 ## 走完之後
 
-探針跑完、歸因完成、處置寫進稿件之後，這一輪的探針部分就結束了，回 `round-2-cadence.md` 接這一輪的其餘 frame。整輪的 finding 怎麼整合、修法怎麼驗收，在 `integrating-findings.md`；這一輪要不要有下一輪，在 `planning-and-stopping.md`〈Round N 規劃判讀〉——**那個判斷不在本檔做**，本檔只負責探針這一段。
+探針跑完、歸因完成、每份回報的處置記進這一輪的 finding 清單之後，這一輪的探針部分就結束了。處置跟其他 frame 的 finding 一起照 `integrating-findings.md` 的工作流整合之後才寫進稿件：審查對象是規則類文件時，`planning-and-stopping.md`〈設計稽核〉排在照 finding 修之前，主 session 先把處置寫進稿件的話，稽核走到停點時，這一輪的修法已經在稿件裡，使用者在停點決定方向之前，主 session 就先照 finding 修了。探針部分結束之後，回 `round-2-cadence.md` 接這一輪的其餘 frame。整輪的 finding 怎麼整合、修法怎麼驗收，在 `integrating-findings.md`；這一輪要不要有下一輪，在 `planning-and-stopping.md`〈Round N 規劃判讀〉——**那個判斷不在本檔做**，本檔只負責探針這一段。

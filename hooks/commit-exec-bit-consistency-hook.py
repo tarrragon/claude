@@ -11,9 +11,11 @@
     - 無 shebang 卻 index mode 100755 -> 提示應 -x
     提示受眾含模型，走 additionalContext，不阻擋（exit 0）。
 
-判準：一律呼叫 lib/executable_bits.is_shebang_bytes，不另寫判準。index mode 與
-物件 ID 取自 `git ls-files -s`，staged 內容以一次 `git cat-file --batch` 全部讀出，
-git 子程序數不隨 staged 檔數增加（逐檔啟動在 Windows 上會超過 hook 逾時）。
+判準：一律呼叫 lib/executable_bits.is_shebang_bytes，不另寫判準。index mode、
+物件 ID 與路徑取自一次 `git diff --cached --raw`，路徑只作顯示、不傳回給 git
+（不受命令列上限、cwd 子目錄與 pathspec 語法影響）。staged 內容以一次
+`git cat-file --batch` 串流讀出，每筆只保留開頭。git 子程序數與引數長度不隨
+staged 檔數增加（逐檔啟動在 Windows 上會超過 hook 逾時）。
 
 失敗語意：任何內部例外 -> 寫日誌 + stderr 一行，exit 0（放行，失敗可見）。
 """
@@ -24,8 +26,9 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 from pathlib import Path
-from typing import List, Optional
+from typing import IO, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -43,6 +46,10 @@ HOOK_NAME = "commit-exec-bit-consistency-hook"
 EXIT_SUCCESS = 0
 MODE_PLAIN = "100644"
 MODE_EXEC = "100755"
+# is_shebang_bytes 只看開頭兩個位元組
+BLOB_HEAD_BYTES = 2
+DRAIN_CHUNK_BYTES = 1024 * 1024
+CAT_FILE_TIMEOUT_SECONDS = 10
 GIT_COMMIT_PATTERN = re.compile(r"(?:^|[;&|(]\s*)git(?:\s+-C\s+(?:\"[^\"]*\"|'[^']*'|\S+))*\s+commit\b")
 
 
@@ -50,11 +57,12 @@ def is_git_commit_command(command: str) -> bool:
     return bool(GIT_COMMIT_PATTERN.search(command))
 
 
-def _git(cwd: str, *args: str, stdin: Optional[bytes] = None) -> bytes:
-    result = subprocess.run(
-        ["git", "--no-optional-locks", "-C", cwd, *args],
-        input=stdin, capture_output=True, timeout=10,
-    )
+def _git_argv(cwd: str, *args: str) -> List[str]:
+    return ["git", "--no-optional-locks", "-C", cwd, *args]
+
+
+def _git(cwd: str, *args: str) -> bytes:
+    result = subprocess.run(_git_argv(cwd, *args), capture_output=True, timeout=10)
     if result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} rc={result.returncode}: {result.stderr.decode(errors='replace')}")
     return result.stdout
@@ -77,54 +85,111 @@ def _resolve_cwd(command: str, base_dir: str, logger) -> Optional[str]:
     return base_dir
 
 
-def _read_blobs(cwd: str, object_ids: List[str]) -> List[bytes]:
-    """以一次 `git cat-file --batch` 依序讀出 blob；輸出與請求不符即拋 RuntimeError。"""
+def _write_object_ids(stream: IO[bytes], object_ids: List[str]) -> None:
+    try:
+        stream.write("".join(f"{oid}\n" for oid in object_ids).encode("ascii"))
+        stream.close()
+    except OSError:
+        # git 提前結束（含逾時被終止）；失敗由讀取端以輸出不足回報
+        pass
+
+
+def _read_one_head(stream: IO[bytes]) -> Optional[bytes]:
+    """讀一筆 "<oid> blob <size>\\n<內容>\\n"，回傳內容開頭；格式不符回 None。"""
+    header = stream.readline().split()
+    if len(header) != 3 or header[1] != b"blob":
+        return None
+    size = int(header[2])
+    head = stream.read(min(size, BLOB_HEAD_BYTES))
+    remaining = size - len(head)
+    while remaining > 0:
+        chunk = stream.read(min(remaining, DRAIN_CHUNK_BYTES))
+        if not chunk:
+            return None
+        remaining -= len(chunk)
+    return head if stream.read(1) == b"\n" else None
+
+
+def _read_heads(stream: IO[bytes], total: int) -> List[bytes]:
+    heads: List[bytes] = []
+    for number in range(1, total + 1):
+        head = _read_one_head(stream)
+        if head is None:
+            raise RuntimeError(f"git cat-file --batch 輸出不符（第 {number} 筆，共 {total} 筆）")
+        heads.append(head)
+    return heads
+
+
+def _read_blob_heads(cwd: str, object_ids: List[str]) -> List[bytes]:
+    """以一次 `git cat-file --batch` 依序讀出各 blob 的開頭。
+
+    寫入放在另一個執行緒，避免兩端管線互相塞滿。逾時拋 TimeoutExpired，
+    輸出與請求不符或結束碼非 0 拋 RuntimeError；訊息不含 staged 路徑。
+    """
     if not object_ids:
         return []
-    request = "".join(f"{oid}\n" for oid in object_ids).encode("ascii")
-    output = _git(cwd, "cat-file", "--batch", stdin=request)
-    blobs: List[bytes] = []
-    pos = 0
-    for oid in object_ids:
-        # 每筆格式："<oid> blob <size>\n<內容>\n"
-        header_end = output.find(b"\n", pos)
-        header = output[pos:header_end].split() if header_end >= 0 else []
-        if len(header) != 3 or header[1] != b"blob":
-            raise RuntimeError(f"git cat-file --batch 輸出筆數不符或缺物件: {oid}")
-        start = header_end + 1
-        end = start + int(header[2])
-        if output[end:end + 1] != b"\n":
-            raise RuntimeError(f"git cat-file --batch 內容長度不符: {oid}")
-        blobs.append(output[start:end])
-        pos = end + 1
-    return blobs
+    argv = _git_argv(cwd, "cat-file", "--batch", "--buffer")
+    process = subprocess.Popen(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    expired = threading.Event()
+
+    def expire() -> None:
+        expired.set()
+        process.kill()
+
+    timer = threading.Timer(CAT_FILE_TIMEOUT_SECONDS, expire)
+    writer = threading.Thread(target=_write_object_ids, args=(process.stdin, object_ids), daemon=True)
+    try:
+        timer.start()
+        writer.start()
+        heads = _read_heads(process.stdout, len(object_ids))
+        returncode = process.wait()
+        if returncode != 0:
+            raise RuntimeError(f"git cat-file --batch rc={returncode}")
+        return heads
+    except RuntimeError:
+        # 逾時終止子程序造成的輸出不足，回報為逾時
+        if expired.is_set():
+            raise subprocess.TimeoutExpired(argv, CAT_FILE_TIMEOUT_SECONDS) from None
+        raise
+    finally:
+        timer.cancel()
+        process.kill()
+        writer.join()
+        process.stdout.close()
+        process.wait()
+
+
+def _staged_targets(cwd: str, logger) -> List[Tuple[str, str, str]]:
+    """回傳本次新增／修改的一般檔 (路徑, index mode, 物件 ID)。"""
+    raw = _git(cwd, "diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=AM", "-z")
+    # -z 格式為「":<舊 mode> <新 mode> <舊 ID> <新 ID> <狀態>"、路徑」成對出現
+    fields = raw.split(b"\0")
+    targets: List[Tuple[str, str, str]] = []
+    for meta, raw_name in zip(fields[::2], fields[1::2]):
+        _, mode, _, object_id = meta.decode("ascii").split()[:4]
+        # 符號連結、子模組等不屬判定對象
+        if mode not in (MODE_PLAIN, MODE_EXEC):
+            continue
+        try:
+            name = raw_name.decode("utf-8")
+        except UnicodeDecodeError:
+            logger.debug("檔名非 UTF-8，略過: %r", raw_name)
+            continue
+        targets.append((name, mode, object_id))
+    return targets
 
 
 def evaluate_staged(cwd: str, logger) -> Optional[str]:
     """回傳提示文字；staged 檔全部一致回傳 None。"""
-    raw = _git(cwd, "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=AM", "-z")
-    paths = [p for p in raw.decode("utf-8", errors="replace").split("\0") if p]
-    if not paths:
-        return None
-    index = {}
-    entries = _git(cwd, "ls-files", "-s", "-z", "--", *paths).decode("utf-8", errors="replace")
-    for entry in entries.split("\0"):
-        if not entry:
-            continue
-        meta, _, name = entry.partition("\t")
-        mode, object_id = meta.split()[:2]
-        index[name] = (mode, object_id)
-    # 符號連結、子模組等不屬判定對象
-    targets = [
-        (name, *index[name]) for name in paths
-        if name in index and index[name][0] in (MODE_PLAIN, MODE_EXEC)
-    ]
-    blobs = _read_blobs(cwd, [object_id for _, _, object_id in targets])
-    logger.info("批次讀取 staged blob: %d 個（單次 git cat-file --batch）", len(blobs))
+    targets = _staged_targets(cwd, logger)
+    heads = _read_blob_heads(cwd, [object_id for _, _, object_id in targets])
+    logger.info("批次讀取 staged blob 開頭: %d 個（git diff --raw + 單次 git cat-file --batch）", len(heads))
     need_exec: List[str] = []
     need_plain: List[str] = []
-    for (name, mode, _), blob in zip(targets, blobs):
-        shebang = is_shebang_bytes(blob)
+    for (name, mode, _), head in zip(targets, heads):
+        shebang = is_shebang_bytes(head)
         if shebang and mode == MODE_PLAIN:
             need_exec.append(name)
         elif not shebang and mode == MODE_EXEC:

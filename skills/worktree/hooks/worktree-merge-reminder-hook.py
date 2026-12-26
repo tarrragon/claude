@@ -417,9 +417,8 @@ def main() -> int:
                 # 先前建議直接 `remove --force`，但 dirty worktree
                 # 必然被 worktree-remove-deliverable-check-hook 的 Guard C 阻擋
                 # （--force 不繞過該檢查），與本行建議互斥。改為導向「commit
-                # 後 merge 再 remove」；--force 僅在確認可捨棄變更並清除後才
-                # 有意義（因為那之後 working tree 已 clean，remove 本不需要
-                # --force，故不建議捨棄路徑再加 --force）。
+                # 後 merge 再 remove」；不列捨棄命令：本提醒掃描全部
+                # worktree、不分持有者，照做會遺失他線未提交的工作。
                 lines.append("  建議（擇一）：")
                 lines.append("    1. 保留變更並落地 main：")
                 # 規則七：精確 add → 核對 index → 裸 commit（禁 pathspec 提交）；
@@ -428,9 +427,7 @@ def main() -> int:
                 lines.append(f"         git -C {wt_path} diff --cached --name-only   # 確認只含目標檔")
                 lines.append(f'         git -C {wt_path} commit -m "<message>"')
                 lines.append(f"         {merge_command(branch, logger)}")
-                lines.append("    2. 確認變更確為可捨棄後清除：")
-                lines.append(f"         git -C {wt_path} restore .   # 還原已追蹤檔案的未提交修改")
-                lines.append(f"         git -C {wt_path} clean -fd .   # 清除未追蹤檔案與目錄")
+                lines.append("    2. 不是你建立或派發的 worktree：停手，回報主控或該票的執行者。這些內容可能屬於其他 session，不要還原或刪除。")
                 lines.append("  驗證（處理後執行，確認已 clean 才可 remove）：")
                 lines.append(f"    git -C {wt_path} status --porcelain   # 無輸出即代表 clean")
                 lines.append(

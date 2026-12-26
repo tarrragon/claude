@@ -5,6 +5,7 @@ SSOT 解析規則與豁免範圍定義於 docs/spec/uc-numbering-convention.md �
 避免各自實作導致規則漂移。
 """
 
+import functools
 import hashlib
 import json
 import os
@@ -389,16 +390,46 @@ def _strip_worktree_prefix(rel: str) -> str:
     return tail if sep and tail else rel
 
 
+@functools.lru_cache(maxsize=None)
+def _checkout_root_of(directory: str) -> str | None:
+    """自 directory 向上找第一個含 `.git`（目錄或檔案）的目錄，找不到回 None。"""
+    current = Path(directory)
+    for candidate in (current, *current.parents):
+        if (candidate / ".git").exists():
+            return str(candidate)
+    return None
+
+
+@functools.lru_cache(maxsize=None)
+def _is_same_repo(first: str, second: str) -> bool:
+    """兩個 checkout 根是否共用同一個 git common dir。"""
+    # 函式內匯入：file_locator 頂層依賴 yaml，而匯入本模組的 hook 可能在沒有 yaml 的環境執行
+    from doc_system.core.file_locator import _git_common_dir
+
+    common = _git_common_dir(first, ignore_git_env=True)
+    return common is not None and common == _git_common_dir(second, ignore_git_env=True)
+
+
 def find_worktree_root(file_path: str, project_root: str) -> str | None:
-    """file_path 位於 `<project_root>/.claude/worktrees/<name>/` 下時回傳該 worktree 根，否則 None。"""
-    rel = os.path.relpath(os.path.realpath(file_path), os.path.realpath(project_root))
-    rel = rel.replace(os.sep, "/")
-    if not rel.startswith(CLAUDE_WORKTREES_DIR):
+    """回傳 file_path 所屬、且與 project_root 所在 checkout 不同的 worktree 根，否則 None。
+
+    先比 `<project_root>/.claude/worktrees/<name>/` 前綴；不成立時以 git 結構判定：
+    檔案與 project_root 分屬同一 repo 的不同 checkout 時，回傳檔案的 checkout 根。
+    """
+    real_file = os.path.realpath(file_path)
+    real_project = os.path.realpath(project_root)
+    rel = os.path.relpath(real_file, real_project).replace(os.sep, "/")
+    if rel.startswith(CLAUDE_WORKTREES_DIR):
+        name, sep, tail = rel[len(CLAUDE_WORKTREES_DIR):].partition("/")
+        if name and sep and tail:
+            return str(Path(project_root) / CLAUDE_WORKTREES_DIR / name)
+
+    file_checkout = _checkout_root_of(os.path.dirname(real_file))
+    # 比 project_root 的 checkout 根而非 project_root：專案位於 repo 子目錄時兩者不同
+    project_checkout = _checkout_root_of(real_project)
+    if not file_checkout or not project_checkout or file_checkout == project_checkout:
         return None
-    name, sep, tail = rel[len(CLAUDE_WORKTREES_DIR):].partition("/")
-    if not (name and sep and tail):
-        return None
-    return str(Path(project_root) / CLAUDE_WORKTREES_DIR / name)
+    return file_checkout if _is_same_repo(file_checkout, project_checkout) else None
 
 
 def _is_within(abs_path: str, root: str) -> bool:

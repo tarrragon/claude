@@ -6,10 +6,12 @@
 向使用者拋出 traceback（可觀測性規則 4：異常須對使用者可見且不 crash）。
 """
 
+import os
 import re
 import shutil
 import subprocess
 import sys
+from typing import Mapping
 
 # 框架 canonical repo（所有 consumer 專案的 issue 集中於此）。
 # 注意：gh `--repo` 需 OWNER/REPO 格式，不含 .git 後綴；帶 .git 會觸發
@@ -22,6 +24,13 @@ EXIT_DEGRADED = 3
 # 三種合法 issue ref 形態：owner/repo#N、#N、純 N
 _REF_WITH_REPO_RE = re.compile(r"^(?P<repo>[^/#\s]+/[^/#\s]+)#(?P<num>\d+)$")
 _REF_WITH_HASH_RE = re.compile(r"^#(?P<num>\d+)$")
+
+# Git Bash 把以 / 開頭的參數改寫成 Git 安裝目錄下的路徑（tarrragon/claude#184）
+_MSYS_REWRITTEN_RE = re.compile(
+    r"^(?:--[A-Za-z-]+=)?[A-Za-z]:/(?:[^:]*/)?git/", re.IGNORECASE
+)
+# 值本來就是路徑的選項，不比對
+_PATH_OPTIONS = ("--content-file", "--sections-file", "--todolist", "--state")
 
 
 def normalize_issue_ref(ref: str, expected_repo: str = FRAMEWORK_REPO) -> str:
@@ -87,11 +96,40 @@ def check_gh_authenticated() -> bool:
         return False
 
 
-def preflight() -> int:
-    """執行 gh 可用性與認證前置檢查。
+def find_msys_rewritten_args(argv: list, environ: Mapping[str, str]) -> list:
+    """回傳 argv 中疑似被 Git Bash 路徑轉換改寫的參數。
 
-    回傳 0 代表可繼續；非零代表已降級（呼叫端應直接回傳此值）。
+    只在 Git Bash（MSYSTEM 有值）且未設 MSYS_NO_PATHCONV 時比對。
     """
+    if not environ.get("MSYSTEM") or "MSYS_NO_PATHCONV" in environ:
+        return []
+
+    rewritten = []
+    is_path_value = False
+    for arg in argv:
+        if is_path_value:
+            is_path_value = False
+        elif arg in _PATH_OPTIONS:
+            is_path_value = True
+        elif arg.split("=", 1)[0] not in _PATH_OPTIONS and _MSYS_REWRITTEN_RE.match(arg):
+            rewritten.append(arg)
+    return rewritten
+
+
+def preflight() -> int:
+    """執行參數改寫、gh 可用性與認證前置檢查。
+
+    回傳 0 代表可繼續；非零代表拒絕或降級（呼叫端應直接回傳此值）。
+    """
+    rewritten = find_msys_rewritten_args(sys.argv[1:], os.environ)
+    if rewritten:
+        for arg in rewritten:
+            sys.stderr.write(f"[framework-issue] 被改寫的參數：{arg}\n")
+        sys.stderr.write(
+            "[framework-issue] Git Bash 把以 / 開頭的文字改寫成 Windows 路徑，未送出。"
+            "在命令前加 MSYS_NO_PATHCONV=1 重跑\n"
+        )
+        return 1
     if not check_gh_available():
         return emit_degraded(
             "gh CLI 未安裝",

@@ -14,8 +14,12 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
 
 HOOKS_DIR = Path(__file__).resolve().parent.parent
 CONFIG_DIR = HOOKS_DIR.parent / "config"
@@ -449,3 +453,112 @@ def test_override_without_pyyaml_falls_back(tmp_path, monkeypatch):
     merged, errors = merge_project_overrides(DART, tmp_path)
     assert merged is DART
     assert len(errors) == 1 and "pyyaml" in errors[0]
+
+
+# ---------- 專案外且不屬任何 checkout 的檔不檢查（3.11.0-W1-811） ----------
+
+_VIOLATING_PY = 'msg = "登入失敗，請重試"\ntime.sleep(30)\n'
+_BLOCKED, _PASSED = 2, 0
+
+
+def _git(*args) -> None:
+    subprocess.run(["git", *args], check=True, capture_output=True)
+
+
+def _init_repo(root: Path) -> Path:
+    root.mkdir(parents=True)
+    _git("init", "-q", str(root))
+    _git("-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t",
+         "commit", "-q", "--allow-empty", "-m", "init")
+    return root
+
+
+def _write_exit(project: Path, file_path) -> int:
+    payload = {"tool_name": "Write",
+               "tool_input": {"file_path": str(file_path), "content": _VIOLATING_PY}}
+    return _run_main(payload, env=_project_env(project))
+
+
+@pytest.fixture
+def layout(tmp_path_factory):
+    """非 git 專案目錄與其外的暫存區。
+
+    不用 tmp_path：其目錄名以 test_ 開頭，命中 python profile 的測試檔排除樣式。
+    """
+    base = tmp_path_factory.mktemp("w811")
+    project, outside = base / "project", base / "scratch"
+    (project / "app").mkdir(parents=True)
+    outside.mkdir()
+    (project / "app" / "real.py").write_text("x = None\n", encoding="utf-8")
+    return project, outside
+
+
+def test_outside_checkout_file_not_checked_and_logged(layout, monkeypatch):
+    project, outside = layout
+    logger = MagicMock()
+    monkeypatch.setattr(_engine, "setup_hook_logging", lambda name: logger)
+    target = outside / "analysis.py"
+    assert _write_exit(project, target) == _PASSED
+    logger.info.assert_any_call("outside_checkout file=%s", str(target))
+
+
+def test_project_file_still_checked(layout):
+    project, _ = layout
+    assert _write_exit(project, project / "app" / "real.py") == _BLOCKED
+
+
+def test_linked_worktree_file_still_checked(layout):
+    project, outside = layout
+    repo = _init_repo(outside / "repo")
+    _git("-C", str(repo), "worktree", "add", "-q", str(outside / "linked"))
+    assert _write_exit(project, outside / "linked" / "app.py") == _BLOCKED
+
+
+def test_separate_repo_in_scratch_still_checked(layout):
+    project, outside = layout
+    assert _write_exit(project, _init_repo(outside / "other") / "app.py") == _BLOCKED
+
+
+@pytest.mark.parametrize("link, target", [
+    ("sym_file.py", "app/real.py"),
+    ("sym_dangling.py", "app/absent.py"),
+    ("sym_dir", "app"),
+])
+def test_symlink_into_project_still_checked(layout, link, target):
+    project, outside = layout
+    os.symlink(project / target, outside / link)
+    path = outside / link / "new.py" if link == "sym_dir" else outside / link
+    assert _write_exit(project, path) == _BLOCKED
+
+
+def test_symlink_in_project_pointing_outside_still_checked(layout):
+    project, outside = layout
+    os.symlink(outside / "elsewhere.py", project / "app" / "sym_out.py")
+    assert _write_exit(project, project / "app" / "sym_out.py") == _BLOCKED
+
+
+def test_hardlink_to_project_file_still_checked(layout):
+    project, outside = layout
+    os.link(project / "app" / "real.py", outside / "hard.py")
+    assert _write_exit(project, outside / "hard.py") == _BLOCKED
+
+
+def test_case_variant_of_project_path_still_checked(layout):
+    project, _ = layout
+    variant = project.parent / project.name.upper() / "app" / "new.py"
+    if not variant.parent.is_dir():
+        pytest.skip("檔案系統區分大小寫，大小寫不同即為不同路徑")
+    assert _write_exit(project, variant) == _BLOCKED
+
+
+def test_judgement_failure_checks_as_before_and_warns(layout, monkeypatch):
+    project, outside = layout
+    logger = MagicMock()
+    monkeypatch.setattr(_engine, "setup_hook_logging", lambda name: logger)
+
+    def _boom(path, project_root):
+        raise OSError("boom")
+
+    monkeypatch.setattr(_engine, "is_outside_checkouts", _boom)
+    assert _write_exit(project, outside / "analysis.py") == _BLOCKED
+    assert any("outside_checkout" in str(c.args[0]) for c in logger.warning.call_args_list)

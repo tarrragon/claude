@@ -16,11 +16,11 @@ pending → claim → in_progress → complete → completed
 |------|---------|
 | pending | claim |
 | in_progress | complete, release |
-| completed | 就地修正（不變更狀態）或建立修正子 Ticket |
+| completed | 就地修正（不變更狀態）或建立修正子 Ticket；合併失敗或誤結案時 restore |
 | blocked | claim（重新認領） |
 
-> **completed 修正規則**：completed 狀態不可回退為 in_progress（歷史完整性）。
-> 修正走「完成後發現」流程：`.claude/pm-rules/execution-discovery-rules.md` 3.5-B 層。
+> **completed 修正規則**：completed 預設不回退；只有 complete 之後合併失敗或誤結案時，以 `ticket track restore <id> --reason <理由>` 退回 in_progress。
+> 完成後才發現的新問題仍走「完成後發現」流程：`.claude/pm-rules/execution-discovery-rules.md` 3.5-B 層。
 
 ---
 
@@ -412,7 +412,7 @@ $ ticket track claim {ticket_id} --verify   # 須 opt-in
 | 禁止 | 原因 |
 |------|------|
 | 子未完成時強制 complete 父 | 父責任尚未由子履行，違反任務鏈哲學 |
-| 將父回退為 pending 等待子 | completed 不可回退（lifecycle 規則）；但父未 complete 時保持 in_progress 本身就是等待 |
+| 將父回退為 pending 等待子 | completed 只能退回 in_progress，且限合併失敗或誤結案；但父未 complete 時保持 in_progress 本身就是等待 |
 | 以「只是個 ANA 分析完成了就 complete」為由越過 | ANA 父的責任是「分析結論被解決」，不是「分析報告寫完」 |
 
 ### CLI 層強制

@@ -93,6 +93,10 @@ def test_no_evidence_and_no_literal_blocks(logger):
     )
     assert should_block is True
     assert FAILURE in msg and TRIGGER in msg
+    assert (
+        "；本票宣告行為不變時，改為同一組輸入（至少含一個會觸發判定的輸入）跑修改前後版本、"
+        "輸出相同的對照，並附修改後版本的檔案路徑與 git hash-object 值" in msg
+    )
 
 
 # ---------- 2. 已存在證據的寫法 ----------

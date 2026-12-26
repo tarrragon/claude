@@ -38,7 +38,7 @@ def run(snap, suites, paths, rc=0, out="", capsys=None):
         calls.append(argv[argv.index("--") + 1:])
         return rc, out
 
-    reason = mg._run_suites(suites, snap, snap, runner, snap, paths=paths)
+    reason = mg._run_suites(suites, snap, snap, runner, snap, paths=paths).reason
     return reason, calls
 
 

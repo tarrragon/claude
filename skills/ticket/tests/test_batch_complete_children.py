@@ -26,7 +26,10 @@ def _create(tmp_path, ticket_id, acceptance, children=None):
     }
     p = d / f"{ticket_id}.md"
     p.write_text(
-        "---\n" + yaml.dump(fm, allow_unicode=True) + "---\n\n# Execution Log\n",
+        "---\n" + yaml.dump(fm, allow_unicode=True) + "---\n\n# Execution Log\n\n"
+        "## Solution\n\n### 自檢結果\n\n- [x] 已自檢\n\n"
+        "Phase 4 審查豁免：單行修正且無邏輯分支：測試 fixture\n\n"
+        "## Test Results\n\npytest passed\n",
         encoding="utf-8",
     )
     return p

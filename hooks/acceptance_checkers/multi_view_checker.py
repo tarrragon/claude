@@ -17,8 +17,16 @@ Schema 來源（單一事實）：
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
+
+_claude_dir = Path(__file__).parent.parent.parent
+if str(_claude_dir) not in sys.path:
+    sys.path.insert(0, str(_claude_dir))
+
+from lib.markdown_sections import extract_h2_section
+from lib.multi_view_field import effective_field
 
 try:
     import yaml  # type: ignore
@@ -74,27 +82,12 @@ def load_schema(project_dir: Path, logger) -> dict:
 
 def _extract_solution_section(content: str) -> Optional[str]:
     """擷取 ## Solution 區段內容（到下一個 ## 或檔尾為止）。"""
-    pattern = r"^## Solution\s*\n(.*?)(?=^## |\Z)"
-    match = re.search(pattern, content, re.MULTILINE | re.DOTALL)
-    if not match:
+    section = extract_h2_section(content, "Solution")
+    if section is None:
         return None
-    section = match.group(1)
     # 移除 HTML 註解（模板佔位符）
     section = re.sub(r"<!--.*?-->", "", section, flags=re.DOTALL)
     return section
-
-
-def _parse_field(section: str, field_key: str) -> Optional[str]:
-    """在 Solution 區段中尋找 `field_key: value` 行，回傳 value（小寫、trim）。"""
-    pattern = rf"^\s*{re.escape(field_key)}\s*:\s*(.+?)\s*$"
-    match = re.search(pattern, section, re.MULTILINE | re.IGNORECASE)
-    if not match:
-        return None
-    value = match.group(1).strip().strip("\"'`").lower()
-    # 正規化 n/a、na → n_a
-    if value in ("n/a", "na"):
-        return "n_a"
-    return value
 
 
 def _has_subfield(section: str, subfield: str) -> bool:
@@ -102,15 +95,9 @@ def _has_subfield(section: str, subfield: str) -> bool:
 
     reviewers 特殊處理：允許 `reviewers: [a, b]` 或多行 `- id` list。
     """
-    pattern = rf"^\s*{re.escape(subfield)}\s*:\s*(.+?)\s*$"
-    match = re.search(pattern, section, re.MULTILINE | re.IGNORECASE)
-    if not match:
-        return False
-    value = match.group(1).strip().strip("\"'`")
+    value, _ = effective_field(section, subfield)
     # 空字串、空 list、空括號視為無效
-    if not value or value in ("[]", "{}", "-"):
-        return False
-    return True
+    return bool(value) and value not in ("[]", "{}", "-")
 
 
 def check_multi_view_status(
@@ -147,20 +134,24 @@ def check_multi_view_status(
         logger.info("ANA Ticket %s Solution 區段缺失或為空", ticket_id)
         return True, msg
 
-    value = _parse_field(section, field_key)
+    value, hit = effective_field(section, field_key)
     if value is None:
         msg = _format_missing_warning(ticket_id, field_key, allowed_values)
         logger.info("ANA Ticket %s Solution 缺少 %s 欄位", ticket_id, field_key)
         return True, msg
 
+    hit_line = section[hit.start():hit.end()].strip()
     if value not in allowed_values:
-        msg = _format_invalid_value_warning(ticket_id, field_key, value, allowed_values)
+        msg = _format_invalid_value_warning(
+            ticket_id, field_key, value, hit_line, allowed_values
+        )
         logger.info(
-            "ANA Ticket %s %s 值非法: %s（合法值 %s）",
+            "ANA Ticket %s %s 值非法: %s（合法值 %s，命中原文: %r）",
             ticket_id,
             field_key,
             value,
             allowed_values,
+            hit_line,
         )
         return True, msg
 
@@ -178,7 +169,9 @@ def check_multi_view_status(
         )
         return True, msg
 
-    logger.info("ANA Ticket %s multi_view_status=%s 檢查通過", ticket_id, value)
+    logger.info(
+        "ANA Ticket %s multi_view_status=%s 檢查通過（命中行: %r）", ticket_id, value, hit_line
+    )
     return False, None
 
 
@@ -209,20 +202,23 @@ def _format_missing_warning(ticket_id: str, field_key: str, allowed: List[str]) 
 
 
 def _format_invalid_value_warning(
-    ticket_id: str, field_key: str, value: str, allowed: List[str]
+    ticket_id: str, field_key: str, value: str, hit_line: str, allowed: List[str]
 ) -> str:
     base = (
         f"[WARNING] Acceptance Gate: ANA Ticket {field_key} 值非法\n"
         f"\n"
         f"Ticket: {ticket_id}\n"
         f"目前值: {value}\n"
+        f"命中原文: {hit_line}\n"
         f"合法值: {', '.join(allowed)}\n"
+        f"修正命令: ticket track fix-multi-view-status {ticket_id} "
+        f"--value <{'|'.join(allowed)}> --reason \"<修正理由，至少 10 字元>\"\n"
         f"\n"
         f"Schema 來源：.claude/config/ana-solution-schema.yaml"
     )
     # nested YAML 結構誤用偵測（PC-117）
     # 當 value 含冒號時，極可能是 PM 寫成 nested YAML（例：multi_view_status:\n  status: skipped）
-    # 而 _parse_field 將子欄位拼接為 "status: skipped" 形式回傳
+    # 而 effective_field 向下取值，得到 "status: skipped"
     if ":" in value:
         base += (
             f"\n\n[偵測到值含冒號]\n"

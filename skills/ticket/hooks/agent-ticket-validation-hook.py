@@ -58,6 +58,8 @@ from lib import (
     prompt_references_handoff_ticket, emit_handoff_recovery_signal, validate_hook_input, validate_ticket_unified,
     is_subagent_environment, dispatch_tracker
 )
+from lib.hook_base import get_shared_state_root
+from lib.nested_repo_dispatch import resolve_nested_target
 
 # ----------------------------------------------------------------------------
 # 嵌套深度檢查模組
@@ -190,6 +192,23 @@ def validate_ticket(ticket_id: str, logger) -> Tuple[bool, Optional[str]]:
         tuple - (is_valid, error_message)
     """
     return validate_ticket_unified(ticket_id, project_root=None, logger=logger)
+
+
+def validate_ticket_for_target(ticket_id: str, prompt: str, logger) -> Tuple[bool, Optional[str]]:
+    """目標全在子 repo worktree 時先查子 repo 票庫，查無此票再查根 repo；其餘輸入同 validate_ticket。"""
+    try:
+        nested = resolve_nested_target(prompt, str(get_project_root().resolve()), logger)
+        if nested is not None:
+            if find_ticket_file(ticket_id, project_root=nested.main_root, logger=logger):
+                return validate_ticket_unified(ticket_id, project_root=nested.main_root, logger=logger)
+            is_valid, error_msg = validate_ticket(ticket_id, logger)
+            if not is_valid:
+                error_msg = f"{error_msg}（已查子 repo 票庫 {nested.main_root} 與根 repo 票庫 {get_shared_state_root()}）"
+            return is_valid, error_msg
+    except Exception as exc:  # 判定或子 repo 查詢失敗退回只查根 repo；寫 stderr 使失敗可見
+        logger.error("子 repo 派發判定失敗，只查根 repo 票庫: %s", exc)
+        sys.stderr.write(f"[agent-ticket-validation-hook] 子 repo 派發判定失敗，只查根 repo 票庫: {exc}\n")
+    return validate_ticket(ticket_id, logger)
 
 # ============================================================================
 # 派發驗證
@@ -366,7 +385,7 @@ def validate_task_dispatch(
         return False, msg, None
 
     # 步驟 3: 驗證 Ticket（存在性 + 決策樹欄位）
-    is_valid, error_msg = validate_ticket(ticket_id, logger)
+    is_valid, error_msg = validate_ticket_for_target(ticket_id, prompt, logger)
     if not is_valid:
         return is_valid, error_msg, ticket_id
 

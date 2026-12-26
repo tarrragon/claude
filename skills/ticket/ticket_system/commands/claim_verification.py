@@ -30,6 +30,7 @@ import time
 from typing import Literal
 
 from ticket_system.lib.ac_parser import AC, parse_ac
+from ticket_system.lib.claude_lib_loader import load_claude_lib
 from ticket_system.lib.validation_templates import ValidationCommand, match_template
 from ticket_system.lib.verification_result import (
     VerificationResult,
@@ -262,13 +263,33 @@ def _decode_safe(raw: bytes) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def _terminate_without_process_group(pid: int) -> None:
+    """沒有 os.killpg 的平台：委派 lib 終止行程樹；lib 載不到時只終止 pid 本身。"""
+    try:
+        git_utils = load_claude_lib("git_utils")
+    except Exception as e:  # 載入失敗不得讓逾時回報中斷
+        sys.stderr.write(f"[claim_verification] 載入 lib.git_utils 失敗：{e}\n")
+        git_utils = None
+    if git_utils is not None:
+        git_utils.terminate_process_tree(pid)
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError as e:
+        sys.stderr.write(f"[claim_verification] 終止 {pid} 失敗：{e}\n")
+
+
 def _kill_process_group(pid: int) -> None:
     """送 SIGTERM → 等 1 秒 → 送 SIGKILL 清除 process group。
 
     ``ProcessLookupError`` 表示 group 已退出（1 秒內自行結束），靜默忽略。
     ``PermissionError`` 見於 macOS 對只剩未回收殭屍的 group 送訊號，
     同屬 group 已無可終止成員，靜默忽略。
+    沒有 os.killpg 的平台改為強制終止行程樹，沒有寬限期（git 可能留下 index.lock）。
     """
+    if not hasattr(os, "killpg"):
+        _terminate_without_process_group(pid)
+        return
     try:
         pgid = os.getpgid(pid)
     except ProcessLookupError:

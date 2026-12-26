@@ -37,6 +37,8 @@ from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 _VERSION_FILE_NAMES = frozenset({"pubspec.yaml", "package.json", "pyproject.toml"})
+# __init__.py 的版號豁免只認 skill：其他位置的 __init__.py 是產品碼或 hook 匯入的程式
+_SKILL_INIT_PREFIX = ".claude/skills/"
 _LIB_DIR = Path(__file__).resolve().parent
 _CLAUDE_DIR = _LIB_DIR.parent
 _HOOKS_DIR = _CLAUDE_DIR / "hooks"
@@ -209,6 +211,12 @@ _PUBSPEC_VERSION_RE = re.compile(r"^version:\s*(\S+)\s*$")
 _TOML_VERSION_RE = re.compile(r"""^version\s*=\s*["']([^"']+)["']\s*$""")
 _TOML_SECTION_RE = re.compile(r"^\[([^\[\]]+)\]\s*$")
 _TOML_VERSION_SECTIONS = ("project", "tool.poetry")
+_DUNDER_VERSION_RE = re.compile(r"""^__version__\s*=\s*["']([^"']+)["']\s*$""")
+_LINE_VERSION_RES = {
+    "pubspec.yaml": _PUBSPEC_VERSION_RE,
+    "pyproject.toml": _TOML_VERSION_RE,
+    "__init__.py": _DUNDER_VERSION_RE,
+}
 
 
 def _toml_section_at(lines: List[str], index: int) -> str:
@@ -247,7 +255,7 @@ def _line_version_bump(
     index = _single_changed_line(pre_lines, post_lines)
     if index is None:
         return None
-    pattern = _PUBSPEC_VERSION_RE if name == "pubspec.yaml" else _TOML_VERSION_RE
+    pattern = _LINE_VERSION_RES[name]
     old_match = pattern.match(pre_lines[index])
     new_match = pattern.match(post_lines[index])
     if not (old_match and new_match):
@@ -263,11 +271,15 @@ def _pure_version_bump(sf: StagedFile) -> Optional[Tuple[str, str]]:
     """版本檔且前後差異只有版本欄位那一行時回傳 (舊版本, 新版本)，否則 None。
 
     版本欄位：pubspec.yaml 頂層 `version:`；package.json 頂層 `"version"`；
-    pyproject.toml 的 `[project]` 或 `[tool.poetry]` 下 `version =`。
-    檔名以 basename 比對，涵蓋 monorepo 子目錄。新增檔案（pre 為空）不算 bump。
+    pyproject.toml 的 `[project]` 或 `[tool.poetry]` 下 `version =`；
+    `.claude/skills/` 下 `__init__.py` 的 `__version__ =`。
+    前三者以 basename 比對，涵蓋 monorepo 子目錄。新增檔案（pre 為空）不算 bump。
     """
     name = Path(sf.rel_path).name
-    if name not in _VERSION_FILE_NAMES or not sf.pre_text or sf.pre_text == sf.post_text:
+    is_version_file = name in _VERSION_FILE_NAMES or (
+        name == "__init__.py" and sf.rel_path.startswith(_SKILL_INIT_PREFIX)
+    )
+    if not is_version_file or not sf.pre_text or sf.pre_text == sf.post_text:
         return None
     if name == "package.json":
         return _json_version_bump(sf.pre_text, sf.post_text)
@@ -372,7 +384,7 @@ def _check_branch_verify(
             "deny",
             "branch-verify",
             f"[branch-verify] 保護分支 '{ctx.current_branch}' 上 commit 非豁免檔案 {sf.rel_path}，"
-            "請切換至 feature 分支後再提交。",
+            "請改在 linked worktree（/worktree create <ticket-id>）內提交，再經合併閘門合入。",
         )
     ]
 
@@ -740,13 +752,34 @@ def _check_homoglyph(sf: StagedFile, logger, commit_message: str = "") -> List[F
     return [Finding("deny", "homoglyph-guard", m._format_block_message(hits))]  # noqa: SLF001
 
 
-def _check_domain_import(sf: StagedFile, logger) -> List[Finding]:
+def _is_domain_dart(rel_path: str) -> bool:
+    return rel_path.startswith("lib/domain/") and rel_path.endswith(".dart")
+
+
+def _domain_package_name(
+    staged_files: List[StagedFile], project_root: Path, logger
+) -> Optional[str]:
+    """本次有 lib/domain 的 .dart 檔時，讀一次專案套件名；讀不到時 None。
+
+    模組載入失敗時 None，失敗本身由 _check_domain_import 回報。
+    """
+    if not any(_is_domain_dart(sf.rel_path) for sf in staged_files):
+        return None
+    m = _load_module("commit_gate_domain_import", _HOOKS_DIR / "domain-import-lint-hook.py")
+    if m is None:
+        return None
+    return m.read_package_name(str(project_root), logger)
+
+
+def _check_domain_import(
+    sf: StagedFile, logger, package_name: Optional[str] = None
+) -> List[Finding]:
     """轉呼 domain-import-lint-hook 的 match_forbidden_import：lib/domain/ 的
     .dart 檔新增違反方向的 import 時回傳 warn。只看新增行，存量違規不輸出。
 
     模組載入失敗時拋例外，由 _isolated 轉成 WARN 放行。
     """
-    if not (sf.rel_path.startswith("lib/domain/") and sf.rel_path.endswith(".dart")):
+    if not _is_domain_dart(sf.rel_path):
         return []
     imports = [line.strip() for line in sf.added_text.split("\n")
                if line.strip().startswith("import")]
@@ -755,7 +788,7 @@ def _check_domain_import(sf: StagedFile, logger) -> List[Finding]:
     m = _load_module("commit_gate_domain_import", _HOOKS_DIR / "domain-import-lint-hook.py")
     if m is None:
         raise RuntimeError("domain-import-lint-hook.py 載入失敗")
-    hits = [line for line in imports if m.match_forbidden_import(line)]
+    hits = [line for line in imports if m.match_forbidden_import(line, package_name)]
     if not hits:
         return []
     logger.warning("domain-import-lint 命中：%s：%d 行", sf.rel_path, len(hits))
@@ -766,6 +799,40 @@ def _check_domain_import(sf: StagedFile, logger) -> List[Finding]:
             f"{sf.rel_path} 新增違反方向的 import：\n"
             + "\n".join(f"  {line}" for line in hits)
             + "\ndomain/ 禁止 import data/ / presentation/ / flutter/ / riverpod。",
+        )
+    ]
+
+
+_PKILL_SCRIPT_SUFFIXES = (".sh", ".bash", ".zsh", ".py")
+# 守衛自身列出這些字樣作為比對對象；它的測試在 tests 目錄，由路徑條件排除
+_PKILL_GUARD_REL = ".claude/hooks/global-pkill-guard-hook.py"
+_PKILL_LINE_RE = re.compile(r"""(?:^|(?<=[\s;&|()'"]))(?:pkill|killall)(?=[\s'"]|$)""")
+_PKILL_MAX_LINES = 5
+
+
+def _check_global_pkill(sf: StagedFile, logger) -> List[Finding]:
+    """腳本新增行含 pkill／killall 時回傳 warn。
+
+    命令層守衛看不到腳本內容，本檢查在提交時補上提醒；只比對字面，故不阻擋。
+    """
+    path = Path(sf.rel_path)
+    if path.suffix not in _PKILL_SCRIPT_SUFFIXES:
+        return []
+    if sf.rel_path == _PKILL_GUARD_REL or "tests" in path.parts[:-1]:
+        return []
+    hits = [line.strip() for line in sf.added_text.splitlines()
+            if not line.lstrip().startswith("#") and _PKILL_LINE_RE.search(line)]
+    if not hits:
+        return []
+    logger.warning("global-pkill 命中：%s：%d 行", sf.rel_path, len(hits))
+    return [
+        Finding(
+            "warn",
+            "global-pkill",
+            f"{sf.rel_path} 新增行含全機終止命令（以名稱比對，會波及其他專案的程序）：\n"
+            + "\n".join(f"  {line}" for line in hits[:_PKILL_MAX_LINES])
+            + "\n替代做法：清理孤兒測試程序用 python3 .claude/scripts/orphan-test-procs.py；"
+            "已知目標以 PID 終止（kill <PID>）。",
         )
     ]
 
@@ -791,6 +858,7 @@ _PER_FILE_CHECKS: List[Callable[[StagedFile, "object"], List[Finding]]] = [
     _check_proposal_evaluation,
     _check_ticket_path,
     _check_settings_json_syntax,
+    _check_global_pkill,
 ]
 
 
@@ -837,6 +905,9 @@ def _run_all_checks(
     # 與檔案無關的解析提到迴圈外，避免每個檔案各付一輪 git 子程序。
     branch_ctx = _resolve_branch_context(is_merge_commit, project_root, branch)
     root_str = str(project_root)
+    package_name = None
+    if commit_message is not None:
+        package_name = _domain_package_name(staged_files, project_root, logger)
     for sf in staged_files:
         for check in _PER_FILE_CHECKS:
             if check is _check_uc_reference:
@@ -850,7 +921,8 @@ def _run_all_checks(
             )
         )
         if commit_message is not None:
-            findings.extend(_isolated(_check_domain_import, logger, sf, logger))
+            findings.extend(_isolated(
+                _check_domain_import, logger, sf, logger, package_name=package_name))
             if not is_merge_commit:
                 findings.extend(
                     _isolated(_check_homoglyph, logger, sf, logger, commit_message=commit_message))

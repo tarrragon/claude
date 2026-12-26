@@ -167,14 +167,14 @@ def test_mt_main_target_src_blocked_in_scenario_c(world):
     # E2 正向對照：WT 內應擋的編輯被擋；WT 內 docs/ 改為放行（舊碼 deny：相對化失敗）
     rc, decision, _, _ = _mt(wt / "src" / "x.js", main, wt)
     assert (rc, decision) == (2, "deny")
-    rc, decision, _, _ = _mt(wt / "docs" / "a.md", main, wt)
-    assert (rc, decision) == (0, "allow")
+    rc, decision, _, out = _mt(wt / "docs" / "a.md", main, wt)
+    assert (rc, decision, out) == (0, None, "")  # 放行不輸出決定
 
 
 def test_mt_main_target_docs_allowed(world):
     main, wt, _ = world
-    rc, decision, _, _ = _mt(main / "docs" / "a.md", main, wt)
-    assert (rc, decision) == (0, "allow")
+    rc, decision, _, out = _mt(main / "docs" / "a.md", main, wt)
+    assert (rc, decision, out) == (0, None, "")
 
 
 def test_mt_dispatch_warning_relativizes_against_target_checkout(world):
@@ -185,16 +185,16 @@ def test_mt_dispatch_warning_relativizes_against_target_checkout(world):
         "files": ["docs/a.md"], "agent_description": "d", "ticket_id": "T-1",
         "dispatched_at": "2999-01-01T00:00:00+00:00",
     }]}))
-    _, decision, _, out = _mt(wt / "docs" / "a.md", main, wt)
-    assert decision == "allow"
+    rc, decision, _, out = _mt(wt / "docs" / "a.md", main, wt)
+    assert (rc, decision) == (0, None)
     assert "此檔案正在被背景代理人處理" in out
 
 
 def test_mt_missing_cwd_no_get_action_root_stderr(world):
     main, wt, _ = world
-    _, decision, err, _ = _mt(main / "docs" / "a.md", main, wt, with_cwd=False)
+    rc, decision, err, _ = _mt(main / "docs" / "a.md", main, wt, with_cwd=False)
     assert "[get_action_root]" not in err
-    assert decision == "allow"
+    assert (rc, decision) == (0, None)
 
 
 # ---------------- NotebookEdit（notebook_path）----------------
@@ -225,9 +225,9 @@ def test_mt_notebook_path_dispatch_relativized_from_notebook_path(world):
         "files": ["docs/n.ipynb"], "agent_description": "d", "ticket_id": "T-1",
         "dispatched_at": "2999-01-01T00:00:00+00:00",
     }]}))
-    _, decision, _, out = _nb("main-thread-edit-restriction-hook.py",
-                              wt / "docs" / "n.ipynb", main, wt)
-    assert decision == "allow"
+    rc, decision, _, out = _nb("main-thread-edit-restriction-hook.py",
+                               wt / "docs" / "n.ipynb", main, wt)
+    assert (rc, decision) == (0, None)
     assert "此檔案正在被背景代理人處理" in out
 
 

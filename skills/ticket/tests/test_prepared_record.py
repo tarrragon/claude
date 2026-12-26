@@ -322,6 +322,14 @@ def test_duplicate_exemption_is_rejected():
     assert "重複" in _only(record.errors)
 
 
+def test_removal_lines_are_collected_once_each():
+    record = parse_record("移除｜alpha\n移除 ｜ Beta \n移除｜alpha")
+    assert record.removed_symbols == ["alpha", "Beta"]
+    assert record.no_removal is False
+    assert record.errors == []
+    assert parse_record("移除｜無").no_removal is True
+
+
 # ---- 指紋 ----
 
 

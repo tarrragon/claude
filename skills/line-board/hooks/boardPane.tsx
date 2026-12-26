@@ -6,12 +6,12 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 
 import type { BoardSnapshot } from '../types'
-import { renderConfigNotice, renderGroup, renderLaneGroups, sectionFrame } from './lanesView'
+import { boardVerdicts, renderConfigNotice, renderGroup, renderLaneGroups, sectionFrame } from './lanesView'
 import type { Elements, ToggleGroup } from './lanesView'
 import { renderMergeLog } from './mergeGateView'
 import { MERGE_GATE_GROUP_ID, SESSIONS_GROUP_ID, messageOf, toggledOverrides } from './parse'
 import { renderSessions } from './sessionsView'
-import { renderUserTodos } from './userTodosView'
+import { renderUserActionSummary, renderUserTodos } from './userTodosView'
 
 /** 使用者按過的群組的展開狀態（群組 id → 是否展開）；與 snapshot 分開，資料刷新不覆寫。 */
 const expanded = atom({ plugin: 'line-board', key: 'expanded' } as const, {})
@@ -42,14 +42,16 @@ export async function renderBoardPane($: EngineInterface, elements: Elements, bo
     update($, expanded, map => toggledOverrides(map, id, isOpen)).catch(onError)
   }
   const bottom = (id: string, title: string) => sectionFrame(id, title, overrides)
+  const verdicts = boardVerdicts(board)
   return (
     <Box flexDirection="column">
       <Text dimColor>
         更新 {board.updatedAt}
         {board.checkoutNote === null ? '' : `｜${board.checkoutNote}`}
       </Text>
+      {renderUserActionSummary(elements, board, verdicts)}
       {renderUserTodos(elements, board, overrides, toggle)}
-      {renderLaneGroups(elements, board, overrides, toggle)}
+      {renderLaneGroups(elements, board, verdicts, overrides, toggle)}
       {renderGroup(elements, bottom(SESSIONS_GROUP_ID, '各 session'), toggle, () => renderSessions(elements, board))}
       {renderGroup(elements, bottom(MERGE_GATE_GROUP_ID, '合併閘門最近紀錄'), toggle, () => renderMergeLog(elements, board))}
     </Box>

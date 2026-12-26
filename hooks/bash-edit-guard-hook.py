@@ -8,7 +8,7 @@
 Bash Edit Guard Hook - PreToolUse Hook
 
 功能: 偵測 Bash 中的高風險操作。寫入受管文件依路徑分級處置，
-      裸 cd / pushd 直接擋下並指引 git -C
+      主線程的裸 cd / pushd 直接擋下並指引 git -C；子代理人的 cd 後面接命令時放行
 
 觸發時機: 執行 Bash 工具時
 
@@ -18,10 +18,12 @@ Bash Edit Guard Hook - PreToolUse Hook
   awk -i inplace、ed／ex、sed -i、perl -pi 等；目標換算成 checkout 相對路徑後分級：
   - ticket md（目錄名取自 ticket 系統常數 WORK_LOGS_DIR／TICKETS_DIR）：deny，
     指引 ticket CLI 與 Edit，Edit 不可用時停手回報
-  - 其餘受管路徑（docs/**、CLAUDE.md、CHANGELOG.md）：只送 additionalContext 警告，
-    不帶 permission_decision（不擴大略過權限提示的範圍）
+  - 其餘受管路徑（docs/**、CLAUDE.md、CHANGELOG.md）：代理人（payload 帶 agent_id）
+    deny；主線程只送 additionalContext 警告，不帶 permission_decision（不擴大略過
+    權限提示的範圍）
   - 非受管路徑：只對 sed -i／perl -pi 字面送 additionalContext 警告（不帶
-    permission_decision），重導向不警告
+    permission_decision），重導向不警告；代理人（payload 帶 agent_id）的全部寫入
+    目標都在 checkout 外或非受管第一層時不警告，任一目標推不出來仍警告
   共用抽取解析失敗時退回非受管路徑的現行行為（fail-open），寫日誌與 stderr；
   共用模組缺失則 import 期失敗，hook 進程非 0 結束（不吞成 exit 0）。
 
@@ -37,7 +39,16 @@ Bash Edit Guard Hook - PreToolUse Hook
 
 行為:
   - 模式 A: 依上述分級；ticket md 與裸 cd 同時命中時兩段 reason 併列。
-  - 模式 B（裸 cd / pushd）: permission_decision=deny（IMP-008 三度復發後根治）。
+  - 模式 B（裸 cd / pushd）: 呼叫者為子代理人（payload 帶 agent_id）時，只有下列條件
+    全部成立才放行、不輸出決定：所有巢狀深度合計恰一個 cd 類語句；它是命令的第一個語句、
+    目標單一且靜態、沒有寫到檔案的重導向；最外層第一個連接符是 &&，其後只有 && 與管線。
+    其餘一律擋下，另含：整個呼叫只有 cd；pushd／popd；eval、source 或變數組出的命令字；
+    引號內有 heredoc 標頭字樣；cd 之後接 git commit（保護分支守衛不解析開頭 cd 之後的
+    commit，該守衛改為解析後可檢討本項）；命令無法切分語句；同一 agent_id 的 payload cwd
+    與第一次不同；判定拋例外或 cwd 狀態檔讀寫失敗；命令超過長度上限；payload 沒有 cwd 而
+    有相對路徑寫入。已知保守誤擋：引號內單獨的分號或 cd 詞、大括號群組、迴圈。
+    身份判定拋例外時視為主線程。
+    其餘情形 permission_decision=deny（IMP-008 三度復發後根治）。
     命中即在命令送出前擋下，cwd 不因該次命令改變；reason 附 git -C / 子 shell /
     uv --directory 替代指引。兩個已知放行面（皆非缺陷，但「永不改變 cwd」不成立）：
     還原至作用根的 cd 屬刻意排除（見上）；偵測為正則掃描字面命令，
@@ -50,15 +61,20 @@ import json
 import os
 import sys
 import re
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from lib import setup_hook_logging, run_hook_safely, read_json_from_stdin, emit_hook_output
+from lib.hook_io import BLOCK_REASON_FALLBACK, build_text_or_fallback, is_subagent_environment
 from lib.hook_messages import ValidationMessages, format_message
 from lib.git_utils import get_action_root
 from lib.bash_write_targets import iter_checkout_write_targets
+from lib.git_command_parse import (
+    find_git_invocations, parse_command_statements, skip_wrappers)
+from lib.hook_base import get_project_root, get_shared_state_root
 
 _TICKET_SKILL_DIR = Path(__file__).resolve().parent.parent / "skills" / "ticket"
 _boundary_guard_cache: dict = {}
@@ -66,6 +82,54 @@ _boundary_guard_cache: dict = {}
 # 受管路徑：ticket md 之外的其餘受管範圍（checkout 相對路徑）
 _MANAGED_TOP_DIRS = frozenset({"docs"})
 _MANAGED_ROOT_FILES = frozenset({"CLAUDE.md", "CHANGELOG.md"})
+# 代理人原地編輯仍提示的第一層目錄（tool-selection 規則 1 的受管路徑）
+_SUBAGENT_WARN_TOP_DIRS = frozenset(
+    {".claude", "docs", "lib", "test", "integration_test", "src"})
+# 就地編輯的檔案運算元不是字面寫在命令上（由 xargs／find 代入）；比對整條命令，寧可多提示
+_INDIRECT_OPERAND_PATTERN = re.compile(r"(?<![\w-])(?:xargs|-exec|-execdir|-ok|-okdir)(?![\w-])")
+
+# 裸 cd 的呼叫者分流：判定「整個呼叫只有 cd」用的命令集合
+_CD_FAMILY = frozenset({"cd", "pushd", "popd"})
+_NOOP_COMMANDS = frozenset({"true", ":", "exit", "return"})
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# 命令替換與 process substitution 的開頭；內層不算最外層命令
+_SUBSTITUTION_OPENER = re.compile(r"([$<>=])\(")
+_SINGLE_QUOTED = re.compile(r"'[^']*'")
+_ANSI_QUOTED = re.compile(r"\$'(?:\\.|[^'\\])*'", re.DOTALL)
+_CASE_WORD = re.compile(r"(?<![\w-])case(?![\w-])")
+# 子代理人首次裸 cd 時的 payload cwd 記錄
+AGENT_CWD_STATE_PREFIX = "bare-cd-agent-cwd-"
+AGENT_CWD_STATE_MAX_AGE_SECONDS = 7 * 24 * 3600
+# 裸 cd 命中的規則代號；只有 RULE_CHAINED 放行
+RULE_MAIN = "bare_cd_main"
+RULE_CHAINED = "bare_cd_subagent_chained"
+RULE_CD_ONLY = "bare_cd_subagent_cd_only"
+RULE_GIT_COMMIT = "bare_cd_subagent_git_commit"
+RULE_UNPARSED = "bare_cd_subagent_unparsed"
+RULE_CWD_DRIFT = "bare_cd_subagent_cwd_drift"
+RULE_NOT_SINGLE_STATIC = "bare_cd_subagent_not_single_static"
+RULE_JUDGE_FAILED = "bare_cd_subagent_judge_failed"
+
+# 單一靜態 cd 的判定
+_DIR_STACK_WORDS = frozenset({"pushd", "popd"})
+_CD_WORD = re.compile(r"(?<![\w-])(?:cd|pushd|popd)(?![\w-])")
+_LEADING_CD = re.compile(r"\s*cd(?=\s)")
+# 最外層第一個運算子須為 &&，其後只容許 && 與管線
+_ALLOWED_OPERATORS = frozenset({"&&", "|", "|&"})
+_OPERATOR_RUN = re.compile(r"[;&|]+")
+_HEREDOC_HEADER = re.compile(r"<<(-?)[ \t]*(\\?)(['\"]?)([A-Za-z0-9_.-]+)\3")
+_COMMENT_BOUNDARY = " \t\n;&|("
+# 命令位置之前可出現的保留字
+_SHELL_PREFIX_WORDS = frozenset(
+    {"{", "!", "do", "then", "else", "elif", "if", "while", "until", "time", "coproc",
+     "noglob", "nocorrect", "-"})  # 末三個是 zsh 的 precommand modifier
+_CD_OPTIONS = frozenset({"-P", "-L", "-e", "-@", "--"})
+_DYNAMIC_TARGET = re.compile(r"__SUB__|[$`*?\[{]|^~(?!/|$)|^-")
+_REDIRECT_TOKEN = re.compile(r"^&?\d*(?:>>?|<|>&|>\|)&?\d*$")
+# 可能在本 shell 換目錄的命令：出現時不放行
+_SCRIPT_RUNNERS = frozenset({"eval", "source", "."})
+# 子代理人裸 cd 判定的命令長度上限：shlex 對超長 token 為平方時間，超過 hook 逾時等於放行
+_MAX_JUDGED_COMMAND_LENGTH = 100_000
 
 
 def _ticket_md_pattern():
@@ -132,6 +196,32 @@ def _ticket_dir_literal_pattern():
     return pattern
 
 
+def _all_targets_unmanaged(command: str, cwd: str, logger) -> bool:
+    """寫入目標至少一個，且全部在 checkout 外或非受管第一層時回 True。
+
+    任一目標推不出來（unresolvable、opaque，或命令含 _INDIRECT_OPERAND_PATTERN 的
+    間接呼叫）或解析拋例外回 False（照舊提示）。
+    """
+    opaque: list = []
+    try:
+        if _INDIRECT_OPERAND_PATTERN.search(command):
+            return False
+        targets = list(iter_checkout_write_targets(command, cwd, opaque))
+    except Exception as e:
+        logger.error("非受管判定失敗（解析異常: %s），照舊提示", e)
+        sys.stderr.write("[bash-edit-guard] 非受管判定解析異常: %s\n" % e)
+        return False
+    if not targets or opaque:
+        return False
+    for _raw, rel, why in targets:
+        if rel is None:
+            if why != "out_of_scope":
+                return False
+        elif rel.split("/", 1)[0] in _SUBAGENT_WARN_TOP_DIRS or rel in _MANAGED_ROOT_FILES:
+            return False
+    return True
+
+
 def _ticket_md_deny_reason(paths) -> str:
     return (
         "Bash 寫入 ticket md 被擋下（path={}）。ticket md 由 ticket 系統維護："
@@ -147,6 +237,16 @@ def _managed_write_warning(paths) -> str:
         "[Bash Edit Guard] 偵測到以 Bash 寫入受管文件（path={}）。"
         "docs/**、CLAUDE.md、CHANGELOG.md 請改用 Edit／Write 工具修改："
         "Edit 的變更範圍可審查，且經過文件類守衛檢查，Bash 寫入不經過。本次放行。"
+    ).format(", ".join(paths))
+
+
+def _managed_write_deny_reason(paths) -> str:
+    return (
+        "Bash 寫入受管文件被擋下（path={}）。docs/**、CLAUDE.md、CHANGELOG.md "
+        "請改用 Edit／Write 工具修改；搬移用 git mv，刪除用 git rm。"
+        "要把範本複製進 docs 時，先 Read 範本再以 Write 建立。"
+        "工具清單沒有 Edit 與 Write 時停手，於 ticket NeedsContext 回報。"
+        "不得改用其他 Bash 寫法（python、heredoc、重導向、cp、sed 等）重試同一寫入。"
     ).format(", ".join(paths))
 
 
@@ -494,13 +594,400 @@ def _bare_cd_deny_reason(target: str) -> str:
         str - DENY reason 文字
     """
     return (
-        "偵測到裸 cd/pushd（target={}），會改變持久 cwd 並觸發 chpwd ls 淹沒"
-        "（IMP-008）。請改用以下合法替代：\n"
+        "偵測到裸 cd/pushd（target={}）。主線程的 cd 會延續到之後的 Bash 呼叫，"
+        "後續相對路徑改以新目錄解析（IMP-008）。請改用以下合法替代：\n"
         "  - git 操作：git -C <abs> <cmd>（首選，完全不換 cwd）\n"
         "  - 一般命令：子 shell (cd <dir> && <cmd>)\n"
         "  - uv 專案：uv --directory <dir> run <cmd>\n"
         "詳見 .claude/rules/core/bash-tool-usage-rules.md 規則一"
     ).format(target)
+
+
+def _caller_is_subagent(input_data: dict, logger) -> bool:
+    """呼叫者是否為子代理人；判定失敗視為主線程（擋下側）。"""
+    try:
+        return is_subagent_environment(input_data)
+    except Exception as e:
+        logger.error("呼叫身份判定失敗，裸 cd 視為主線程: %s", e)
+        sys.stderr.write("[bash-edit-guard] 呼叫身份判定失敗，裸 cd 視為主線程: %s\n" % e)
+        return False
+
+
+def _heredoc_end(text: str, pos: int, heredocs):
+    """pos 起依序吃掉各 heredoc 本體，回傳最後一個結束行的行尾位置。
+
+    找不到結束行，或未引號的本體含命令替換（會在本 shell 之前展開）時回傳 None。
+    """
+    for delimiter, strips_tabs, quoted in heredocs:
+        while True:
+            if pos >= len(text):
+                return None
+            end = text.find("\n", pos + 1)
+            end = len(text) if end < 0 else end
+            line = text[pos + 1:end]
+            pos = end
+            if (line.lstrip("\t") if strips_tabs else line) == delimiter:
+                break
+            if not quoted and ("$(" in line or "`" in line):
+                return None
+    return pos
+
+
+def _scan_shell(text: str, start: int, closer: str, inners: list):
+    """掃描到 closer（"" 為字串結尾）。
+
+    回傳 (去掉註解與 heredoc 本體、替換內層改為佔位詞的文字, 本層不在引號與括號內的
+    運算子, closer 之後位置)；替換內層另收進 inners。引號、括號或 heredoc 無法配對，
+    或替換內含 case（其 `)` 無法配對）時回傳 None。
+    """
+    out, ops, nests, heredocs = [], [], [], []
+    i, in_double, has_word = start, False, False
+    while i < len(text):
+        char = text[i]
+        if char == "\\":
+            if text[i + 1:i + 2] != "\n":  # 行接續整組丟棄
+                out.append(text[i:i + 2])
+                has_word = True
+            i += 2
+            continue
+        if not in_double and not nests and char == closer:
+            return None if heredocs else ("".join(out), ops, i + 1)
+        opener = _SUBSTITUTION_OPENER.match(text, i)
+        if char == "`" or (opener and (not in_double or opener.group(1) == "$")):
+            inner = _scan_shell(text, i + (1 if char == "`" else 2),
+                                "`" if char == "`" else ")", inners)
+            if inner is None or _CASE_WORD.search(inner[0]):
+                return None
+            inners.append(inner[0])
+            out.append(("=" if opener and opener.group(1) == "=" else "") + "__SUB__")
+            i, has_word = inner[2], True
+            continue
+        if text.startswith("${", i):
+            nests.append("}")
+            out.append("${")
+            i, has_word = i + 2, True
+            continue
+        if nests and char == nests[-1] and (char == "}" or not in_double):
+            nests.pop()
+        elif not in_double:
+            if char == "'" or text.startswith("$'", i):
+                quoted = (_ANSI_QUOTED if char == "$" else _SINGLE_QUOTED).match(text, i)
+                if quoted is None:
+                    return None
+                out.append(quoted.group(0))
+                i, has_word = quoted.end(), True
+                continue
+            if char == "#" and (i == start or text[i - 1] in _COMMENT_BOUNDARY):
+                end = text.find("\n", i)
+                i = len(text) if end < 0 else end
+                continue
+            if text.startswith("<<<", i):
+                out.append("<<<")
+                i, has_word = i + 3, True
+                continue
+            if text.startswith("<<", i):
+                header = _HEREDOC_HEADER.match(text, i)
+                if header is None:
+                    return None
+                dash, escaped, quote, delimiter = header.groups()
+                heredocs.append((delimiter, bool(dash), bool(escaped or quote)))
+                out.append("< __HEREDOC__")
+                i, has_word = header.end(), True
+                continue
+            if char == "(":
+                nests.append(")")
+            elif char == ")":
+                return None
+            elif char == "\n":
+                if heredocs:
+                    i = _heredoc_end(text, i, heredocs)
+                    if i is None:
+                        return None
+                    heredocs = []
+                    continue
+                if not nests and has_word:
+                    ops.append("\n")
+                    has_word = False
+                out.append(char)
+                i += 1
+                continue
+            elif char in ";&|" and not nests:
+                # >&、<&、&>、>| 是重導向的一部分
+                redirect = ((char in "&|" and text[i - 1:i] in (">", "<"))
+                            or (char == "&" and text[i + 1:i + 2] == ">"))
+                if not redirect:
+                    run = _OPERATOR_RUN.match(text, i).group(0)
+                    ops.append(run)
+                    out.append(run)
+                    i, has_word = i + len(run), False
+                    continue
+        if char == '"':
+            in_double = not in_double
+        out.append(char)
+        has_word = has_word or not char.isspace()
+        i += 1
+    if closer or in_double or nests:
+        return None
+    if ops and not has_word and ops[-1] in (";", "\n"):
+        ops.pop()  # 結尾的分號與換行後面沒有命令
+    return "".join(out), ops, i
+
+
+def _scan_command(command: str):
+    """(最外層文字, 最外層運算子, 各命令替換內層文字)；無法確定時回傳 None。"""
+    if "((" in command and "<<" in command:  # 算術的位移運算會被當成 heredoc 標頭
+        return None
+    inners: list = []
+    try:
+        scanned = _scan_shell(command, 0, "", inners)
+    except RecursionError:  # 巢狀過深視為無法確定（擋下側），呼叫端記 decision=deny
+        return None
+    return None if scanned is None else (scanned[0], scanned[1], inners)
+
+
+def _command_and_args(statement):
+    """(命令位置的字, 其後引數)；略過保留字與前置重導向，沒有命令位置時回傳 ("", [])。"""
+    start = 0
+    while start < len(statement):
+        if statement[start] in _SHELL_PREFIX_WORDS:
+            start += 1
+        elif _REDIRECT_TOKEN.match(statement[start]):
+            start += 2
+        else:
+            break
+    statement = statement[start:]
+    index = skip_wrappers(statement)
+    if index is None or index >= len(statement):
+        return "", []
+    return statement[index], statement[index + 1:]
+
+
+def _changes_directory(statement) -> bool:
+    word, args = _command_and_args(statement)
+    return word in _CD_FAMILY or (
+        word in ("eval", "trap") and bool(_CD_WORD.search(" ".join(args))))
+
+
+def _structure_cause(every):
+    """呼叫內（所有巢狀深度）不是恰好一個 cd 類語句的原因；通過回傳 None。"""
+    if any(token in _DIR_STACK_WORDS for statement in every for token in statement):
+        return "呼叫內有 pushd 或 popd"
+    if sum(1 for statement in every if _changes_directory(statement)) != 1:
+        return "呼叫內的 cd 類語句不是恰好一個（子殼、大括號群組、迴圈、命令替換內層一併計數）"
+    return None
+
+
+def _cd_target_cause(args):
+    """cd 的引數不是單一靜態目標、或把輸出重導向到檔案的原因；通過回傳 None。"""
+    targets, redirects = [], []
+    tokens = iter(args)
+    for token in tokens:
+        if _REDIRECT_TOKEN.match(token):
+            if targets and targets[-1].isdigit():
+                targets.pop()  # `2>/dev/null` 切成 2、>、/dev/null
+            if not token[-1].isdigit():
+                redirects.append(next(tokens, ""))
+        elif token not in _CD_OPTIONS:
+            targets.append(token)
+    if len(targets) != 1 or _DYNAMIC_TARGET.search(targets[0]):
+        return "cd 的目標含變數、命令替換、萬用字元或折返，或引數不是恰好一個"
+    if any(dest != "/dev/null" and not dest.isdigit() for dest in redirects):
+        return "cd 語句帶有寫到檔案的重導向（寫入位置在原目錄）"
+    return None
+
+
+def _quoted_heredoc_marker(command: str, literal_ranges) -> bool:
+    """引號內是否有 `<<`：寫入目標抽取的 heredoc 剝除可能因此吃掉後續的真實命令行。"""
+    return any(command[start] in "'\"" and "<<" in command[start:end]
+               for start, end in literal_ranges)
+
+
+def _shape_cause(command: str, outer: str, ops, every):
+    """cd 之後的命令不保證只在 cd 成功後執行的原因；通過回傳 None。"""
+    if not _LEADING_CD.match(outer):
+        return "cd 不是命令的第一個語句"
+    cause = _cd_target_cause(_command_and_args(parse_command_statements(outer)[0])[1])
+    if cause is not None:
+        return cause
+    if ops[:1] != ["&&"] or any(op not in _ALLOWED_OPERATORS for op in ops):
+        return "cd 之後的最外層連接符不全是 &&（管線只能接在 && 之後）"
+    if any(_may_change_directory(_command_and_args(statement)[0]) for statement in every):
+        return "呼叫內有 eval、source 或以變數組出的命令字"
+    if _quoted_heredoc_marker(command, _literal_offset_ranges(command)):
+        return "引號內有 heredoc 標頭字樣"
+    return None
+
+
+def _may_change_directory(word: str) -> bool:
+    """命令字可能在本 shell 換目錄。
+
+    含 eval／source、變數、命令替換或大括號展開組出的字，以及 zsh AUTO_CD 的目錄寫法。
+    """
+    return (word in _SCRIPT_RUNNERS or "$" in word or "__SUB__" in word or "{" in word
+            or word.endswith(("..", "/")))
+
+
+def _has_unanchored_write(command: str, cwd: str) -> bool:
+    """命令是否有需要 payload cwd 才能判定位置的寫入。"""
+    opaque: list = []
+    targets = list(iter_checkout_write_targets(command, cwd, opaque))
+    return bool(opaque) or any(not raw.startswith("/") for raw, _rel, _why in targets)
+
+
+def _chained_write_failure(command, input_data, cwd, managed, logger):
+    """放行前寫入目標無法判定的原因（呼叫端擋下）；可判定回傳 None。"""
+    try:
+        if managed is None:
+            return "寫入目標抽取失敗"
+        if not input_data.get("cwd") and _has_unanchored_write(command, cwd):
+            return "payload 沒有 cwd，寫入目標的位置無法判定"
+        return None
+    except Exception as e:  # 判定失敗落在擋下側
+        logger.error("子代理人裸 cd 寫入判定失敗，擋下: %s", e)
+        sys.stderr.write("[bash-edit-guard] 子代理人裸 cd 判定失敗，擋下: %s\n" % e)
+        return str(e)
+
+
+def _is_cd_only(statements) -> bool:
+    """語句只含 cd 類命令與無作用語句（純賦值、true、exit 等），且至少一條 cd 類。"""
+    seen_cd = False
+    for tokens in statements:
+        statement = [token for token in tokens if token not in ("{", "}")]
+        if not statement:
+            continue
+        if statement[0] in _CD_FAMILY:
+            seen_cd = True
+        elif not (statement[0] in _NOOP_COMMANDS
+                  or all(_ASSIGNMENT_RE.match(token) for token in statement)):
+            return False
+    return seen_cd
+
+
+def get_agent_cwd_state_dir() -> Path:
+    """子代理人 cwd 狀態檔目錄（主倉庫的 .claude/hook-state）。"""
+    return get_shared_state_root(get_project_root()) / ".claude" / "hook-state"
+
+
+def _remove_expired_cwd_states(state_dir: Path) -> None:
+    expired_before = time.time() - AGENT_CWD_STATE_MAX_AGE_SECONDS
+    for path in state_dir.glob(AGENT_CWD_STATE_PREFIX + "*"):
+        try:
+            if path.stat().st_mtime < expired_before:
+                path.unlink(missing_ok=True)
+        except FileNotFoundError:  # 另一個 hook 行程已刪除，非本次呼叫的狀態檔
+            continue
+
+
+def _agent_cwd_drift(input_data: dict, logger):
+    """同一 agent_id 的 payload cwd 與首次不同時回傳 (首次, 本次)，其餘回傳 None。
+
+    cwd 不同代表平台可能延續了 cd（子代理人放行的前提不成立）。首次呼叫記錄 cwd。
+    狀態檔讀寫失敗拋例外，由呼叫端擋下。
+    """
+    cwd = str(input_data.get("cwd") or "").rstrip("/")
+    if not cwd:
+        logger.info("premise_check=skipped reason=no_cwd")
+        return None
+    agent_key = re.sub(r"[^A-Za-z0-9_-]", "_", str(input_data.get("agent_id")))
+    state_dir = get_agent_cwd_state_dir()
+    state_file = state_dir / (AGENT_CWD_STATE_PREFIX + agent_key)
+    if state_file.exists():
+        first = state_file.read_text(encoding="utf-8")
+        return None if first == cwd else (first, cwd)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    _remove_expired_cwd_states(state_dir)
+    state_file.write_text(cwd, encoding="utf-8")
+    return None
+
+
+def _bare_cd_rule_for_caller(command: str, input_data: dict, logger):
+    """裸 cd 命中後依呼叫者與命令形態回傳 (規則代號, 附帶資料)。"""
+    if not _caller_is_subagent(input_data, logger):
+        return RULE_MAIN, None
+    try:
+        return _subagent_bare_cd_rule(command, input_data, logger)
+    except Exception as e:  # 判定失敗落在擋下側，不落到 main 最外層的放行
+        logger.error("子代理人裸 cd 判定失敗，擋下: %s", e)
+        sys.stderr.write("[bash-edit-guard] 子代理人裸 cd 判定失敗，擋下: %s\n" % e)
+        return RULE_JUDGE_FAILED, str(e)
+
+
+def _subagent_bare_cd_rule(command: str, input_data: dict, logger):
+    if len(command) > _MAX_JUDGED_COMMAND_LENGTH:
+        return RULE_JUDGE_FAILED, "命令超過 %d 字元" % _MAX_JUDGED_COMMAND_LENGTH
+    scanned = _scan_command(command)
+    if scanned is None or parse_command_statements(command) is None:
+        return RULE_UNPARSED, None
+    outer, ops, inners = scanned
+    parsed = [parse_command_statements(part) for part in [outer] + inners]
+    if any(part is None for part in parsed):
+        return RULE_UNPARSED, None
+    statements = parsed[0]
+    every = [statement for part in parsed for statement in part]
+    cause = _structure_cause(every)
+    if cause is not None:
+        return RULE_NOT_SINGLE_STATIC, cause
+    if _is_cd_only(statements):
+        return RULE_CD_ONLY, None
+    commits = find_git_invocations(command, {"commit"}, scan=True)
+    if commits is None:
+        return RULE_UNPARSED, None
+    if commits:
+        return RULE_GIT_COMMIT, None
+    cause = _shape_cause(command, outer, ops, every)
+    if cause is not None:
+        return RULE_NOT_SINGLE_STATIC, cause
+    drift = _agent_cwd_drift(input_data, logger)
+    if drift is not None:
+        return RULE_CWD_DRIFT, drift
+    return RULE_CHAINED, None
+
+
+def _bare_cd_subagent_deny_reason(rule: str, target: str, detail) -> str:
+    """子代理人仍擋下時的理由。"""
+    if rule == RULE_NOT_SINGLE_STATIC:
+        return (
+            "子代理人的 cd 不延續到下一次 Bash 呼叫，只有單一、靜態目標的 cd 放在第一個語句、"
+            "之後以 && 接命令才放行（原因：{}；target={}），裸 cd 仍擋下。可行寫法："
+            "cd <dir> && <cmd>、子 shell (cd <dir> && <cmd>)、git -C <abs> 或絕對路徑。"
+        ).format(detail, target)
+    if rule == RULE_JUDGE_FAILED:
+        return (
+            "裸 cd 的判定失敗（{}），無法確認放行條件，仍擋下（target={}）。可行寫法："
+            "cd <dir> && <cmd>、子 shell (cd <dir> && <cmd>)、git -C <abs> 或絕對路徑。"
+        ).format(detail, target)
+    if rule == RULE_CD_ONLY:
+        return (
+            "整個 Bash 呼叫只有 cd/pushd（target={}）。子代理人的 cd 不延續到下一次 "
+            "Bash 呼叫，單獨 cd 不會改變之後命令的目錄。請把 cd 與要執行的命令寫在同一次"
+            "呼叫（cd <dir> && <cmd>），或改用絕對路徑、git -C <abs>。"
+        ).format(target)
+    if rule == RULE_GIT_COMMIT:
+        return (
+            "cd 之後接 git commit 仍擋下（target={}）：保護分支守衛只解析 "
+            "git -C <abs> commit 與子 shell (cd <abs> && git commit) 兩種寫法。"
+            "請改用其中一種。"
+        ).format(target)
+    if rule == RULE_CWD_DRIFT:
+        return (
+            "同一代理人的工作目錄與第一次不同（首次 {}，本次 {}）：平台可能延續了 cd，"
+            "裸 cd 改回擋下（target={}）。請改用 git -C <abs>、子 shell "
+            "(cd <dir> && <cmd>) 或絕對路徑，並在回報中附上本訊息。"
+        ).format(detail[0], detail[1], target)
+    return (
+        "命令無法切分語句，無法確認 cd 之後是否接其他命令（target={}），裸 cd 仍擋下。"
+        "請改用 git -C <abs>、子 shell (cd <dir> && <cmd>) 或絕對路徑。"
+    ).format(target)
+
+
+def _safe_text(builder, fallback: str, logger) -> str:
+    """判定完成後組文字；組裝失敗回傳固定文字，判定結果不變。"""
+    return build_text_or_fallback(builder, fallback, "bash-edit-guard", logger)
+
+
+def _join_context(parts):
+    """以空行相接，濾掉組裝失敗的空提醒；全空回傳 None（不送 additionalContext）。"""
+    return "\n\n".join(p for p in parts if p) or None
 
 
 def main() -> int:
@@ -529,10 +1016,16 @@ def main() -> int:
         warnings = []
         literal_ranges = _literal_offset_ranges(command)
 
+        cwd = input_data.get("cwd") or os.getcwd()
+
         if _detect_bash_edit_patterns(command, literal_ranges):
             # 診斷日誌記錄完整命令（不截斷）以利 FP 診斷；UI 訊息仍截短顯示
             logger.info("警告: 偵測到編輯操作 - %s", command)
-            warnings.append(_print_warning_message(command))
+            if (_caller_is_subagent(input_data, logger)
+                    and _all_targets_unmanaged(command, cwd, logger)):
+                logger.info("decision=allow reason=unmanaged_subagent_edit cmd=%s", command)
+            else:
+                warnings.append(_safe_text(lambda: _print_warning_message(command), "", logger))
 
         # payload 缺 cwd 時不呼叫 helper（其缺 cwd 會寫 stderr），沿用環境變數
         env_root = os.environ.get('CLAUDE_PROJECT_DIR')
@@ -541,6 +1034,7 @@ def main() -> int:
             if input_data.get("cwd") else None
         )
         bare_cd_target = _find_bare_cd_target(command, literal_ranges, action_root)
+        bare_cd_rule, bare_cd_detail = None, None
         if bare_cd_target is not None:
             # 診斷日誌記錄完整命令 + 命中 target（不截斷）以利 FP 診斷
             logger.info(
@@ -548,42 +1042,72 @@ def main() -> int:
                 bare_cd_target,
                 command,
             )
-            warnings.append(_bare_cd_warning_message(command))
+            bare_cd_rule, bare_cd_detail = _bare_cd_rule_for_caller(command, input_data, logger)
+            if bare_cd_rule == RULE_MAIN:
+                warnings.append(_safe_text(
+                    lambda: _bare_cd_warning_message(command), "", logger))
 
         # 受管路徑分級：寫入目標由 bash-write-boundary-guard 的抽取判定
-        cwd = input_data.get("cwd") or os.getcwd()
         managed = _managed_write_targets(command, cwd, logger)
+        if bare_cd_rule == RULE_CHAINED:
+            failure = _chained_write_failure(command, input_data, cwd, managed, logger)
+            if failure is None:
+                logger.info("decision=allow reason=%s target=%s agent_id=%s cmd=%s",
+                            bare_cd_rule, bare_cd_target, input_data.get("agent_id"), command)
+                bare_cd_target = None
+            else:
+                bare_cd_rule, bare_cd_detail = RULE_JUDGE_FAILED, failure
         ticket_hits, managed_hits = managed if managed is not None else ([], [])
 
-        if not warnings and not ticket_hits and not managed_hits:
+        # 子代理人被擋的裸 cd 沒有提醒（warnings 為空），須另行檢查 bare_cd_target
+        if not warnings and not ticket_hits and not managed_hits and bare_cd_target is None:
             # 不符合任何偵測模式：直接允許
             logger.info("允許: 正常 Bash 命令")
             return 0
 
-        # bare cd 或 ticket md 命中 → DENY（命令送出前擋下）。裸 cd 的已知放行面見
-        # 檔頭「行為」段。cd + edit 同時命中以 deny 為準。
-        if bare_cd_target is not None or ticket_hits:
+        is_agent = _caller_is_subagent(input_data, logger)
+        source = "agent" if is_agent else "main"
+        deny_managed = is_agent and bool(managed_hits)
+
+        # bare cd、ticket md、代理人寫受管路徑任一命中 → DENY（命令送出前擋下）。
+        # 裸 cd 的已知放行面見檔頭「行為」段。cd + edit 同時命中以 deny 為準。
+        if bare_cd_target is not None or ticket_hits or deny_managed:
             reasons = []
             if ticket_hits:
                 logger.info("decision=deny reason=ticket_md paths=%s cmd=%s", ticket_hits, command)
-                reasons.append(_ticket_md_deny_reason(ticket_hits))
+                reasons.append(_safe_text(
+                    lambda: _ticket_md_deny_reason(ticket_hits), BLOCK_REASON_FALLBACK, logger))
+            if deny_managed:
+                logger.info("decision=deny reason=managed_path source=%s paths=%s cmd=%s",
+                            source, managed_hits, command)
+                reasons.append(_safe_text(
+                    lambda: _managed_write_deny_reason(managed_hits),
+                    BLOCK_REASON_FALLBACK, logger))
             if bare_cd_target is not None:
-                reasons.append(_bare_cd_deny_reason(bare_cd_target))
+                logger.info("decision=deny reason=%s target=%s agent_id=%s cmd=%s",
+                            bare_cd_rule, bare_cd_target, input_data.get("agent_id"), command)
+                if bare_cd_rule == RULE_MAIN:
+                    builder = lambda: _bare_cd_deny_reason(bare_cd_target)
+                else:
+                    builder = lambda: _bare_cd_subagent_deny_reason(
+                        bare_cd_rule, bare_cd_target, bare_cd_detail)
+                reasons.append(_safe_text(builder, BLOCK_REASON_FALLBACK, logger))
             emit_hook_output(
                 "PreToolUse",
-                additional_context="\n\n".join(warnings) or None,
+                additional_context=_join_context(warnings),
                 permission_decision="deny",
                 permission_decision_reason="\n\n".join(reasons),
             )
             return 0
 
-        # 其餘受管路徑 → 只送 additionalContext，不帶 permission_decision
+        # 主線程寫其餘受管路徑 → 只送 additionalContext，不帶 permission_decision
         # （不擴大略過權限提示的範圍）
         if managed_hits:
-            logger.info("decision=warn reason=managed_path paths=%s cmd=%s", managed_hits, command)
+            logger.info("decision=warn reason=managed_path source=%s paths=%s cmd=%s",
+                        source, managed_hits, command)
             emit_hook_output(
                 "PreToolUse",
-                additional_context="\n\n".join([_managed_write_warning(managed_hits)] + warnings),
+                additional_context=_join_context([_managed_write_warning(managed_hits)] + warnings),
             )
             return 0
 
@@ -591,7 +1115,7 @@ def main() -> int:
         # （allow 會略過平台的權限提示，等於代用戶核可）
         emit_hook_output(
             "PreToolUse",
-            additional_context="\n\n".join(warnings),
+            additional_context=_join_context(warnings),
         )
 
         return 0
@@ -602,6 +1126,7 @@ def main() -> int:
         return 0
     except Exception as e:
         logger.error("執行錯誤: %s", e)
+        sys.stderr.write("[bash-edit-guard] 執行錯誤，放行: %s\n" % e)
         # 任何錯誤都不阻塊（非阻塞原則）
         return 0
 

@@ -121,6 +121,7 @@ from lib.git_command_parse import (
     find_git_invocations,
     is_literal_pathspec_token,
 )
+from lib.hook_io import BLOCK_REASON_FALLBACK, build_text_or_fallback
 from lib.git_utils import (
     run_git_command,
     get_uncommitted_files_strict,
@@ -444,6 +445,13 @@ def _build_deny_message(broad_command: str, uncommitted: List[FileStatus]) -> st
     )
 
 
+def _print_deny(builder, logger) -> None:
+    """deny 已判定後輸出理由；組裝失敗改印固定文字，結束碼仍由呼叫端回 2。"""
+    text = build_text_or_fallback(
+        builder, BLOCK_REASON_FALLBACK, "bash-git-add-broad-guard", logger)
+    print(text, file=sys.stderr)
+
+
 def main() -> int:
     """Hook 主邏輯：廣域 add 且目前有未提交變更即 DENY，worktree 豁免。"""
     logger = setup_hook_logging("bash-git-add-broad-guard")
@@ -493,7 +501,7 @@ def main() -> int:
     target_cwd, dir_unknown = _resolve_target_dir(broad_entry, logger)
     if dir_unknown:
         logger.warning("廣域 git add 目標目錄無法靜態解析，阻擋：%s", broad_command)
-        print(_build_unknown_dir_message(broad_command), file=sys.stderr)
+        _print_deny(lambda: _build_unknown_dir_message(broad_command), logger)
         return 2
     logger.info("廣域 git add 目標目錄：%s", target_cwd or "(hook 行程 cwd)")
 
@@ -506,7 +514,8 @@ def main() -> int:
     except GitStatusError as exc:
         # fail-closed：無法確認有無他方未提交變更時，不能當作「無變更」放行
         logger.warning("git status 失敗，廣域 git add 保守阻擋：%s（%s）", broad_command, exc)
-        print(_build_status_failure_message(broad_command, str(exc)), file=sys.stderr)
+        reason = str(exc)
+        _print_deny(lambda: _build_status_failure_message(broad_command, reason), logger)
         return 2
     if not uncommitted:
         logger.debug("廣域 add 但目前無未提交變更，無汙染風險，放行")
@@ -516,7 +525,7 @@ def main() -> int:
         "廣域 git add 被阻擋（未提交變更數=%d）：%s",
         len(uncommitted), broad_command,
     )
-    print(_build_deny_message(broad_command, uncommitted), file=sys.stderr)
+    _print_deny(lambda: _build_deny_message(broad_command, uncommitted), logger)
     return 2
 
 

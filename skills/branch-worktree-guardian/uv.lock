@@ -4,11 +4,17 @@ requires-python = ">=3.10"
 
 [[package]]
 name = "branch-worktree-guardian"
-version = "1.0.4"
+version = "1.0.5"
 source = { virtual = "." }
 
 [package.optional-dependencies]
 test = [
+    { name = "pytest" },
+    { name = "pytest-mock" },
+]
+
+[package.dev-dependencies]
+dev = [
     { name = "pytest" },
     { name = "pytest-mock" },
 ]
@@ -19,6 +25,12 @@ requires-dist = [
     { name = "pytest-mock", marker = "extra == 'test'", specifier = ">=3.10" },
 ]
 provides-extras = ["test"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=7.0" },
+    { name = "pytest-mock", specifier = ">=3.10" },
+]
 
 [[package]]
 name = "colorama"

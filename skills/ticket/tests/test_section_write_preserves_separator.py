@@ -56,7 +56,9 @@ def _sep_count(path: Path) -> int:
 def _append(section: str, content: str, replace: bool = False) -> int:
     from ticket_system.commands.track_acceptance import execute_append_log
 
-    ns = argparse.Namespace(ticket_id="T-1", section=section, content=content, replace=replace)
+    ns = argparse.Namespace(
+        ticket_id="T-1", section=section, content=content, replace=replace, fixed_schema=True
+    )
     return execute_append_log(ns, "0.0.0")
 
 

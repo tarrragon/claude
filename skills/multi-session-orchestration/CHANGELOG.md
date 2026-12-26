@@ -2,6 +2,26 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.33.0（2026-12-26）— 本版變更：
+
+- **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
+- **`ticket track conflicts --for`／`--among` 對未比對的票不再印無衝突**：指名的票不受版本範圍限制，依票檔載入。查無此票、票檔讀取失敗或狀態不是 pending／in_progress 時，stderr 指名並以結束碼 2 結束（原為 0），json 帶 `unresolved`。全量模式不變。〈開線與分線〉改以 `ticket track runqueue --format=dag` 與 `ticket track conflicts --among` 產生前驅與同檔關係。
+- **發版時一次取號**：變更片段可用 `skill:`／`skill-level:` 行標明影響的 skill，`changelog-assemble` 在發版時為每個被標明的 skill 進一號、寫 CHANGELOG 首條、同步全部版號住址；執行期不再改版號檔。組裝命令新增必填參數 `--since <上一版發版 tag>`，改過而未標明的 skill 會讓組裝以 1 結束並列名。
+- **主 checkout 禁止直接編輯與提交的範圍擴及 skills 的 `.py`**：原本只涵蓋 `.claude/lib`、`.claude/hooks`，現在 `.claude/skills` 的 `.py` 也要在 linked worktree 內修改並經合併閘門合入；合併 commit 與只改版號欄位（含 `.claude/skills/` 下的 `__init__.py` 的 `__version__`）的 commit 照舊放行，`SKILL.md` 等非 `.py` 檔不受影響。
+- **consumer 的 sync-pull 收尾**：delta 只含 skills 的 `.py` 時，在 main 提交要用 `sync-claude-pull.py --commit-delta`。
+- 看板每條線的標題改標結論狀態（待開線・請開 session、已收線・請關閉、已收線、等你、等主控、停擺、佇列做完・待收線、進行中），取代 session 的 busy、idle；已收線而 session 仍存活的線與已排定未開的線會顯示
+- 看板頂端新增摘要行，列出要開、要關的 session 數、等你的線數與其他待辦件數；`line_status` 輸出同一份結論狀態與摘要行
+- 用戶待辦鍵與線的對應寫入 `line-continuity.md`：`L<n>-開線`、`L<n>-關閉` 等；主控寫佇列行時保留本線已結案的票號
+- **選項空間閘門補四項觸發特徵**：時程與納入與否的選項、轉述他方的選項、票面或規格寫死的選項集、含數字門檻的選項（附量測來源，沒有就寫「無量測依據」），列出前先跑 WRAP W 階段；`askuserquestion-rules` 同步。多線協作中交主控裁定的選項要標明是否已跑 W 階段，沒有標明的由主控提問前先跑（`parallel-dispatch`〈分線時線的義務（強制）〉第 13 條）。
+
+**Version**: 1.32.0（2026-12-24）— 依獨立審查修正。`references/line-continuity.md`〈交給用戶決定的事項〉寫明分界：已有待辦行時回覆寫一句問句加鍵，沒有待辦行或要當場回答時寫齊四項；正例點名對象；〈重述未結清的待辦之前〉改以 `sessionId` 前 8 碼查 log。`references/behavior-change-checkpoints.md` §6 的表分情境列與輸入類別列，情境在本地 main 與分支各執行一次，情境列寫預期、改前觀測與觀測到的狀態，放行、阻擋或結束碼不同時另加一列輸入類別列；固定值限制只適用輸入類別列；副作用不同也填後續控制。SKILL.md 三處同步
+
+**Version**: 1.31.1（2026-12-24）— SKILL.md〈行為變更的判準與分級〉的盤點表一句不再列舉最低輸入類別，改為指向 `references/behavior-change-checkpoints.md` §6，與 1.30.0 的類別一致
+
+**Version**: 1.31.0（2026-12-24）— `references/line-continuity.md` §2〈用戶待辦〉新增〈交給用戶決定的事項〉：待辦行、回覆與發版總結中要用戶決定的內容，先查證現況，再寫齊問題、選項、建議、不處理的後果，附自檢問句與正反例，並寫明看板與 `line_status` 不截斷但只讀單行；新增〈重述未結清的待辦之前〉，列出各類待辦的完成查證來源。SKILL.md 核心原則與檢查清單同步
+
+**Version**: 1.30.0（2026-12-24）— `references/behavior-change-checkpoints.md` §6〈輸入類別盤點表〉重寫：先以票面情境實測再列程式分支；最低輸入類別補「依賴匯入失敗」「初始或退化狀態」；掃描專案檔案的拒絕條件以下游專案資料核對；表增加「後續控制」欄，寫出原結果觸發的控制與改判後的承擔者；審查者自備至少一組表外輸入並實跑
+
 **Version**: 1.29.0（2026-12-09）— 〈行為變更的判準與分級〉補七項：收緊與放寬須等主控回覆放行才送閘、比較基準為本地 main、條文票反轉既有指引時 grep 規範層舊結論、共用判定列全部使用端與使用者類型（路由 PC-LLM-005）、代理值與補償機制列全路徑、輸入類別盤點表（四類最低輸入與 any／all 空集合）、只改失效落點新增一列，另補放行改為權限提示與新增判準後回掃。分級表各列只寫主張，完整檢查點新增 `references/behavior-change-checkpoints.md`；檢查清單補對應項
 
 **Version**: 1.28.1（2026-12-04）— SKILL.md §3〈閘門紅燈〉列補一句：本分支造成且符合 skip-gate〈豁免情況〉「設定或靜態盤點檢查紅燈」列者，線直接修並在票面記錄紅燈訊息，其餘派 incident-responder

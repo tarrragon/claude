@@ -530,6 +530,50 @@ def _parse_ticket_blocked_by(ticket_id: str) -> list[str]:
         return []
 
 
+MAIN_MERGE_TIMEOUT_SECONDS = 120
+
+
+def _merge_state(worktree_path: str) -> tuple[bool, list[str]]:
+    """以 git 狀態回報合併結果：（是否仍在合併中, 衝突檔清單）。
+
+    不比對 git merge 的輸出文字：CONFLICT 寫在 stdout，run_git_command 失敗時只回傳 stderr。
+    """
+    merging, _ = run_git_command(
+        ["rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=worktree_path
+    )
+    listed, output = run_git_command(
+        ["diff", "--name-only", "--diff-filter=U"], cwd=worktree_path
+    )
+    return merging, output.splitlines() if listed else []
+
+
+def _print_leftover_locks(worktree_path: str) -> None:
+    """列出合併失敗後殘留的 HEAD、index 與分支鎖檔。只回報，不刪除。"""
+    names = ["HEAD.lock", "index.lock"]
+    on_branch, branch = run_git_command(
+        ["symbolic-ref", "-q", "--short", "HEAD"], cwd=worktree_path
+    )
+    if on_branch:
+        names.append(f"refs/heads/{branch}.lock")
+
+    found = False
+    for name in names:
+        ok, git_path = run_git_command(["rev-parse", "--git-path", name], cwd=worktree_path)
+        if not ok:
+            print(f"[警告] 無法檢查鎖檔 {name}：{git_path}", file=sys.stderr)
+            continue
+        path = os.path.join(worktree_path, git_path)
+        try:
+            size = os.path.getsize(path)
+        except FileNotFoundError:
+            continue  # 沒有殘留是常態
+        print(CreateMessages.LEFTOVER_LOCK.format(path=path, size=size))
+        found = True
+
+    if found:
+        print(CreateMessages.LEFTOVER_LOCK_HINT)
+
+
 def _merge_main_baseline(worktree_path: str, base: str) -> bool:
     """worktree 建立後確定性同步 main（issue #77 決議 A：治本）。
 
@@ -561,7 +605,8 @@ def _merge_main_baseline(worktree_path: str, base: str) -> bool:
 
     print(CreateMessages.MAIN_MERGE_HEADER.format(base=DEFAULT_BASE_BRANCH))
     success, output = run_git_command(
-        ["merge", DEFAULT_BASE_BRANCH, "--no-edit"], cwd=worktree_path
+        ["merge", DEFAULT_BASE_BRANCH, "--no-edit"], cwd=worktree_path,
+        timeout=MAIN_MERGE_TIMEOUT_SECONDS,
     )
     if success:
         if "up to date" in output.lower() or not output.strip():
@@ -570,15 +615,20 @@ def _merge_main_baseline(worktree_path: str, base: str) -> bool:
             print(CreateMessages.MAIN_MERGE_SUCCESS.format(base=DEFAULT_BASE_BRANCH))
         return True
 
-    if "conflict" in output.lower():
+    merging, conflicts = _merge_state(worktree_path)
+    if conflicts:
         print(CreateMessages.MAIN_MERGE_CONFLICT.format(
-            base=DEFAULT_BASE_BRANCH, worktree_path=worktree_path, output=output
+            base=DEFAULT_BASE_BRANCH, worktree_path=worktree_path,
+            output="\n".join(conflicts),
         ))
-        return False
-
-    print(CreateMessages.MAIN_MERGE_FAILED.format(
-        base=DEFAULT_BASE_BRANCH, error=output, worktree_path=worktree_path
-    ))
+    else:
+        print(CreateMessages.MAIN_MERGE_FAILED.format(
+            base=DEFAULT_BASE_BRANCH, error=output or CreateMessages.GIT_NO_OUTPUT,
+            worktree_path=worktree_path,
+        ))
+        if merging:
+            print(CreateMessages.MERGE_INCOMPLETE)
+    _print_leftover_locks(worktree_path)
     return False
 
 
@@ -621,7 +671,23 @@ def _sync_macos_xcconfig(worktree_path: str) -> None:
         print(CreateMessages.MACOS_PODS_HINT.format(worktree_path=worktree_path))
 
 
-def _merge_blocked_by_branches(ticket_id: str, worktree_path: str) -> None:
+def _report_dependency_merge_failure(branch: str, worktree_path: str, error: str) -> None:
+    """依賴分支合併失敗：列衝突檔或未完成狀態、中止命令與殘留鎖檔。"""
+    print(f"  {CreateMessages.DEPENDENCY_MERGE_FAILED.format(branch=branch)}")
+    merging, conflicts = _merge_state(worktree_path)
+    if conflicts:
+        print("衝突詳情：\n" + "\n".join(conflicts))
+    elif merging:
+        print(error or CreateMessages.GIT_NO_OUTPUT)
+        print(CreateMessages.MERGE_INCOMPLETE)
+    else:
+        print(error or CreateMessages.GIT_NO_OUTPUT)
+    if merging:
+        print(CreateMessages.DEPENDENCY_MERGE_ABORT_HINT.format(worktree_path=worktree_path))
+    _print_leftover_locks(worktree_path)
+
+
+def _merge_blocked_by_branches(ticket_id: str, worktree_path: str) -> bool:
     """
     合併 blockedBy 依賴的 feat 分支到新建的 worktree
 
@@ -633,10 +699,13 @@ def _merge_blocked_by_branches(ticket_id: str, worktree_path: str) -> None:
     Args:
         ticket_id: 當前 Ticket ID
         worktree_path: 新建 worktree 的路徑（用於在其中執行 git merge）
+
+    Returns:
+        bool: False 表示某個依賴合併失敗（訊息已輸出，其後的依賴不再合併）
     """
     blocked_by_ids = _parse_ticket_blocked_by(ticket_id)
     if not blocked_by_ids:
-        return
+        return True
 
     print()
     print(CreateMessages.DEPENDENCY_SECTION_HEADER)
@@ -658,13 +727,17 @@ def _merge_blocked_by_branches(ticket_id: str, worktree_path: str) -> None:
         # 執行 git merge（在 worktree 目錄下）
         success, output = run_git_command(
             ["merge", dep_branch, "--no-edit"],
-            cwd=worktree_path
+            cwd=worktree_path,
+            timeout=MAIN_MERGE_TIMEOUT_SECONDS,
         )
 
         if success:
             print(f"  {CreateMessages.DEPENDENCY_MERGED.format(branch=dep_branch)}")
         else:
-            print(f"  {CreateMessages.DEPENDENCY_MERGE_FAILED.format(branch=dep_branch)}")
+            _report_dependency_merge_failure(dep_branch, worktree_path, output)
+            return False
+
+    return True
 
 
 def _query_ticket_file_status(ticket_id: str) -> Optional[str]:
@@ -764,9 +837,6 @@ def _cmd_create_validate_and_execute(
         print(f"[錯誤] 建立 worktree {reason}：{output}")
         return 1
 
-    # 成功輸出
-    _cmd_create_print_success(ticket_id, branch_name, base, worktree_path)
-
     # 補齊 gitignored 的 macOS 建置前置檔案（xcconfig）
     _sync_macos_xcconfig(worktree_path)
 
@@ -775,7 +845,11 @@ def _cmd_create_validate_and_execute(
         return 1
 
     # 自動合併 blockedBy 依賴的 feat 分支
-    _merge_blocked_by_branches(ticket_id, worktree_path)
+    if not _merge_blocked_by_branches(ticket_id, worktree_path):
+        return 1
+
+    # 兩種合併都成功才回報建立成功
+    _cmd_create_print_success(ticket_id, branch_name, base, worktree_path)
 
     return 0
 
@@ -1533,8 +1607,9 @@ def _merge_through_gate(
     ok, base_head = _git_out(["rev-parse", DEFAULT_BASE_BRANCH], root)
     base_head = base_head if ok else "未知"
 
-    def record(phase: str, commit: str, result: Optional[str] = None) -> None:
-        emit_gate_line(root, gate_line(phase, DEFAULT_BASE_BRANCH, branch_name, commit, result, gate.batch_id))
+    def record(phase: str, commit: str, result: Optional[str] = None, **cause: str) -> None:
+        line = gate_line(phase, DEFAULT_BASE_BRANCH, branch_name, commit, result, gate.batch_id, **cause)
+        emit_gate_line(root, line)
 
     record("開始", base_head)
     try:
@@ -1566,7 +1641,7 @@ def _merge_through_gate(
     if outcome.ok:
         record("結束", outcome.commit_sha, GATE_WRITTEN)
     else:
-        record("結束", base_head, gate_result_label(outcome.error))
+        record("結束", base_head, gate_result_label(outcome.kind), cause=outcome.cause)
     return _print_merge_outcome(outcome, cleanup_args)
 
 
@@ -1660,7 +1735,9 @@ def _check_working_tree_clean(worktree_path: str) -> tuple[bool, int]:
 
 _CLEANUP_REEXPORTS = frozenset({
     "_ancestor_pids",
+    "_branch_delete_failure_message",
     "_branch_delivered",
+    "_caller_is_inside",
     "_cleanup_check_level1",
     "_cleanup_check_level2",
     "_cleanup_check_level2_and_3",
@@ -1678,15 +1755,30 @@ _CLEANUP_REEXPORTS = frozenset({
     "_cleanup_single",
     "_cleanup_target_arg",
     "_cleanup_verify_all_gates",
+    "_delete_branch",
+    "_dispatch_not_removable_reason",
+    "_dispatch_points_to",
+    "_gate_category",
+    "_inspect_lock",
     "_is_branch_merged_to_base",
     "_is_branch_pushed",
+    "_load_dispatches",
     "_lock_holder_alive",
+    "_lock_not_removable_reason",
     "_lock_pid",
+    "_main_checkout_not_removable_reason",
     "_parent_pid",
     "_parse_worktree_lock",
+    "_print_merged_plan",
     "_recovery_unmet_conditions",
+    "_scratch_files",
+    "_ticket_not_removable_reason",
     "_timed_git_remove",
+    "_tree_not_removable_reason",
     "cmd_cleanup",
+    "cmd_cleanup_if_removable",
+    "cmd_cleanup_merged",
+    "not_removable_reasons",
 })
 
 
@@ -1703,6 +1795,26 @@ def __getattr__(name: str):
     if name in _CLEANUP_REEXPORTS:
         return getattr(_load_cleanup_command(), name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _dispatch_cleanup(args) -> int:
+    """cleanup 子命令的參數互斥檢查與分派；新旗標的互斥違反以 2 結束。"""
+    if args.merged:
+        if args.ticket_id or args.branch or args.force or args.unlock or args.if_removable:
+            print(CleanupMessages.MERGED_EXCLUSIVE)
+            return 2
+        return _load_cleanup_command().cmd_cleanup_merged()
+    if args.if_removable:
+        if not args.ticket_id or args.branch:
+            print(CleanupMessages.IF_REMOVABLE_NEEDS_TICKET)
+            return 2
+        return _load_cleanup_command().cmd_cleanup_if_removable(args.ticket_id)
+    if args.ticket_id and args.branch:
+        print("[錯誤] cleanup 的 <ticket-id> 與 --branch 擇一，不可同時指定")
+        return 1
+    return _load_cleanup_command().cmd_cleanup(
+        args.ticket_id, force=args.force, branch=args.branch, unlock=args.unlock
+    )
 
 
 # ===== 主程式入口 =====
@@ -1808,6 +1920,16 @@ def main():
         action="store_true",
         help="worktree 被鎖時解鎖後再移除（預設遇鎖停手；鎖可能屬仍在使用的代理人）"
     )
+    cleanup_parser.add_argument(
+        "--merged",
+        action="store_true",
+        help="清除全部可清的 worktree 與分支（票終態、乾淨、已併入、無他人鎖與派發）"
+    )
+    cleanup_parser.add_argument(
+        "--if-removable",
+        action="store_true",
+        help="指定票號：可清就清，不可清印理由並以 0 結束"
+    )
 
     args = parser.parse_args()
 
@@ -1828,12 +1950,7 @@ def main():
             skip_gate_reason=args.skip_gate, message=args.message, ticket=args.ticket,
         )
     elif args.command == "cleanup":
-        if args.ticket_id and args.branch:
-            print("[錯誤] cleanup 的 <ticket-id> 與 --branch 擇一，不可同時指定")
-            return 1
-        return _load_cleanup_command().cmd_cleanup(
-            args.ticket_id, force=args.force, branch=args.branch, unlock=args.unlock
-        )
+        return _dispatch_cleanup(args)
     else:
         parser.print_help()
         return 1

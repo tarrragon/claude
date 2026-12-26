@@ -108,6 +108,27 @@ class TestComputeOverflowTargetVersionOpenSuccessor:
         assert reason == "修復/改善/分析/文件類型歸下一個 patch（相對凍結版本 patch+1）"
 
 
+class TestOverflowTargetNewFeatureTakesMinor:
+    """新功能的凍結溢出只取 minor 後繼，修復類仍取最近後繼"""
+
+    @pytest.mark.parametrize(
+        "action,expected", [("新增", "0.2.0"), ("修復", "0.1.1")]
+    )
+    def test_successor_by_action(self, tmp_path, action, expected):
+        _write_todolist(
+            tmp_path,
+            [
+                {"version": "0.1.0", "status": "active", "scope": "frozen"},
+                {"version": "0.1.1", "status": "planned"},
+                {"version": "0.2.0", "status": "planned"},
+            ],
+        )
+        with patch.object(vr, "get_project_root", return_value=tmp_path):
+            target, _ = vr.compute_overflow_target_version("0.1.0", "IMP", action)
+
+        assert target == expected
+
+
 class TestOverflowTargetCrossCheckWithTicketLib:
     """對照測試：同一 fixture 下，version-release 複本與 ticket lib 結果逐案相等"""
 
@@ -165,6 +186,35 @@ class TestOverflowTargetCrossCheckWithTicketLib:
                 "0.1.0",
                 "DOC",
                 "撰寫",
+            ),
+            (
+                [
+                    {"version": "0.1.0", "status": "active", "scope": "frozen"},
+                    {"version": "0.1.1", "status": "planned"},
+                    {"version": "0.2.0", "status": "planned"},
+                ],
+                "0.1.0",
+                "IMP",
+                "新增",
+            ),
+            (
+                [
+                    {"version": "0.1.0", "status": "active", "scope": "frozen"},
+                    {"version": "0.1.1", "status": "planned"},
+                    {"version": "0.2.0", "status": "planned"},
+                ],
+                "0.1.0",
+                "IMP",
+                "修復",
+            ),
+            (
+                [
+                    {"version": "0.1.0", "status": "active", "scope": "frozen"},
+                    {"version": "0.1.1", "status": "planned"},
+                ],
+                "0.1.0",
+                "IMP",
+                "新增",
             ),
         ],
     )

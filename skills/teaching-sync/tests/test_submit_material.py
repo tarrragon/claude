@@ -49,8 +49,15 @@ with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as fh:
 args = sys.argv[1:]
 if args[:2] == ["auth", "status"]:
     sys.exit(int(os.environ.get("STUB_AUTH_RC", "0")))
+if args[:2] == ["label", "list"]:
+    print(os.environ.get("STUB_LABELS", "[]"))
+    sys.exit(int(os.environ.get("STUB_LABEL_LIST_RC", "0")))
+if args[:2] == ["issue", "list"]:
+    print(os.environ.get("STUB_ISSUES", "[]"))
+    sys.exit(int(os.environ.get("STUB_ISSUE_LIST_RC", "0")))
 if args[:2] == ["issue", "create"]:
     print("https://github.com/tarrragon/blog/issues/7")
+    sys.exit(int(os.environ.get("STUB_CREATE_RC", "0")))
 if args[:2] == ["issue", "view"]:
     print(os.environ.get("STUB_COMMENTS", '{"comments": []}'))
     sys.exit(int(os.environ.get("STUB_VIEW_RC", "0")))
@@ -452,3 +459,238 @@ def test_explicit_short_name_uses_word_boundary(short_env):
     allowed = CLEAN_MATERIAL.replace("說明。", "說明。rapid 與 apis 不算。")
     assert submit(short_env, blocked, "--dry-run", "--project-name", "api").returncode == 1
     assert submit(short_env, allowed, "--dry-run", "--project-name", "api").returncode == 0
+
+
+# --- 3.10.0-W1-506：Action 觸發字樣、佔位值、身分欄位與 email 邊界 ---
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(CLEAN_MATERIAL.replace("說明。", "說明。請 @claude 看。"), id="body"),
+        pytest.param(CLEAN_MATERIAL.replace("title: 並行", "title: @Claude 並行"), id="title"),
+    ],
+)
+def test_action_trigger_rejected(env, text):
+    result = submit(env, text)
+    assert result.returncode == 1
+    assert "會觸發 blog Action 的字樣" in result.stderr
+    assert gh_calls(env) == []
+
+
+def test_frontmatter_values(env):
+    """佔位值拒送、未閉合指出原因、成對引號不進標籤。"""
+    placeholder = submit(env, CLEAN_MATERIAL.replace("form: 事後檢討", "form: <實作紀錄｜取捨>"))
+    assert placeholder.returncode == 1
+    assert "frontmatter 欄位 form 仍是範本佔位字：<實作紀錄｜取捨>" in placeholder.stderr
+
+    unclosed = submit(env, CLEAN_MATERIAL.replace("category: inbox\n---", "category: inbox"))
+    assert unclosed.returncode == 1
+    assert "frontmatter 沒有結尾的 ---" in unclosed.stderr
+    assert "缺欄位" not in unclosed.stderr
+    assert gh_calls(env) == []
+
+    for quoted in ('"實測"', "'實測'"):
+        Path(env["vars"]["STUB_LOG"]).unlink(missing_ok=True)
+        result = submit(env, CLEAN_MATERIAL.replace("form: 事後檢討", f"form: {quoted}"))
+        assert result.returncode == 0, result.stderr
+        assert "form:實測" in issue_create_call(env)
+
+
+SECOND_CLAIM = "### 主張 2：第二條\n\n- 條件：x\n\n## 換名測試"
+
+
+def test_each_claim_needs_identity(env):
+    text = CLEAN_MATERIAL.replace("## 換名測試", SECOND_CLAIM)
+    lineno = text.splitlines().index("### 主張 2：第二條") + 1
+    result = submit(env, text)
+    assert result.returncode == 1
+    assert f"第 {lineno} 行的主張沒有身分欄位" in result.stderr
+    assert gh_calls(env) == []
+
+    blank = submit(env, text.replace("- 條件：x", "- 身分："))
+    assert blank.returncode == 1
+    assert "拒送：1 項" in blank.stderr
+
+    no_heading = CLEAN_MATERIAL.replace("### 主張 1：", "### ")
+    assert submit(env, no_heading, "--dry-run").returncode == 0
+    missing_all = submit(env, no_heading.replace("- 身分：實測", ""), "--dry-run")
+    assert missing_all.returncode == 1
+    assert "材料沒有任何" in missing_all.stderr
+
+
+@pytest.mark.parametrize(
+    "inserted, category",
+    [
+        ("用 node@20.1.0 。", None),
+        ("用 pkg@1.2.3-beta 。", None),
+        ("寄 a@b.com 。", "email"),
+        ("寄 a@b.com.tw 。", "email"),
+        ("登入 root@10.0.0.1 後", "user@host"),
+        ("login root@10.0.0.1.", "user@host"),
+        ("登入 user+tag@10.0.0.1 後", "user@host"),
+        ("路徑 /root@10.0.0.1 後", "user@host"),
+        # 五段以上不是 IPv4，兩條規則都不命中；記錄現行判定
+        ("登入 root@10.0.0.1.2 後", None),
+        ("登入 x@1.2.3.4.5 後", None),
+    ],
+)
+def test_email_rule_boundaries(env, inserted, category):
+    result = submit(env, CLEAN_MATERIAL.replace("說明。", f"說明。{inserted}"), "--dry-run")
+    if category is None:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1
+        assert f"[{category}]" in result.stderr
+
+
+# --- 3.10.0-W1-505：公開 repo 的副作用與送出順序 ---
+
+TITLE = "並行提交時共用 index 會吸入他人的暫存檔"
+LABELS = ["form:事後檢討", "topic:git", "category:inbox"]
+
+
+def calls_of(env, *prefix):
+    return [c for c in gh_calls(env) if c[:2] == list(prefix)]
+
+
+def named(*names):
+    return json.dumps([{"name": name} for name in names], ensure_ascii=False)
+
+
+def issue_list(*titles):
+    return json.dumps([{"number": n, "title": t} for n, t in enumerate(titles, start=3)], ensure_ascii=False)
+
+
+@pytest.mark.parametrize(
+    "existing, created",
+    [
+        pytest.param([], LABELS, id="none-exist"),
+        pytest.param(LABELS, [], id="all-exist"),
+        pytest.param(["Form:事後檢討", "topic:git"], ["category:inbox"], id="case-insensitive"),
+    ],
+)
+def test_labels_created_only_when_missing(env, existing, created):
+    result = submit(env, CLEAN_MATERIAL, STUB_LABELS=named(*existing))
+    assert result.returncode == 0, result.stderr
+    creates = calls_of(env, "label", "create")
+    assert [c[2] for c in creates] == created
+    assert all("--force" not in c for c in creates)
+
+
+def test_duplicate_title_rejected(env):
+    """E1：同標題拒送，標題不同的材料照常送出。"""
+    duplicate = submit(env, CLEAN_MATERIAL, "--source-ticket", "9.9.9-W1-001",
+                       STUB_ISSUES=issue_list("別的題目", f"  {TITLE} "))
+    assert duplicate.returncode == 1
+    assert calls_of(env, "issue", "create") == []
+    assert calls_of(env, "label", "create") == []
+    assert "#4" in duplicate.stderr
+    assert ('ticket track append-log 9.9.9-W1-001 --section Solution "blog 送件：tarrragon/blog#4"'
+            in duplicate.stderr)
+
+    without_ticket = submit(env, CLEAN_MATERIAL, STUB_ISSUES=issue_list(TITLE))
+    assert "ticket track append-log <來源票> --section Solution" in without_ticket.stderr
+
+    different = submit(env, CLEAN_MATERIAL, STUB_ISSUES=issue_list(TITLE + "二"))
+    assert different.returncode == 0, different.stderr
+    assert len(calls_of(env, "issue", "create")) == 1
+
+
+def test_issue_list_at_limit_is_noted(env):
+    result = submit(env, CLEAN_MATERIAL, STUB_ISSUES=issue_list(*["別的題目"] * 1000))
+    assert result.returncode == 0, result.stderr
+    assert "只比對最近 1000 筆" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "overrides, code, creates",
+    [
+        pytest.param({"STUB_LABEL_LIST_RC": "1"}, 5, 0, id="label-list-fails"),
+        pytest.param({"STUB_LABELS": "not json"}, 5, 0, id="label-list-unparsable"),
+        pytest.param({"STUB_ISSUE_LIST_RC": "1"}, 5, 0, id="issue-list-fails"),
+        pytest.param({"STUB_ISSUES": "not json"}, 5, 0, id="issue-list-unparsable"),
+        pytest.param({"STUB_CREATE_RC": "1"}, 5, 1, id="issue-create-fails"),
+        pytest.param({"STUB_AUTH_RC": "1"}, 3, 0, id="gh-unauthenticated"),
+    ],
+)
+def test_exit_codes_distinguish_create_failure(env, overrides, code, creates):
+    result = submit(env, CLEAN_MATERIAL, **overrides)
+    assert result.returncode == code, result.stderr
+    assert "未送出" in result.stderr
+    assert len(calls_of(env, "issue", "create")) == creates
+
+
+@pytest.mark.parametrize(
+    "overrides, kind",
+    [
+        pytest.param({"STUB_ISSUES": "null"}, "issue", id="issue-list-null"),
+        pytest.param({"STUB_LABELS": "null"}, "label", id="label-list-null"),
+        pytest.param({"STUB_ISSUES": '{"x": 1}'}, "issue", id="issue-list-object"),
+    ],
+)
+def test_list_output_not_array_is_not_submitted(env, overrides, kind):
+    result = submit(env, CLEAN_MATERIAL, **overrides)
+    assert result.returncode == 5, result.stderr
+    assert f"未送出：{kind} 清單格式不符" in result.stderr
+    assert calls_of(env, "issue", "create") == []
+
+
+def run_in_process(env, monkeypatch, patch, *extra):
+    """在行程內呼叫 main，用於需要替換模組函式的案例；gh 與 ticket 仍是替身。"""
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import submit_material
+
+    for name, value in env["vars"].items():
+        if name.startswith(("TEACHING_SYNC_", "STUB_")):
+            monkeypatch.setenv(name, value)
+    monkeypatch.chdir(env["repo"])
+    patch(submit_material)
+    material = env["tmp"] / "material.md"
+    material.write_text(CLEAN_MATERIAL, encoding="utf-8")
+    return submit_material.main([str(material), *extra])
+
+
+def test_interrupt_during_query_keeps_write_back(env, monkeypatch):
+    def interrupt():
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_in_process(
+            env,
+            monkeypatch,
+            lambda module: monkeypatch.setattr(module, "report_pending_replies", interrupt),
+            "--source-ticket",
+            "9.9.9-W1-001",
+        )
+    log = Path(env["vars"]["STUB_TICKET_LOG"]).read_text(encoding="utf-8")
+    assert "blog 送件：tarrragon/blog#7" in log
+
+
+def test_create_without_result_says_outcome_unknown(env, monkeypatch, capsys):
+    def patch(module):
+        real = module.gh
+        monkeypatch.setattr(module, "gh", lambda args: None if args[:2] == ["issue", "create"] else real(args))
+
+    assert run_in_process(env, monkeypatch, patch) == 5
+    assert "結果不明，先到 issue 清單確認再重跑" in capsys.readouterr().err
+
+
+def test_material_from_other_repo_queries_cwd_submissions(submitted_env):
+    """送件紀錄以 cwd 的 repo 為準：材料所在 repo 的紀錄（#9）不查。"""
+    other = _init_repo(submitted_env["tmp"] / "other-proj")
+    tickets = other / "docs" / "work-logs" / "v1" / "tickets"
+    tickets.mkdir(parents=True)
+    (tickets / "2.0.0-W1-001.md").write_text("blog 送件：tarrragon/blog#9\n", encoding="utf-8")
+    material = other / "material.md"
+    material.write_text(CLEAN_MATERIAL, encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), str(material), "--project-name", "other-proj"],
+        cwd=submitted_env["repo"],
+        env={**submitted_env["vars"], "STUB_COMMENTS": ONE_PENDING},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert PENDING_LINE in result.stdout
+    assert [c[2] for c in calls_of(submitted_env, "issue", "view")] == ["3"]

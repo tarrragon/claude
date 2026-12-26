@@ -228,7 +228,7 @@ def test_invalid_value_with_colon_includes_nested_hint(project_dir, logger):
     """value 含冒號時警告訊息應附 nested 結構誤用提示（PC-117 / W17-111）。
 
     模擬 PM 將 multi_view_status 與子欄位寫在同一行（如 `multi_view_status: status: skipped`），
-    _parse_field 將整段冒號後內容當作 value 回傳，觸發 invalid value 分支。
+    effective_field 將整段冒號後內容當作 value 回傳，觸發 invalid value 分支。
     """
     body = (
         "multi_view_status: status: skipped\n"
@@ -250,18 +250,16 @@ def test_invalid_value_multiline_nested_includes_nested_hint(project_dir, logger
     """多行 nested YAML 結構也應觸發 invalid 分支與 nested 提示（W17-112 / PC-117）。
 
     W17-095 收尾踩坑案例的多行 nested 形式必須與同行形式行為一致。
-    regex `^\\s*multi_view_status\\s*:\\s*(.+?)\\s*$` 中 `\\s*` 跨行吞 newline + 縮排，
-    故多行 nested 也會 match → value = 'status: skipped' → 觸發 invalid value 分支。
+    欄位行冒號後為空時向下取值 → value = 'status: skipped' → 觸發 invalid value 分支。
+    code fence 內的寫法不算欄位行（見 test_fenced_only_field_should_warn_missing）。
     """
     content = (
         "---\nid: 0.18.0-W10-999\ntype: ANA\n---\n\n"
         "## Problem Analysis\n\nsome analysis\n\n"
         "## Solution\n\n"
-        "```yaml\n"
         "multi_view_status:\n"
         "  status: skipped\n"
-        "  reason: \"test\"\n"
-        "```\n\n"
+        "  reason: \"test\"\n\n"
         "## Test Results\n\n"
     )
     fm = {"id": "0.18.0-W10-999", "type": "ANA"}
@@ -273,6 +271,66 @@ def test_invalid_value_multiline_nested_includes_nested_hint(project_dir, logger
     assert "偵測到值含冒號" in msg, "訊息應含 nested 提示"
     assert "nested YAML" in msg
     assert "multi_view_status: skipped" in msg, "訊息應含 flat 範例"
+
+
+# ---------------------------------------------------------------------------
+# 欄位行定位：清單項、多行取最後一行、fence 排除、命中原文
+# ---------------------------------------------------------------------------
+
+def _check(body, project_dir, logger):
+    fm = {"id": "0.18.0-W10-999", "type": "ANA"}
+    return check_multi_view_status(_make_content(body), fm, project_dir, logger)
+
+
+@pytest.mark.parametrize("marker", ["- ", "* ", "  - "])
+def test_list_item_field_and_subfield_should_pass(project_dir, logger, marker):
+    body = f"{marker}multi_view_status: skipped\n{marker}reason: 僅彙整既有資料\n"
+
+    assert _check(body, project_dir, logger) == (False, None)
+
+
+def test_last_field_line_wins_over_earlier_invalid(project_dir, logger):
+    body = "multi_view_status: done\nmulti_view_status: skipped\nreason: 僅彙整既有資料\n"
+
+    assert _check(body, project_dir, logger) == (False, None)
+
+
+def test_last_field_line_wins_over_earlier_valid(project_dir, logger):
+    body = "multi_view_status: skipped\nreason: x\n- multi_view_status: done\n"
+
+    should_warn, msg = _check(body, project_dir, logger)
+
+    assert should_warn is True
+    assert "值非法" in msg
+    assert "命中原文: - multi_view_status: done" in msg
+    assert "ticket track fix-multi-view-status 0.18.0-W10-999" in msg
+
+
+def test_fenced_example_does_not_override_field(project_dir, logger):
+    body = (
+        "multi_view_status: skipped\nreason: 僅彙整既有資料\n\n"
+        "```\nmulti_view_status: done\n```\n"
+    )
+
+    assert _check(body, project_dir, logger) == (False, None)
+
+
+def test_fenced_only_field_should_warn_missing(project_dir, logger):
+    body = "```yaml\nmulti_view_status: skipped\nreason: x\n```\n"
+
+    should_warn, msg = _check(body, project_dir, logger)
+
+    assert should_warn is True
+    assert "缺少 multi_view_status 標註" in msg
+
+
+def test_fenced_subfield_does_not_satisfy_requirement(project_dir, logger):
+    body = "multi_view_status: skipped\n\n```\nreason: 範例\n```\n"
+
+    should_warn, msg = _check(body, project_dir, logger)
+
+    assert should_warn is True
+    assert "缺少必填子欄位" in msg
 
 
 # ---------------------------------------------------------------------------

@@ -69,6 +69,25 @@ def _disable_periodic_suite(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _clear_gate_only_env(monkeypatch):
+    """呼叫端殘留的閘門專用設定（merge_gate.GATE_ONLY_ENV）會改變批次與卡住判定行為。
+
+    自行設定的測試照舊覆寫。
+    """
+    for var in ("MERGE_GATE_BATCH_MAX", "MERGE_GATE_SILENCE_SECONDS"):
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_slot_dir(tmp_path_factory, monkeypatch):
+    """含豁免清單外路徑的合併會取用 heavy 名額：指向暫存目錄，避免排到本機真實名額。
+
+    自行設定 CLAUDE_SLOT_LOCK_DIR 的測試照舊覆寫。
+    """
+    monkeypatch.setenv("CLAUDE_SLOT_LOCK_DIR", str(tmp_path_factory.mktemp("slot-dir")))
+
+
+@pytest.fixture(autouse=True)
 def _isolate_derived_data(tmp_path, monkeypatch):
     """cleanup 的 DerivedData 清理指向 tmp 下不存在的目錄，避免測試掃描或刪除真實的 ~/Library。
 
@@ -85,6 +104,28 @@ def _isolate_derived_data(tmp_path, monkeypatch):
         except ImportError:
             continue  # scripts 套件名稱不在 sys.path 時只有頂層名稱，略過即可
         monkeypatch.setattr(module, "DERIVED_DATA_ROOT", tmp_path / "no-derived-data")
+
+
+_AMPLE_DISK_BYTES = 100 * 1024 ** 3
+
+
+@pytest.fixture(autouse=True)
+def _ample_disk(monkeypatch):
+    """可用磁碟讀數固定為充足：無摘要紅燈的環境判定不得依賴測試機磁碟。
+
+    只替換讀數的注入點，判定函式照跑；要測低磁碟的案例自行覆寫。兩種模組名稱都要替換。
+    """
+    import importlib
+
+    scripts_dir = str(Path(__file__).resolve().parent.parent / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    for name in ("gate_result", "scripts.gate_result"):
+        try:
+            module = importlib.import_module(name)
+        except ImportError:
+            continue  # scripts 套件名稱不在 sys.path 時只有頂層名稱，略過即可
+        monkeypatch.setattr(module, "_free_disk_bytes", lambda _path: _AMPLE_DISK_BYTES)
 
 
 # ===== 樣本資料 =====

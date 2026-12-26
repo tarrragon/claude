@@ -7,13 +7,13 @@ MergeOutcome 為結果。_sleep／_clock 是測試接縫，只在本模組替換
 """
 
 import contextlib
+import errno
 import os
-import re
 import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Callable, ContextManager, Optional
+from typing import Callable, ContextManager, NamedTuple, Optional
 
 try:
     from .constants import DEFAULT_BASE_BRANCH
@@ -71,12 +71,41 @@ _ISOLATED_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 _LOG_FILE = os.path.join(".claude", "logs", "worktree-merge.log")  # 與 merge_gate._LOG_FILE 同一份日誌
 
 
-# 未判定：套件卡住或總時長逾時，測試沒有跑出紅燈或綠燈。理由文字以此標記起頭，批次與單票路徑靠它辨識
-UNDETERMINED_MARKER = "[未判定]"
+# 套件結果類別：處置與結果標籤只看類別；理由文字只供人讀，不用來判定
+KIND_GREEN = "green"
+KIND_RED = "red"  # 套件實跑失敗
+KIND_UNDETERMINED = "undetermined"  # 卡住或總時長逾時
+KIND_NOT_EXECUTED = "not_executed"  # 名額閘門放棄等待，測試沒有開始跑
+# 不是套件紅燈的失敗（狀態污染、缺生成產物、宣告格式錯誤、檢查端例外、合併衝突、CAS 耗盡等）：處置同 red
+KIND_ABORTED = "aborted"
+KIND_ENV_ERROR = "env_error"  # 磁碟寫滿、記憶體不足等環境失敗：沒有可歸咎的結果
 
-# 名額等待逾時（結束碼 125）：測試沒有開始跑，結果不能歸給任何提交。理由行為「[<套件>] <本字串>…」
+# 中止原因：只有 aborted 的結束行會印出，由產生中止的位置給值
+CAUSE_OTHER = "other"
+CAUSE_CONFLICT = "conflict"
+CAUSE_CAS_EXHAUSTED = "cas_exhausted"
+CAUSE_STATE_POLLUTION = "state_pollution"
+CAUSE_MISSING_ARTIFACT = "missing_artifact"
+CAUSE_DECLARATION = "declaration"
+CAUSE_ALREADY_MERGED = "already_merged"
+
+_ENV_ERRNOS = (errno.ENOSPC, errno.ENOMEM)
+
+
+class SuiteVerdict(NamedTuple):
+    """一次檢查的結果。恆為真值（非空 tuple），判斷綠燈一律看 kind。"""
+
+    kind: str
+    reason: str = ""
+    cause: str = CAUSE_OTHER
+
+
+GREEN = SuiteVerdict(KIND_GREEN)
+
+# 理由文字的起頭標記與字樣，供人讀
+UNDETERMINED_MARKER = "[未判定]"
 SLOT_WAIT_TIMEOUT_TEXT = "等待本機名額逾時"
-_NOT_EXECUTED_LINE = re.compile(rf"^\[[^\]]+\] {SLOT_WAIT_TIMEOUT_TEXT}")
+ENV_ERROR_ADVICE = "先處理環境再重送，不是程式問題"
 
 
 @dataclass(frozen=True)
@@ -85,17 +114,32 @@ class CheckResult:
 
     passed: bool
     reason: str = ""
-    undetermined: bool = False  # 未判定（卡住或總時長逾時）：不是紅燈，不對半、不歸咎任何一張票
+    kind: str = ""  # 未給時依 passed 推定：通過為 green，不通過為 aborted
+    cause: str = CAUSE_OTHER
+
+    def __post_init__(self) -> None:
+        if not self.kind:
+            object.__setattr__(self, "kind", KIND_GREEN if self.passed else KIND_ABORTED)
 
 
-def is_undetermined(reason: str) -> bool:
-    """理由是否為未判定：標記必須在某一行的開頭（暫停說明等前綴行之後仍算）。"""
-    return any(line.startswith(UNDETERMINED_MARKER) for line in (reason or "").splitlines())
+def is_undetermined(kind: str) -> bool:
+    """未判定（卡住或總時長逾時）：不是紅燈，不對半、不歸咎任何一張票。"""
+    return kind == KIND_UNDETERMINED
 
 
-def is_not_executed(reason: str) -> bool:
-    """理由是否為測試未執行（名額等待逾時）：不是紅燈，不對半、不歸咎任何一張票。"""
-    return any(_NOT_EXECUTED_LINE.match(line) for line in (reason or "").splitlines())
+def is_not_executed(kind: str) -> bool:
+    """測試未執行（名額閘門放棄等待）：不是紅燈，不對半、不歸咎任何一張票。"""
+    return kind == KIND_NOT_EXECUTED
+
+
+def is_env_error(kind: str) -> bool:
+    """環境錯誤：不是紅燈，不對半、不歸咎任何一張票。"""
+    return kind == KIND_ENV_ERROR
+
+
+def has_no_result(kind: str) -> bool:
+    """套件沒有可歸給任何提交的結果（未判定、未執行、環境錯誤）。"""
+    return is_undetermined(kind) or is_not_executed(kind) or is_env_error(kind)
 
 
 # 簽名：(merge_commit_sha, target_ref, expected_old_sha, attempt) -> CheckResult
@@ -117,6 +161,8 @@ class MergeOutcome:
     own_files: Optional[list] = None  # 本批（呼叫端自己的分支）的檔；None＝未知，三平面核對全部視為本批
     via: str = ""  # 非空：由批次領導者（或閘門外的合併）寫入，本行程不重複同步；內容為來源說明
     guard_stderr: str = ""  # 成功寫入時 reference-transaction hook 的 stderr 原文；批次依寫入順序串接
+    kind: str = ""  # ok=False 時的結果類別（KIND_*）
+    cause: str = CAUSE_OTHER  # kind 為 aborted 時的原因（CAUSE_*）
 
 
 @dataclass
@@ -141,14 +187,14 @@ class BatchHooks:
     collect：領導者取得名額後呼叫，回可併入的 BatchItem（不含自己）。
     alive：每次寫入 ref 前確認該 follower 仍在排隊。
     seize／restore：寫入 ref 前搶下 follower 的認領（False＝follower 已撤回，不得寫入它）／寫入後歸還。
-    on_refused／on_dropped：follower 被拒（紅燈，附理由）／退回單跑（衝突、已離場、批次失敗）。
+    on_refused／on_dropped：follower 被拒（附 SuiteVerdict）／退回單跑（衝突、已離場、批次失敗）。
     batch_id：本批識別字串。
     """
 
     followed: Callable[[], Optional["MergeOutcome"]] = _no_followed
     collect: Callable[[], list] = lambda: []
     alive: Callable[[BatchItem], bool] = lambda _item: True
-    on_refused: Callable[[BatchItem, str], None] = lambda _item, _reason: None
+    on_refused: Callable[[BatchItem, SuiteVerdict], None] = lambda _item, _verdict: None
     on_dropped: Callable[[BatchItem], None] = lambda _item: None
     seize: Callable[[BatchItem], bool] = lambda _item: True
     restore: Callable[[BatchItem], None] = lambda _item: None
@@ -209,12 +255,14 @@ def _emit_cas_line(log_root: str, line: str) -> None:
         sys.stderr.write(f"[WARNING] worktree-merge 日誌寫入失敗：{exc}\n")
 
 
-def _run_with_retry(attempt: Callable[[], tuple[str, str]], log_root: str = "") -> tuple[str, str, int]:
+def _run_with_retry(attempt: Callable[[], tuple[str, str]], log_root: str = "",
+                    box: Optional[dict] = None) -> tuple[str, str, int]:
     """attempt 回傳 (status, error)；status 為 'retry' 且錯誤屬暫時性競爭時退避重試。
 
     'retry_exempt'：main 只被豁免路徑推進，免退避、不計入 _RETRY_MIN／退避／牆鐘預算，
     改受 _EXEMPT_RETRY_MAX 次數與 _EXEMPT_WALL_CAP_SECONDS 牆鐘的獨立上限。
     回傳 (最終 status, error, 嘗試次數)。絕不移除任何鎖檔。
+    box：給定時，因重試預算用盡而中止會寫入 box["cause"]。
     """
     start, waited, attempts, free = _clock(), 0.0, 0, 0
     exempt_start: Optional[float] = None  # 第一次 retry_exempt 回傳後才起算，首次嘗試（含合併前檢查）不計入
@@ -233,6 +281,8 @@ def _run_with_retry(attempt: Callable[[], tuple[str, str]], log_root: str = "") 
             if exempt_start is None:
                 exempt_start = _clock()
             if free > _EXEMPT_RETRY_MAX or _clock() - exempt_start > _EXEMPT_WALL_CAP_SECONDS:
+                if box is not None:
+                    box["cause"] = CAUSE_CAS_EXHAUSTED
                 return "abort", EXEMPT_RETRY_LIMIT.format(
                     limit=_EXEMPT_RETRY_MAX, wall=_EXEMPT_WALL_CAP_SECONDS, advances=free,
                     slowest=slowest, error=error), attempts
@@ -241,7 +291,11 @@ def _run_with_retry(attempt: Callable[[], tuple[str, str]], log_root: str = "") 
             return status, error, attempts
         charged = attempts - free
         delay = _RETRY_BACKOFF_SECONDS[min(charged - 1, len(_RETRY_BACKOFF_SECONDS) - 1)]
-        if not _is_retryable(error) or not _retry_delay_allowed(charged, waited, delay, start):
+        if not _is_retryable(error):
+            return "abort", error, attempts
+        if not _retry_delay_allowed(charged, waited, delay, start):
+            if box is not None:
+                box["cause"] = CAUSE_CAS_EXHAUSTED
             return "abort", error, attempts
         _sleep(delay)
         waited += delay
@@ -265,21 +319,29 @@ def _compute_merge_tree(old_head: str, branch_sha: str, repo: str) -> tuple[bool
 
 def _run_pre_merge_check(
     check: Optional[PreMergeCheck], commit: str, ref: str, expected_old: str, attempt: int
-) -> str:
-    """回傳空字串表示通過，否則為中止理由。檢查回傳失敗或拋例外皆視為不通過。"""
+) -> SuiteVerdict:
+    """回傳 GREEN 表示通過，否則為中止的類別與理由。檢查回傳失敗或拋例外皆視為不通過。"""
     if check is None:
-        return ""
+        return GREEN
     try:
         result = check(commit, ref, expected_old, attempt)
     except Exception as exc:  # 檢查端故障不可放行合併；理由經 MergeOutcome.error 輸出
-        # 例外文字不可信：其中以標記起頭的行會被當成未判定，改寫後只信旗標與閘門自己產生的理由
-        return MergeMessages.CAS_CHECK_RAISED.format(error=str(exc).replace(UNDETERMINED_MARKER, "[未判定標記已改寫]"))
+        reason = MergeMessages.CAS_CHECK_RAISED.format(error=exc)
+        if isinstance(exc, OSError) and exc.errno in _ENV_ERRNOS:
+            return SuiteVerdict(KIND_ENV_ERROR, f"{reason}\n  環境錯誤；{ENV_ERROR_ADVICE}")
+        return SuiteVerdict(KIND_ABORTED, reason)
     if result.passed:
-        return ""
-    reason = result.reason or MergeMessages.CAS_CHECK_FAILED
-    if result.undetermined and not is_undetermined(reason):  # 只設旗標時補上標記，下游只認文字
-        reason = f"{UNDETERMINED_MARKER} {reason}"
-    return reason
+        return GREEN
+    return SuiteVerdict(result.kind, result.reason or MergeMessages.CAS_CHECK_FAILED, result.cause)
+
+
+def _abort_cause(why: str) -> str:
+    """由本模組自己產生的中止說明取原因值（衝突與已合併各有固定的訊息開頭）。"""
+    for template, cause in ((MergeMessages.CAS_CONFLICT, CAUSE_CONFLICT),
+                            (MergeMessages.CAS_ALREADY_MERGED, CAUSE_ALREADY_MERGED)):
+        if why.startswith(template.split("{")[0]) and why.endswith(template.rsplit("}", 1)[-1]):
+            return cause
+    return CAUSE_OTHER
 
 
 def _trial_merge(branch: str, base: str, repo: str):
@@ -327,17 +389,20 @@ def _cas_attempt(branch: str, base: str, repo: str, check: Optional[PreMergeChec
         box["charged"] = box.get("charged", 0) + 1
     limit = box.get("max_retries")
     if limit is not None and box.get("charged", 0) > limit + 1:
+        box["cause"] = CAUSE_CAS_EXHAUSTED
         return "abort", MergeMessages.CAS_RETRY_LIMIT.format(limit=limit, error=box.get("last_retry_error", ""))
     commit, old_head, why = _prepare_candidate(branch, base, repo, message)
     if commit is None:
+        box["cause"] = _abort_cause(why)
         return "abort", why
     ref = f"refs/heads/{base}"
     # 前次已綠燈、且 main 自此只被豁免路徑推進：豁免改動不影響檢查結果，沿用不重跑（只重算 tree 與 update-ref）
     if not (reused and box.get("check_green")):
         box["check_green"] = False
-        reason = _run_pre_merge_check(check, commit, ref, old_head, box["attempt"])
-        if reason:
-            return "abort", reason
+        verdict = _run_pre_merge_check(check, commit, ref, old_head, box["attempt"])
+        if verdict.kind != KIND_GREEN:
+            box["kind"], box["cause"] = verdict.kind, verdict.cause
+            return "abort", verdict.reason
         box["check_green"] = True
     proc = _git_raw(["update-ref", ref, commit, old_head], repo)
     if proc.returncode != 0:
@@ -481,8 +546,9 @@ class _BatchRun:
         self.repo, self.ref, self.check, self.hooks = repo, f"refs/heads/{base}", check, hooks
         self.max_retries = max_retries
         self.written: dict = {}
-        self.leader_error = ""
+        self.leader_verdict: Optional[SuiteVerdict] = None  # 領導者自己未寫入的原因
         self.last_error = ""
+        self.box: dict = {}  # 重試預算用盡時的中止原因
         self.guard_stderr = ""  # 各次成功寫入的 hook stderr，依序串接
         self.segments: list = []  # 每次寫入的 (old, new)；外部 commit 落在段與段之間，不併入同步範圍
         self.tip = ""
@@ -496,6 +562,7 @@ class _BatchRun:
             self.green_ids = set()
         self.free_pending = False
         if self.max_retries is not None and self.charged > self.max_retries + 1:
+            self.box["cause"] = CAUSE_CAS_EXHAUSTED
             return "abort", BATCH_RETRY_LIMIT.format(limit=self.max_retries, error=self.last_error)
         while self.pending:
             self.moved_by_exempt = False
@@ -559,7 +626,7 @@ class _BatchRun:
                 chain.append((unit, commit))
                 cur = commit
             elif unit is self.leader:
-                self.leader_error = commit
+                self.leader_verdict = SuiteVerdict(KIND_ABORTED, commit, _abort_cause(commit))
                 self.last_error = commit
                 self.release_pending()
                 return None
@@ -568,7 +635,7 @@ class _BatchRun:
         self.pending = [u for u, _ in chain]
         return chain
 
-    def _check(self, commits: list, idx: int, lo: int) -> str:
+    def _check(self, commits: list, idx: int, lo: int) -> SuiteVerdict:
         return _run_pre_merge_check(self.check, commits[idx], self.ref, commits[lo], self.attempts)
 
     def _settle(self, units: list, commits: list) -> str:
@@ -577,42 +644,42 @@ class _BatchRun:
         if self.reuse_green and all(id(u) in self.green_ids for u in units):
             return self._write(units, commits, lo, hi)
         red = self._check(commits, hi, lo)
-        if not red:
+        if red.kind == KIND_GREEN:
             self.green_ids = {id(u) for u in units}
             return self._write(units, commits, lo, hi)
-        if is_undetermined(red) or is_not_executed(red):
+        if has_no_result(red.kind):
             return self._abandon(units, lo, red)
         while True:
             if hi == lo + 1:
                 return self._reject(units, hi, red)
             mid = (lo + hi) // 2
-            reason = self._check(commits, mid, lo)
-            if is_undetermined(reason) or is_not_executed(reason):  # 已寫入的綠燈前綴保留，其餘成員沒有結果
-                return self._abandon(units, lo, reason)
-            if reason:
-                hi, red = mid, reason
+            verdict = self._check(commits, mid, lo)
+            if has_no_result(verdict.kind):  # 已寫入的綠燈前綴保留，其餘成員沒有結果
+                return self._abandon(units, lo, verdict)
+            if verdict.kind != KIND_GREEN:
+                hi, red = mid, verdict
                 continue
             status = self._write(units, commits, lo, mid)
             if status != "ok":
                 return status
             lo = mid
 
-    def _abandon(self, units: list, lo: int, reason: str) -> str:
-        """未判定或測試未執行：units[lo:] 都沒有結果，不對半、不重跑；領導者記理由，跟隨者以裁決檔回報同一理由。"""
+    def _abandon(self, units: list, lo: int, verdict: SuiteVerdict) -> str:
+        """未判定、測試未執行或環境錯誤：units[lo:] 都沒有結果，不對半、不重跑；領導者記理由，跟隨者以裁決檔回報同一理由。"""
         for unit in units[lo:]:
             if unit is self.leader:
-                self.leader_error = reason
+                self.leader_verdict = verdict
             else:
-                self.hooks.on_refused(unit, reason)
+                self.hooks.on_refused(unit, verdict)
         self.pending = []
         return "next"
 
-    def _reject(self, units: list, hi: int, reason: str) -> str:
+    def _reject(self, units: list, hi: int, verdict: SuiteVerdict) -> str:
         unit = units[hi - 1]
         if unit is self.leader:
-            self.leader_error = reason
+            self.leader_verdict = verdict
         else:
-            self.hooks.on_refused(unit, reason)
+            self.hooks.on_refused(unit, verdict)
         self.pending = units[hi:]
         return "next"
 
@@ -666,11 +733,11 @@ def _merge_batch(leader: BatchItem, followers: list, repo: str, base: str,
     """領導者批次合併；批次機制拋例外且尚未寫入時回 None，由呼叫端退回單票路徑。"""
     run = _BatchRun([leader] + followers, repo, base, check, hooks, max_retries, exempt)
     try:
-        status, error, attempts = _run_with_retry(run.attempt, repo)
+        status, error, attempts = _run_with_retry(run.attempt, repo, run.box)
     except Exception as exc:  # 批次機制故障：未寫入則全部退回單跑，已寫入則如實回報
         sys.stderr.write(f"[WARNING] merge-gate 批次例外：{exc}\n")
-        run.leader_error = BATCH_LEADER_FAILED.format(error=exc)
-        status, error, attempts = "abort", run.leader_error, run.attempts
+        run.leader_verdict = SuiteVerdict(KIND_ABORTED, BATCH_LEADER_FAILED.format(error=exc))
+        status, error, attempts = "abort", run.leader_verdict.reason, run.attempts
         if not run.written:
             run.release_pending()
             return None
@@ -685,8 +752,10 @@ def _merge_batch(leader: BatchItem, followers: list, repo: str, base: str,
         commit = run.written[leader.branch]
         return MergeOutcome(True, "", commit, synced, skipped, attempts, own_files=_own_files(repo, commit),
                             guard_stderr=run.guard_stderr)
-    reason = run.leader_error or error or MergeMessages.CAS_CHECK_FAILED
-    return MergeOutcome(False, reason, "", synced, skipped, attempts)
+    verdict = run.leader_verdict or SuiteVerdict(KIND_ABORTED, error or MergeMessages.CAS_CHECK_FAILED,
+                                                 run.box.get("cause", CAUSE_OTHER))
+    return MergeOutcome(False, verdict.reason, "", synced, skipped, attempts, kind=verdict.kind,
+                        cause=verdict.cause)
 
 
 def merge_branch_cas(
@@ -740,10 +809,11 @@ def merge_branch_cas(
                 for unit in followers:
                     batch.on_dropped(unit)
         status, error, attempts = _run_with_retry(
-            lambda: _cas_attempt(branch, base, repo, pre_merge_check, msg, box), repo
+            lambda: _cas_attempt(branch, base, repo, pre_merge_check, msg, box), repo, box
         )
     if status != "done":
-        return MergeOutcome(ok=False, error=error, attempts=attempts)
+        return MergeOutcome(ok=False, error=error, attempts=attempts, kind=box.get("kind", KIND_ABORTED),
+                            cause=box.get("cause", CAUSE_OTHER))
     synced, skipped = _sync_shared_checkout(repo, base, box["old_head"], box["commit"])
     return MergeOutcome(True, "", box["commit"], synced, skipped, attempts, own_files=_own_files(repo, box["commit"]),
                         guard_stderr=box["guard_stderr"])

@@ -92,3 +92,67 @@ def test_fetch_skipped_when_commit_failed(hook_module, logger, monkeypatch):
 
     monkeypatch.setattr(hook_module, "run_with_graceful_timeout", boom)
     hook_module.run_background_fetch({"tool_response": {"stdout": ""}}, {}, logger)
+
+
+# ----------------------------------------------------------------------------
+# CHANGELOG 檢查：合併 commit、根 commit、git 失敗（真實 git repo）
+# ----------------------------------------------------------------------------
+
+MERGE_FILES = {".claude/rules/a.md": "甲\n乙\n丙\n", "CHANGELOG.md": "log\n"}
+
+
+def _git(repo, *args):
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
+         "-c", "commit.gpgsign=false", *args],
+        check=True, capture_output=True,
+    )
+
+
+def _build_repo(repo, files, as_merge):
+    """同一批變更以一般 commit 或合併 commit（merge --no-commit 加 commit）進入 HEAD。"""
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "seed.txt").write_text("seed\n", encoding="utf-8")
+    _git(repo, "add", "seed.txt")
+    _git(repo, "commit", "-q", "-m", "seed")
+    if as_merge:
+        _git(repo, "checkout", "-q", "-b", "wt")
+    for rel, content in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        _git(repo, "add", "--", rel)
+    _git(repo, "commit", "-q", "-m", "change")
+    if as_merge:
+        _git(repo, "checkout", "-q", "main")
+        _git(repo, "merge", "-q", "--no-ff", "--no-commit", "wt")
+        _git(repo, "commit", "-q", "-m", "merge wt")
+    return repo
+
+
+@pytest.mark.parametrize("as_merge", [False, True], ids=["ordinary", "merge"])
+def test_changelog_detected_for_merge_and_ordinary(hook_module, logger, tmp_path, as_merge):
+    repo = _build_repo(tmp_path / "r", MERGE_FILES, as_merge)
+    assert hook_module._changelog_in_commit(repo, logger) is True
+
+
+def test_changelog_detected_in_root_commit(hook_module, logger, tmp_path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    (repo / "CHANGELOG.md").write_text("log\n", encoding="utf-8")
+    _git(repo, "add", "CHANGELOG.md")
+    _git(repo, "commit", "-q", "-m", "feat: first")
+    assert hook_module._changelog_in_commit(repo, logger) is True
+
+
+def test_git_failure_gives_no_changelog_reminder_but_warns(
+        hook_module, logger, tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(hook_module, "get_project_root", lambda: tmp_path)
+    monkeypatch.delenv("VERSION_RELEASE_SCRIPT", raising=False)
+    assert hook_module._changelog_in_commit(tmp_path, logger) is None
+    caplog.clear()
+    assert hook_module.check_changelog_update(
+        _input_data(), {"command": 'git commit -m "feat: x"'}, logger) is None
+    assert any(r.levelno == logging.WARNING for r in caplog.records)

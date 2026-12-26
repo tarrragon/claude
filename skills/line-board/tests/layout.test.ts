@@ -148,7 +148,7 @@ describe('群組的顯示文字', () => {
   })
 
   test('切換文字：展開為 ▾ 加標題、收合為 ▸ 加標題', () => {
-    expect(formatGroupToggle('L7 s［busy］', true)).toBe('▾ L7 s［busy］')
+    expect(formatGroupToggle('L7 s［停擺］', true)).toBe('▾ L7 s［停擺］')
     expect(formatGroupToggle('佇列細節', false)).toBe('▸ 佇列細節')
   })
 

@@ -132,6 +132,37 @@ def test_missing_worklog_returns_none(tmp_path):
     assert result is None
 
 
+def test_restore_line_reopens_completion(tmp_path):
+    """最後一筆事件是還原行時照常追加完成行；完成行之後再呼叫仍略過。"""
+    worklog = _setup_worklog(tmp_path)
+    tid = "0.31.1-W8-099"
+
+    with patch.object(wa, "get_ticket_state_root", return_value=tmp_path):
+        wa.append_worklog_progress("0.31.1", tid, "t")
+        restored = wa.append_worklog_restore("0.31.1", tid, f"{tid} 完成後\n\n合併失敗")
+        again = wa.append_worklog_progress("0.31.1", tid, "t")
+        skipped = wa.append_worklog_progress("0.31.1", tid, "t")
+
+    assert restored.endswith(f"{tid} 退回 in_progress -- {tid} 完成後 合併失敗\n")
+    assert again is not None
+    assert skipped is None
+    events = [
+        ln for ln in worklog.read_text(encoding="utf-8").splitlines() if f": {tid} " in ln
+    ]
+    assert len(events) == 3
+
+
+def test_other_ticket_restore_reason_does_not_count_as_completion(tmp_path):
+    """他票還原理由提到本票「完成」，本票完成行仍要追加。"""
+    _setup_worklog(tmp_path)
+
+    with patch.object(wa, "get_ticket_state_root", return_value=tmp_path):
+        wa.append_worklog_restore("0.31.1", "0.31.1-W8-100", "等 0.31.1-W8-099 完成")
+        line = wa.append_worklog_progress("0.31.1", "0.31.1-W8-099", "t")
+
+    assert line is not None
+
+
 def _run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", *args], cwd=cwd, capture_output=True, text=True, check=True

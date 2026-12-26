@@ -246,7 +246,7 @@ def format_results(results: List[SkillResult], project_root: Path) -> str:
 
 
 def main() -> int:
-    logger = setup_hook_logging("uv-tool-staleness-check-hook")
+    logger = setup_hook_logging("uv-tool-staleness-check")
     try:
         project_root = get_project_root()
         results = [check_single_skill(skill, project_root, logger) for skill in SKILLS]

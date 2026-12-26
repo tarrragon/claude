@@ -11,6 +11,7 @@ if __name__ == "__main__":
 
 
 import argparse
+import logging
 import re
 import sys
 import traceback
@@ -19,8 +20,11 @@ from typing import Any, Dict, List, Optional
 
 from ticket_system.constants import BACKLOG_VERSION, PRIORITY_LEVELS, TICKET_TYPES
 from ticket_system.lib.git_utils import EXIT_AUTO_COMMIT_FAILED
-from ticket_system.lib.file_conflict import parse_file_intent
-from ticket_system.lib.list_args import expand_list_arg
+from ticket_system.lib.list_args import (
+    expand_list_arg,
+    pipe_separated_items,
+    pipe_separator_hint,
+)
 from ticket_system.lib.ticket_loader import (
     get_tickets_dir,
     save_ticket,
@@ -81,7 +85,6 @@ from ticket_system.lib.constants import (
 )
 from ticket_system.lib import dedup_runner
 from ticket_system.lib.file_conflict import no_write_entry_hint
-from ticket_system.lib.where_overlap import print_where_overlap_hint
 from ticket_system.lib.tdd_sequence import suggest_tdd_sequence
 from ticket_system.lib.ticket_builder import (
     TicketConfig,
@@ -95,9 +98,10 @@ from ticket_system.lib.ticket_builder import (
 )
 from ticket_system.lib.file_lock import create_id_allocation_lock
 from ticket_system.lib.duplicate_detector import (
-    detect_duplicate_tickets,
     detect_in_progress_groups,
     enforce_blocking_duplicate,
+    print_similar_tickets,
+    _find_blocking_duplicate,
 )
 from ticket_system.lib.create_reporter import print_create_checklist
 from ticket_system.lib.ana_coupling_hint import (
@@ -199,6 +203,18 @@ def _parse_cli_args_to_config(
     """
     # 處理 where_files
     where_files = expand_list_arg(args.where_files)
+
+    if pipe_separated_items(where_files):
+        trailing = f' --where-layer "{args.where_layer}"' if args.where_layer else ""
+        if args.version:
+            trailing += f" --version {args.version}"
+        print(format_error(ErrorEnvelope(
+            component="create",
+            action="validate_where_files",
+            errno="WHERE_PIPE_SEPARATOR",
+            hint=pipe_separator_hint(where_files, "--where-files", trailing),
+        )))
+        return None
 
     # 驗證路徑 token：reject 非路徑髒值（如 src=.claude/x、layer=core）。
     # 髒值若寫入 where.files 會致下游派發路徑分類誤判，故前置攔下。
@@ -314,6 +330,15 @@ def _parse_cli_args_to_config(
     }
 
 
+def _related_ids(config: TicketConfig) -> frozenset:
+    """本票明示關聯、重複偵測應略過的票號（來源票、父票）。
+
+    discovered_during 不在此列：它表示跨主題的發現，仍須比對。
+    """
+    candidates = (config.get("source_ticket"), config.get("parent_id"))
+    return frozenset(ticket_id for ticket_id in candidates if ticket_id)
+
+
 def _validate_before_persist(
     version: str,
     ticket_id: str,
@@ -325,7 +350,7 @@ def _validate_before_persist(
     負責：
     1. 驗證 blockedBy 存在性和循環依賴
     2. Tier 2 阻擋層：同窗口高相似度冪等防護（命中且未旁路時阻擋）
-    3. Tier 1 警告層：重複偵測（僅警告不阻擋）
+    3. Tier 1 警告層：when-blockedBy 一致性（僅警告不阻擋）
 
     Args:
         version: 版本號
@@ -366,16 +391,9 @@ def _validate_before_persist(
         new_what=config["what"],
         new_ticket_id=ticket_id,
         allow_duplicate=allow_duplicate,
+        related_ids=_related_ids(config),
     ):
         return False
-
-    # Tier 1 警告層：重複偵測（僅警告不阻擋）
-    detect_duplicate_tickets(
-        version=version,
-        new_title=config["title"],
-        new_what=config["what"],
-        new_ticket_id=ticket_id,
-    )
 
     # Tier 1 警告層：when-blockedBy 一致性檢查（僅警告不阻擋）
     check_when_blocked_by_consistency(
@@ -498,6 +516,8 @@ _HOOK_ACCEPTANCE_TEMPLATES = (
      "證據寫在 Test Results 或 Solution，貼 hook-logs/ 日誌行引文，"
      "且須證明修改點有執行，擇一：只有修改後分支才會產生的日誌行或輸出；"
      "或同一輸入跑修改前與修改後版本、兩者輸出不同並列出差異"
+     "；或本票宣告行為不變時，以同一組輸入（至少含一個會觸發判定的輸入）"
+     "跑修改前與修改後版本、兩者輸出相同，並附修改後版本的檔案路徑與 git hash-object 值"
      "（fixture 建置要件與先跑修改前版本的步驟見 "
      ".claude/references/hook-system-operations.md〈執行期驗證的 fixture 建置要件〉）。"
      "入口、提取票號、讀票等每次都寫的行，以及修改點之前提前回傳的判定行，不算證據>"),
@@ -517,6 +537,14 @@ _HOOK_ACCEPTANCE_TEMPLATES = (
      "資料列如| <路徑> | 是 | |，是否覆蓋欄只寫是或否>"),
 )
 _PATH_INVENTORY_LABEL = "產生路徑盤點結果"
+
+# 建票端視為已具備該類別的同義詞。只放建票端：gate 對「字面命中但無證據」
+# 的類別會放行，加進 gate 會讓實地觸發的證據要求失效。
+_COVERED_SYNONYMS = {
+    "本 session 實地觸發確認": ("觸發驗證",),
+    "liveness 驗證方式": ("載入與執行確認", "載入確認"),
+    "失敗語意（fail-open/fail-closed）": ("異常時放行", "異常時阻擋"),
+}
 
 
 def _load_hook_protection_checker() -> Any:
@@ -597,16 +625,14 @@ def apply_hook_acceptance_template(
     where_files: List[str],
     acceptance: Optional[List[str]],
     how_strategy: str = "",
-    ticket_type: Optional[str] = None,
+    ticket_type: Optional[str] = "IMP",
 ) -> tuple:
     """where 觸及 hook 本體時，於 acceptance 追加缺少類別的模板。
 
-    第四條（產生路徑盤點）的已具備判定與 gate 一致：how_strategy 內有盤點表
-    （parse_path_inventory_table 非 absent/no_separator）即視為已具備。
-
-    ticket_type 給定且不在驗證端 ``APPLICABLE_TYPES`` 內時不帶入模板：驗證端
-    對這些票型不檢查，帶入的條目只能手動改寫為不適用。未給定（None）時
-    維持原行為，供只知道 where 的呼叫端使用。
+    要不要帶模板由 gate 的 ``requires_hook_evidence`` 判定（票型與寫入集）。
+    前三類另以 ``_COVERED_SYNONYMS`` 認定既有條目已具備。第四條（產生路徑
+    盤點）只看 how_strategy 內是否有盤點表
+    （parse_path_inventory_table 非 absent/no_separator）。
 
     Returns:
         (新 acceptance 清單, 是否觸及 hook 範圍)。未觸及、票型不適用或
@@ -616,27 +642,24 @@ def apply_hook_acceptance_template(
     checker = _load_hook_protection_checker()
     if checker is None:
         return acceptance, False
-    if ticket_type is not None and ticket_type.strip().upper() not in checker.APPLICABLE_TYPES:
-        return acceptance, False
-    # 唯讀宣告（::read）不改動 hook，先濾掉再判範圍；剝離規則沿用 file_conflict
-    write_paths = []
-    for raw in where_files or []:
-        path, intent = parse_file_intent(raw)
-        if intent != "read":
-            write_paths.append(path)
-    if not any(checker.touches_hook_protection_scope(f) for f in write_paths):
+    frontmatter = {"type": ticket_type, "where": {"files": where_files or []}}
+    if not checker.requires_hook_evidence(frontmatter, logging.getLogger(__name__)):
         return acceptance, False
 
     current = list(acceptance or [])
     text = "\n".join(str(item) for item in current)
     plain_text = "\n".join(_strip_checkbox(str(item)) for item in current)
-    missing = set(checker._missing_categories(text))
+    missing = {
+        label
+        for label in checker._missing_categories(text)
+        if not any(word in text for word in _COVERED_SYNONYMS.get(label, ()))
+    }
     inventory = checker.parse_path_inventory_table(how_strategy or "")
     problem = describe_path_inventory_problem(checker, how_strategy)
     if problem:
         # CLI 經 Bash 執行，stderr 與 stdout 同樣回到模型；用 stderr 與錯誤通道一致
         sys.stderr.write(problem)
-    if inventory.status in ("absent", "no_separator") and "產生路徑盤點" not in text:
+    if inventory.status in ("absent", "no_separator"):
         missing.add(_PATH_INVENTORY_LABEL)
     for label, template in _HOOK_ACCEPTANCE_TEMPLATES:
         # 模板文字刻意避開 gate 關鍵詞，_missing_categories 看不見已帶入的模板，
@@ -646,6 +669,23 @@ def apply_hook_acceptance_template(
         if label in missing and prefix not in plain_text:
             current.append(template)
     return current, True
+
+
+def withdraw_unfilled_hook_templates(acceptance: Optional[List[str]]) -> tuple:
+    """移除仍含佔位的 hook 範本條目，回傳 (新清單, 移除條數)；已改寫者保留。"""
+    prefixes = tuple(
+        _strip_checkbox(template.split("<待填")[0])
+        for _, template in _HOOK_ACCEPTANCE_TEMPLATES
+    )
+    current = list(acceptance or [])
+    kept = [
+        item
+        for item in current
+        if not (
+            _strip_checkbox(str(item)).startswith(prefixes) and "<待填" in str(item)
+        )
+    ]
+    return kept, len(current) - len(kept)
 
 
 def print_hook_ticket_reminder() -> None:
@@ -681,9 +721,9 @@ def _build_and_save_ticket(
         frontmatter["who"]["current"],
         frontmatter.get("type", ""),
     )
-    dedup_kws = config.get("dedup_keywords")
-    dedup_outcome = dedup_runner.run_dedup(dedup_kws) if dedup_kws else None
-    body = insert_dedup_record(body, dedup_kws, dedup_outcome)
+    body = insert_dedup_record(
+        body, config.get("dedup_keywords"), config.get("dedup_outcome")
+    )
     ticket = frontmatter.copy()
     ticket["_body"] = body
 
@@ -750,18 +790,105 @@ def _print_collision_envelope(hint: str) -> None:
     )))
 
 
+def _run_dedup_outside_lock(
+    args: argparse.Namespace,
+    version: str,
+    config: TicketConfig,
+    placeholder_id: str,
+) -> Optional[dedup_runner.DedupOutcome]:
+    """執行 issue 查重；不需要查重時回傳 None。
+
+    不查重：無關鍵字、--dry-run、或預查已知會被 Tier 2 擋下（阻擋訊息由鎖內的
+    enforce_blocking_duplicate 輸出）。
+    """
+    keywords = config.get("dedup_keywords")
+    if not keywords or getattr(args, "dry_run", False):
+        return None
+    if not getattr(args, "allow_duplicate", False) and _find_blocking_duplicate(
+        version, config["title"], config["what"], placeholder_id, _related_ids(config)
+    ):
+        return None
+    return dedup_runner.run_dedup(keywords)
+
+
+def _prepare_config_outside_lock(
+    args: argparse.Namespace, version: str
+) -> Optional[TicketConfig]:
+    """取得配號鎖之前：跑不依賴票號的檢查，通過後查重。
+
+    查重耗時數十秒，放在鎖內會使各 session 建票互相等待。依賴票號或須讀最新
+    票庫的檢查仍在鎖內。
+
+    Returns:
+        帶 dedup_outcome 的 TicketConfig（ticket_id 為占位值）；None 表示檢查
+        未通過（訊息已輸出）。缺必填欄位時由 _enforce_create_checklist 直接結束。
+    """
+    if not args.parent and not args.wave:
+        # 借配號函式輸出 MISSING_WAVE_PARAMETER；缺 wave 時它在掃描票號前即返回
+        resolve_ticket_id_and_wave(args, version)
+        return None
+    if not validate_discovered_during_arg(args):
+        return None
+    # PC-073：互斥 → 格式 → 存在 → 狀態
+    if not validate_source_ticket_arg(args):
+        return None
+
+    placeholder_id = f"{args.parent}.0" if args.parent else ""
+    tdd_result = suggest_tdd_sequence(task_type=args.type or "IMP")
+    config = _parse_cli_args_to_config(
+        args, version, placeholder_id, args.wave, tdd_result
+    )
+    if config is None:
+        return None
+    if not validate_blocked_by_references(
+        version, placeholder_id, config.get("blocked_by")
+    ):
+        return None
+
+    # PROP-009 清單式欄位驗證
+    ticket_type = config.get("ticket_type", "IMP")
+    _enforce_create_checklist(
+        _validate_create_checklist(config, ticket_type),
+        force=bool(getattr(args, "force", False)),
+        ticket_type=ticket_type,
+        action=config.get("action", ""),
+    )
+
+    config["dedup_outcome"] = _run_dedup_outside_lock(
+        args, version, config, placeholder_id
+    )
+    return config
+
+
+def _config_for_ticket_id(
+    args: argparse.Namespace,
+    version: str,
+    ticket_id: str,
+    wave: int,
+    tdd_result: Any,
+    prepared: Optional[TicketConfig],
+) -> Optional[TicketConfig]:
+    """配號後組出設定：有 prepared 時只代入票號與 wave，否則由 CLI 參數解析。"""
+    if prepared is not None:
+        return {**prepared, "ticket_id": ticket_id, "wave": wave}
+    return _parse_cli_args_to_config(args, version, ticket_id, wave, tdd_result)
+
+
 def _persist_with_collision_retry(
     args: argparse.Namespace,
     version: str,
     ticket_id: str,
     wave: int,
     tdd_result: Any,
+    prepared: Optional[TicketConfig] = None,
 ) -> int:
     """持久化並處理撞號：自動配號時撞號回 error envelope 並換號重試一次。
 
     顯式 --seq 不重試（尊重使用者指定）；重試仍撞即以 envelope 失敗並回傳 1。
     """
-    config = _parse_cli_args_to_config(args, version, ticket_id, wave, tdd_result)
+    config = _config_for_ticket_id(
+        args, version, ticket_id, wave, tdd_result, prepared
+    )
     if config is None:
         return 1
     try:
@@ -779,7 +906,9 @@ def _persist_with_collision_retry(
             CreateCollisionMessages.RETRY_HINT, ticket_id=ticket_id, new_id=new_id,
         ))
     args.resolved_ticket_id = new_id
-    config = _parse_cli_args_to_config(args, version, new_id, wave, tdd_result)
+    config = _config_for_ticket_id(
+        args, version, new_id, wave, tdd_result, prepared
+    )
     if config is None:
         return 1
     try:
@@ -893,7 +1022,7 @@ def _persist_and_report(
     """Step 3: 協調層 — 驗證、持久化、更新關係、回報結果。
 
     協調四個子函式完成 Ticket 建立流程：
-    1. 驗證層：檢查 blockedBy 和重複偵測
+    1. 驗證層：檢查 blockedBy 和重複阻擋；通過後列出相近既有票
     2. 持久化層：建構並儲存 Ticket
     3. 關係層：更新父子關係
     4. 報告層：輸出建立報告
@@ -913,16 +1042,18 @@ def _persist_and_report(
     if not _validate_before_persist(version, ticket_id, config, allow_duplicate):
         return 1
 
-    # 步驟 1.5：PROP-009 清單式欄位驗證
-    ticket_type = config.get("ticket_type", "IMP")
-    missing_fields = _validate_create_checklist(config, ticket_type)
-    force_flag = bool(getattr(args, "force", False))
-    _enforce_create_checklist(
-        missing_fields, force=force_flag,
-        ticket_type=ticket_type, action=config.get("action", ""),
+    # 步驟 1.5：相近既有票清單（不阻擋），早於 --dry-run 返回與寫檔
+    print_similar_tickets(
+        version=version,
+        title=config["title"],
+        what=config["what"],
+        where_files=config.get("where_files"),
+        new_ticket_id=ticket_id,
+        related_ids=_related_ids(config),
+        dry_run=bool(getattr(args, "dry_run", False)),
     )
 
-    # --dry-run：驗證層（步驟 1、1.5）全數跑完後即停止，不進入持久化/關係更新/
+    # --dry-run：驗證層（清單驗證與步驟 1）全數跑完後即停止，不進入持久化/關係更新/
     # 報告層。預覽用途是「示範會建立什麼」而非「示範完整建立流程」，故只需
     # 回報 ticket_id + 關鍵欄位，不需模擬 print_create_checklist 的完整輸出。
     if bool(getattr(args, "dry_run", False)):
@@ -987,11 +1118,6 @@ def _persist_and_report(
             version, args.parent, ticket_id, getattr(args, "scope_blocker", None)
         )
     hint_blocked_by_ana(version, config.get("blocked_by") or [], ticket_id)
-
-    # 步驟 4.6：where.files 與未完成票重疊提示（查重輔助，不阻擋）
-    print_where_overlap_hint(
-        ticket_id, ((ticket.get("where") or {}).get("files") or [])
-    )
 
     hint = no_write_entry_hint(ticket)
     if hint:
@@ -1166,21 +1292,25 @@ def execute(args: argparse.Namespace) -> int:
             )))
             return 1
     else:
-        # 根票：版本歸屬引導：根據 type + action 建議目標版本
+        # 根票：版本歸屬引導：依來源票版本、type + action 建議目標版本
         # 明示 --version backlog 是「刻意不排版本」，不做版本歸屬引導與不符警告
+        source_version = (
+            extract_version_from_ticket_id(args.source_ticket)
+            if args.source_ticket else None
+        )
         suggestion = (
             None if args.version == BACKLOG_VERSION
-            else suggest_version_for_ticket(ticket_type, action)
+            else suggest_version_for_ticket(
+                ticket_type, action, source_version=source_version
+            )
         )
 
-        if suggestion and not user_specified_version:
-            suggested_ver, reason = suggestion
-            print(format_info(
-                "[版本歸屬引導] 建議版本: {version}（{reason}）",
-                version=suggested_ver,
-                reason=reason,
-            ))
-            args.version = suggested_ver
+        if user_specified_version:
+            selection_basis = "使用者以 --version 指定"
+        elif suggestion:
+            args.version, selection_basis = suggestion
+        else:
+            selection_basis = "自動偵測的目前版本"
 
         version = resolve_version(args.version)
         if not version:
@@ -1195,6 +1325,12 @@ def execute(args: argparse.Namespace) -> int:
                 ),
             )))
             return 1
+
+        print(format_info(
+            "[版本] 選定 {version}（{basis}）",
+            version=version,
+            basis=selection_basis,
+        ))
 
         # 版本歸屬 warning：用戶指定版本但與建議不符
         if suggestion and user_specified_version:
@@ -1240,8 +1376,19 @@ def execute(args: argparse.Namespace) -> int:
         # 工作的細分，不經此閘門）。--version 明示指向凍結版本仍須經過，
         # 避免習慣性繞過（詳見 validate_version_scope_gate docstring）。
         scope_blocker = getattr(args, "scope_blocker", None)
-        if not validate_version_scope_gate(version, ticket_type, action, scope_blocker):
+        if not validate_version_scope_gate(
+            version,
+            ticket_type,
+            action,
+            scope_blocker,
+            coordination=bool(getattr(args, "coordination", False)),
+        ):
             return 1
+
+    # 不依賴票號的檢查與 issue 查重在鎖外執行
+    prepared = _prepare_config_outside_lock(args, version)
+    if prepared is None:
+        return 1
 
     # IMP-072 方案 A：Step 1（ID 分配）到 Step 3（落盤）之間原本無鎖，跨
     # process / 跨 session 並行 create 會同讀相同 max seq 配出同一 ID，後寫者
@@ -1260,24 +1407,15 @@ def execute(args: argparse.Namespace) -> int:
             return 1
         version, ticket_id, wave = resolved
 
-        # Step 1.5a: --discovered-during 前置驗證，先於 --source-ticket
-        # 驗證執行——兩者互斥檢查不依賴 source ticket 是否存在，先做可
-        # 避免不存在的 --source-ticket 值使互斥錯誤被存在性檢查蓋過。
-        if not validate_discovered_during_arg(args):
-            return 1
-
-        # Step 1.5b: --source-ticket 前置驗證（PC-073）
-        # 順序：互斥 → 格式 → 存在 → 狀態
-        if not validate_source_ticket_arg(args):
-            return 1
-
         # 識別任務類型並取得 TDD 順序建議（需要在 Step 2 使用）
         ticket_type = args.type or "IMP"
         tdd_result = suggest_tdd_sequence(task_type=ticket_type)
 
         # Step 2 + 3: CLI 參數轉 TicketConfig、驗證、持久化、輸出；
         # 撞號時回 error envelope 並換號重試一次（換號後的票號寫回 args）
-        rc = _persist_with_collision_retry(args, version, ticket_id, wave, tdd_result)
+        rc = _persist_with_collision_retry(
+            args, version, ticket_id, wave, tdd_result, prepared
+        )
         ticket_id = getattr(args, "resolved_ticket_id", None) or ticket_id
 
     dry_run = bool(getattr(args, "dry_run", False))
@@ -1413,11 +1551,15 @@ def execute(args: argparse.Namespace) -> int:
                             ticket_path, ticket_id,
                             str(commit_result.get("error") or ""),
                             int(commit_result.get("attempts") or 1),
+                            related_paths=tuple(extra_paths),
+                            appended_paths=tuple(topic_append_lines),
                         ))
                 except Exception as exc:
                     commit_failed = True
                     sys.stderr.write(_format_commit_failure_warning(
                         ticket_path, ticket_id, f"{type(exc).__name__}: {exc}", 1,
+                        related_paths=tuple(extra_paths),
+                        appended_paths=tuple(topic_append_lines),
                     ))
             else:
                 sys.stderr.write(
@@ -1438,7 +1580,8 @@ def execute(args: argparse.Namespace) -> int:
 
 
 def _format_commit_failure_warning(
-    ticket_path: str, ticket_id: str, error: str, attempts: int
+    ticket_path: str, ticket_id: str, error: str, attempts: int,
+    related_paths: tuple = (), appended_paths: tuple = (),
 ) -> str:
     """組出 auto-commit 最終失敗的可見警告：原因、鎖檔路徑、補救指令。"""
     from ticket_system.lib.git_ops import _lock_paths_from_error
@@ -1458,10 +1601,47 @@ def _format_commit_failure_warning(
             "確認後才可手動移除。"
         )
     lines.append(
-        f"補救指令（鎖排除後）：git add {ticket_path} && "
-        f"git commit -m \"chore({ticket_id}): create Task Summary\""
+        f"補救指令{'（鎖排除後）' if lock_paths else ''}，"
+        "逐行執行（隔離索引提交；不要用裸 git commit）："
+    )
+    lines.extend(
+        f"  {command}"
+        for command in _remedy_commit_commands(
+            ticket_path, ticket_id, related_paths, appended_paths
+        )
     )
     return "\n".join(lines) + "\n"
+
+
+def _remedy_commit_commands(
+    ticket_path: str, ticket_id: str, related_paths: tuple, appended_paths: tuple
+) -> list:
+    """補救命令清單：新票、各關聯票、主題名清單各一行。
+
+    關聯票不可併入新票那一行：track commit 以超出 where.files 拒絕。
+    主題名清單檔 track commit 不收，故用 git add + git commit。
+    """
+    from ticket_system.lib.topic_registry import _registry_path
+
+    registry = str(_registry_path())
+    new_ticket_paths = [ticket_path, *(p for p in appended_paths if p != registry)]
+    commands = [
+        f"ticket track commit {ticket_id} "
+        f"-m \"chore({ticket_id}): create Task Summary\" "
+        f"-- {' '.join(new_ticket_paths)}"
+    ]
+    for related_path in related_paths:
+        related_id = Path(related_path).stem
+        commands.append(
+            f"ticket track commit {related_id} "
+            f"-m \"chore({related_id}): link {ticket_id}\" -- {related_path}"
+        )
+    if registry in appended_paths:
+        commands.append(
+            f"git add {registry} && "
+            f"git commit -m \"chore({ticket_id}): register topic\""
+        )
+    return commands
 
 
 

@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 2.66.0 — 合併 2.62.0 之後分開修改的兩份，沒有新寫的規則。共用庫那一份是 2.62.1 與 2.63.0（SKILL.md 的表格去掉對齊空白、逐列判定表搬到 `references/frame-table.md`、產出契約新增缺席型 finding 那一條）；一個消費端專案那一份是 2.65.0（`integrating-findings.md` 與 `round-2-probes.md` 的改動）。兩份都改到的檔案只有本檔與 SKILL.md，而 SKILL.md 在消費端那一份只改了版號那一行，所以合併版整份取共用庫的內容，再放回 2.65.0 改過的那兩個 reference 檔與它的版本紀錄。下面 2.65.0 那一條寫的「跳過 2.63.0」，指的是那個專案沒有發布的草稿，跟共用庫發布的 2.63.0 不是同一份內容。
+
+**Version**: 2.65.0 — `integrating-findings.md`〈修完拿任務重走一次，再派下一輪〉：重走找到的缺口（某一步沒有任何規則管）不補處理，寫進審查的紀錄；兩條規則互撞照舊在派發之前修。理由寫在同一段：重走找到的缺口是主 session 沿著案例設想出來的，實際發生過的缺口會帶著發生的紀錄成為 finding。同一節指到〈探針的處置門檻〉時補上檔名 `round-2-probes.md`。`round-2-probes.md`〈走完之後〉：探針的處置先記進這一輪的 finding 清單，整合之後才寫進稿件，不排在 `planning-and-stopping.md`〈設計稽核〉之前；照原本的寫法，主 session 在稽核查觸發之前就把處置寫進稿件。版號跳過 2.63.0 與 2.64.0：兩版都是為了控制規則擴張而寫的草稿，2.63.0 在修法寫進去之前加檢查，2.64.0 把缺口預設寫成已知邊角、在收尾加異源的措辭檢查；兩版的修正輪各自把文字加長，沒有發布就撤回。
+
 **Version**: 2.63.0 — 產出契約新增「缺席型 finding 附查過的範圍」：`references/reviewer-prompt.md`〈每個 frame 的產出契約〉新增一條，`SKILL.md`〈每個 reviewer 的 prompt 都要指定的事〉新增精簡版。缺席型 finding（沒寫、未揭露、缺少）要附查過的位置清單；審查對象是一次變更時，清單涵蓋該 commit 的全部檔案與 commit message；查不完就寫成疑問。主 session 自己跑的 frame 同樣適用。來源：一次審查只讀被點名檔的 diff 就判定「未揭露」，揭露其實寫在同一 commit 的 CHANGELOG，見 error-pattern `PC-GTR-002`。
 
 **Version**: 2.62.1 — SKILL.md 收斂到 5k token 預算內（約 6635 → 4484）：表格去掉欄位對齊空白（內容不變）；〈這一批要跑哪些 frame〉的逐列判定表連同表前一句逐字搬到 `references/frame-table.md`，SKILL.md 保留該節標題、判定規則與分組摘要，外部引用〈這一批要跑哪些 frame〉的位置不變。

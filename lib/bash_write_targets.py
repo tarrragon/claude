@@ -223,12 +223,8 @@ def _ast_write_targets(source: str, argv: Optional[List[str]] = None) -> Optiona
     return None if result is None else result[0]
 
 
-def _ast_analyze(source: str, argv: Optional[List[str]] = None) -> Optional[tuple]:
-    """回傳 (寫入目標清單, 目標無法常數化的寫入呼叫數, 原始碼中的字串常數)；解析失敗回 None。"""
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
-        return None
+def _const_env(tree: ast.AST, argv: Optional[List[str]]) -> dict:
+    """_const_path 用的環境：argv、路徑變數名、各名稱已常數化的值。"""
     env = {}
     if argv is not None:
         env["sys.argv"] = argv
@@ -244,9 +240,73 @@ def _ast_analyze(source: str, argv: Optional[List[str]] = None) -> Optional[tupl
         for target in node.targets:
             if isinstance(target, ast.Name):
                 env.setdefault(target.id, []).append(value)
+    return env
+
+
+def _ast_analyze(source: str, argv: Optional[List[str]] = None,
+                 stdout_used: bool = False) -> Optional[tuple]:
+    """回傳 (寫入目標清單, 目標無法常數化的寫入呼叫數, 原始碼中的字串常數)；
+    解析失敗或巢狀深到分析不完時回 None。stdout_used 為 True 代表輸出被管線或命令替換取用。"""
+    try:
+        return _analyze_tree(ast.parse(source), argv, stdout_used)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):  # 視同無法解析，屬預期分支不記錄
+        return None
+
+
+# 引數只用於比較、比對、列印的呼叫；列舉已知只讀，沒列到的用途一律保留為線索
+_COMPARE_METHODS = frozenset({
+    "startswith", "endswith", "find", "index", "count", "split", "rsplit", "strip", "lstrip", "rstrip",
+    "partition", "rpartition", "removeprefix", "removesuffix",
+})
+_RE_FUNCS = frozenset({"match", "search", "fullmatch", "findall", "finditer", "sub", "compile"})
+_PRINT_FUNCS = frozenset({"print", "len", "repr", "isinstance"})
+
+
+def _read_only_operands(node: ast.AST, stdout_used: bool) -> list:
+    """node 中只被比較、比對、列印或讀取的運算式。stdout_used 時 print 的引數是資料，不算。"""
+    if isinstance(node, ast.Compare):
+        return [node.left] + node.comparators
+    if not isinstance(node, ast.Call):
+        return []
+    name = _dotted(node.func)
+    arguments = node.args + [k.value for k in node.keywords]
+    if name in _PRINT_FUNCS:
+        return [] if stdout_used and name == "print" else arguments
+    if name in ("open", "io.open"):
+        return [] if _mode_may_write(_arg(node, 1, "mode")) else [_arg(node, 0, "file")]
+    if not isinstance(node.func, ast.Attribute):
+        return []
+    head, attr = name.split(".")[0], node.func.attr
+    # 替換字串用來組出新字串，只排除比對用的引數
+    if head == "re" and attr == "sub":
+        return [_arg(node, 0, "pattern")]
+    if attr in _COMPARE_METHODS or (head == "re" and attr in _RE_FUNCS):
+        return arguments
+    # 單一引數的 replace 是 Path.replace（搬移），os／shutil 的 replace 亦同
+    if attr == "replace" and len(arguments) >= 2 and head not in _COPY_MODULES:
+        return node.args[:1]
+    return []
+
+
+def _read_only_string_ids(tree: ast.AST, stdout_used: bool) -> set:
+    """唯讀用途的字串常數節點 id。只穿過容器字面，巢狀呼叫內的字串不因外層而排除。"""
+    pending = [operand for node in ast.walk(tree) for operand in _read_only_operands(node, stdout_used)]
+    ids = set()
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            pending.extend(node.elts)
+        elif isinstance(node, ast.Constant):
+            ids.add(id(node))
+    return ids
+
+
+def _analyze_tree(tree: ast.AST, argv: Optional[List[str]], stdout_used: bool = False) -> tuple:
+    env = _const_env(tree, argv)
     out: List[str] = []
     opaque = 0
     strings: List[str] = []
+    read_only = _read_only_string_ids(tree, stdout_used)
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             is_write, target = _call_write(node, env)
@@ -254,9 +314,243 @@ def _ast_analyze(source: str, argv: Optional[List[str]] = None) -> Optional[tupl
                 out.append(target)
             elif is_write:
                 opaque += 1
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in read_only:
             strings.append(node.value)
     return out, opaque, strings
+
+
+# ============================================================================
+# 目標只能靜態推出前半段：以已知的目錄代表寫入目標
+# 「前段」為 (已知的前段文字, 是否完整)
+# ============================================================================
+
+_UNKNOWN_LEAF = "__unknown__.md"  # .md：讓編輯守衛的 ticket md 樣式直接命中
+_UNKNOWN_PREFIX = ("", False)
+_TEMP_PATH = "/tmp/__tempfile__"
+# tempfile 的建立函式與其 dir 引數的位置
+_TEMP_FUNCS = {"mkdtemp": 2, "mkstemp": 2, "TemporaryDirectory": 2, "NamedTemporaryFile": 6, "gettempdir": 0}
+_CWD_CALLS = frozenset({"Path.cwd", "pathlib.Path.cwd", "os.getcwd"})
+_DIR_ITER_METHODS = frozenset({"glob", "rglob", "iterdir"})
+
+
+def _temp_func(node: ast.AST) -> str:
+    """node 為 tempfile 的建立呼叫時回函式名，否則空字串。"""
+    if not isinstance(node, ast.Call):
+        return ""
+    head, _, last = _dotted(node.func).rpartition(".")
+    return last if last in _TEMP_FUNCS and head in ("", "tempfile") else ""
+
+
+def _literal_prefix(value: str) -> tuple:
+    """字面文字的前段：未展開的 shell 變數或命令替換之後視為未知（解析器認得的開頭前綴除外）。"""
+    resolved = _RESOLVER_PREFIX.match(value)
+    start = resolved.end() if resolved else 0
+    found = re.search(r"[$`]", value[start:])
+    return (value, True) if found is None else (value[:start + found.start()], False)
+
+
+def _chain_prefix(nodes: List[ast.AST], env: dict, glue) -> tuple:
+    """依序串接各節點的前段；遇到不完整者即停。"""
+    acc = _known_prefix(nodes[0], env)
+    for node in nodes[1:]:
+        if not acc[1]:
+            break
+        text, complete = _known_prefix(node, env)
+        acc = (glue(acc[0], text), complete)
+    return acc
+
+
+def _temp_prefix(call: ast.Call, env: dict) -> tuple:
+    """tempfile 呼叫的路徑：未指定 dir 時在暫存區，指定時在該目錄下的未知名稱。"""
+    func = _temp_func(call)
+    directory = _arg(call, _TEMP_FUNCS[func], "dir") if func != "gettempdir" else None
+    if directory is None or (isinstance(directory, ast.Constant) and directory.value is None):
+        return _TEMP_PATH, True
+    text, complete = _known_prefix(directory, env)
+    return (posixpath.join(text, "") if complete and text else text), False
+
+
+def _call_prefix(call: ast.Call, env: dict) -> tuple:
+    name = _dotted(call.func)
+    if _temp_func(call):
+        return _temp_prefix(call, env)
+    if name in _CWD_CALLS:
+        return ".", True
+    if name in ("str", "os.fspath") and len(call.args) == 1:
+        return _known_prefix(call.args[0], env)
+    if name.split(".")[-1] in _PATH_CTORS or name == "os.path.join":
+        return _chain_prefix(call.args, env, posixpath.join) if call.args else (".", True)
+    return _UNKNOWN_PREFIX
+
+
+def _known_prefix(node: Optional[ast.AST], env: dict) -> tuple:
+    """回傳 (已知的前段文字, 是否完整)。env 的名稱值為單一前段；另含 sys.argv 與
+    __argv_names__（同 _const_path）、__temp_names__（綁定暫存物件的名稱）。"""
+    if _argv_index(node, env) is not None:
+        value = _const_path(node, env)
+        return _UNKNOWN_PREFIX if value is None else _literal_prefix(value)
+    if isinstance(node, ast.Constant):
+        return _literal_prefix(node.value) if isinstance(node.value, str) else _UNKNOWN_PREFIX
+    if isinstance(node, ast.Name):
+        return env.get(node.id, _UNKNOWN_PREFIX)
+    if isinstance(node, ast.JoinedStr):
+        parts = node.values or [ast.Constant(value="")]
+        return _chain_prefix(parts, env, str.__add__)
+    if isinstance(node, ast.FormattedValue):
+        plain = node.conversion == -1 and node.format_spec is None
+        return _known_prefix(node.value, env) if plain else _UNKNOWN_PREFIX
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
+        glue = str.__add__ if isinstance(node.op, ast.Add) else posixpath.join
+        return _chain_prefix([node.left, node.right], env, glue)
+    if isinstance(node, ast.Attribute) and node.attr == "name":
+        base = node.value
+        if _temp_func(base) or (isinstance(base, ast.Name) and base.id in env.get("__temp_names__", ())):
+            return _known_prefix(base, env)
+    if isinstance(node, ast.Subscript) and _temp_func(node.value) == "mkstemp":
+        return _known_prefix(node.value, env)
+    return _call_prefix(node, env) if isinstance(node, ast.Call) else _UNKNOWN_PREFIX
+
+
+def _loop_bindings(target: ast.AST, iterable: ast.AST) -> list:
+    """for 迴圈變數的來源：字串常數的 tuple／list 逐值列出；glob 等取接收者目錄。"""
+    if not isinstance(target, ast.Name):
+        return []
+    if isinstance(iterable, (ast.Tuple, ast.List)) and iterable.elts and all(
+            isinstance(e, ast.Constant) and isinstance(e.value, str) for e in iterable.elts):
+        return [(target, e, False) for e in iterable.elts]
+    if (isinstance(iterable, ast.Call) and isinstance(iterable.func, ast.Attribute)
+            and iterable.func.attr in _DIR_ITER_METHODS):
+        return [(target, iterable.func.value, True)]
+    return []
+
+
+def _node_bindings(node: ast.AST) -> list:
+    """單一節點建立的名稱綁定，每項為 (Name, 來源運算式, 是否為目錄內項目)。"""
+    if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return _loop_bindings(node.target, node.iter)
+    if isinstance(node, ast.withitem):
+        pairs = [(node.optional_vars, node.context_expr)]
+    elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+        pairs = [(node.target, node.value)]
+    elif isinstance(node, ast.Assign):
+        pairs = [(t, node.value) for t in node.targets]
+        if _temp_func(node.value) == "mkstemp":  # fd, path = mkstemp()
+            pairs += [(t.elts[1], node.value) for t in node.targets
+                      if isinstance(t, (ast.Tuple, ast.List)) and len(t.elts) == 2]
+    else:
+        return []
+    return [(t, v, False) for t, v in pairs if isinstance(t, ast.Name) and v is not None]
+
+
+def _prefix_options(node: ast.AST, names: dict, env: dict) -> list:
+    """node 在各名稱所有可能值下的前段；組合數超限視為未知。"""
+    used = list(dict.fromkeys(
+        n.id for n in ast.walk(node) if isinstance(n, ast.Name) and n.id in names))
+    total = 1
+    for name in used:
+        total *= len(names[name])
+        if total > _MAX_COMBINATIONS:
+            return [_UNKNOWN_PREFIX]
+    return list(dict.fromkeys(
+        _known_prefix(node, {**env, **dict(zip(used, combo))})
+        for combo in itertools.product(*(names[n] for n in used))))
+
+
+def _prefix_names(tree: ast.AST, env: dict) -> dict:
+    """名稱 → 可能的前段（以 dict 作有序集合）。同一名稱的每個綁定都保留；
+    看不懂的綁定（參數、解構、+= 等）記為未知，避免以其他同名綁定代替。"""
+    nodes = list(ast.walk(tree))
+    bindings = sorted((b for n in nodes for b in _node_bindings(n)),
+                      key=lambda b: (b[0].lineno, b[0].col_offset))
+    env["__temp_names__"] = {t.id for t, v, _ in bindings if _temp_func(v) == "NamedTemporaryFile"}
+    bound = {id(t) for t, _, _ in bindings}
+    names: dict = {}
+    for node in nodes:
+        if isinstance(node, ast.arg):
+            names.setdefault(node.arg, {})[_UNKNOWN_PREFIX] = None
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and id(node) not in bound:
+            names.setdefault(node.id, {})[_UNKNOWN_PREFIX] = None
+    for target, value, inside_dir in bindings:
+        options = _prefix_options(value, names, env)
+        if inside_dir:  # 接收者目錄下的未知名稱
+            options = [(posixpath.join(t, "") if c and t else t, False) for t, c in options]
+        names.setdefault(target.id, {}).update(dict.fromkeys(options))
+    return names
+
+
+def _write_target_node(call: ast.Call) -> Optional[ast.AST]:
+    """寫入呼叫中代表目標路徑的節點（與 _call_write 的分支對應）。"""
+    name = _dotted(call.func)
+    if name in ("open", "io.open"):
+        return _arg(call, 0, "file")
+    if call.func.attr in _COPY_FUNCS and name.split(".")[0] in _COPY_MODULES:
+        return _arg(call, 1, "dst")
+    return call.func.value
+
+
+def _partial_targets_of(options: list) -> tuple:
+    """(目標清單 [(路徑, 是否完整)], 是否每個可能值都有目標)。"""
+    targets = []
+    covered = True
+    for text, complete in options:
+        if complete and text:
+            targets.append((text, True))
+        elif "/" in text:
+            targets.append((text.rsplit("/", 1)[0] + "/" + _UNKNOWN_LEAF, False))
+        else:
+            covered = False
+    return targets, covered
+
+
+def _partial_write_targets(source: str, argv: Optional[List[str]] = None) -> list:
+    """目標無法常數化的每個寫入呼叫各一項 (目標清單, 是否每個可能值都有目標)；
+    解析失敗或分析不完時回空清單。"""
+    try:
+        tree = ast.parse(source)
+        const_env = _const_env(tree, argv)
+        env = {k: const_env[k] for k in ("sys.argv", "__argv_names__") if k in const_env}
+        names = _prefix_names(tree, env)
+        out = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            is_write, target = _call_write(node, const_env)
+            target_node = _write_target_node(node) if is_write and not target else None
+            if target_node is not None:
+                out.append(_partial_targets_of(_prefix_options(target_node, names, env)))
+        return out
+    except (SyntaxError, ValueError, RecursionError, MemoryError):  # 維持目標不明的判定，屬預期分支不記錄
+        return []
+
+
+def _decides_scope(path: str, cd: Optional[str], cwd: Optional[str]) -> bool:
+    """不完整目標的已知目錄是否足以判定範圍（不需再查路徑線索）：目錄在任何 checkout 之外
+    （checkout 根的祖先除外），或在某 checkout 根之下的第一層目錄以內。目錄不存在且不在
+    暫存根下時無從判斷所屬 checkout。"""
+    if cd is None or cwd is None:
+        return False
+    root = _find_checkout_root(cwd)
+    abs_path = _resolve_candidate(path, cd, cwd, root)
+    if abs_path is None:
+        return False
+    directory = posixpath.dirname(abs_path)
+    if not os.path.isdir(directory) and not abs_path.startswith(_TEMP_HINTS):
+        return False
+    owner = _owning_checkout_root(abs_path)
+    if owner is None:
+        return not (root + "/").startswith(directory.rstrip("/") + "/")
+    return "/" in _strip_worktree_prefix(abs_path[len(_slash(owner)) + 1:])
+
+
+def _add_partial_targets(source: str, argv: Optional[List[str]], cd: Optional[str],
+                         cwd: Optional[str], out: List[str]) -> int:
+    """把已知前段的目標追加到 out，回傳不需再查線索的寫入呼叫數。"""
+    decided = 0
+    for targets, covered in _partial_write_targets(source, argv):
+        out.extend(path for path, _ in targets)
+        if covered and all(complete or _decides_scope(path, cd, cwd) for path, complete in targets):
+            decided += 1
+    return decided
 
 
 # 寫入目標無法常數化時，命令或原始碼中出現的路徑線索。線索含受限頂層目錄的路徑段即納入候選，
@@ -568,7 +862,7 @@ class _CreatedScripts:
             entry.exposed = True
 
     def lookup(self, head: str, env: dict, cwd: str, cd: Optional[str]) -> tuple:
-        """腳本路徑依同命令賦值展開後，回傳 (同命令建立的正文, 磁碟上的原文, 內容是否完全確定,
+        """腳本路徑依同命令賦值展開後，回傳 (同命令建立的正文, 磁碟上的 (路徑, 原文), 內容是否完全確定,
         是否不能據正文放行：可能已被看不出目標的陳述改寫，或 import 的來源不明)。展開超限、路徑無法判定、任一路徑沒有內容或
         建立後被改寫時為不確定，呼叫端維持阻擋側。"""
         created: List[str] = []
@@ -589,7 +883,7 @@ class _CreatedScripts:
                     continue
             text = _read_script(path)
             if text is not None:
-                on_disk.append(text)
+                on_disk.append((path, text))
             if (entry is None and text is None) or (entry is not None and entry.state == _CreatedScript.CHANGED):
                 known = False
         return created, on_disk, known, exposed
@@ -629,7 +923,8 @@ def _script_candidates(parts: tuple, argvs: Optional[List[List[str]]], env: dict
     """python 腳本檔形態的寫入目標，回傳 (候選路徑, 正文是否有目標不明的寫入,
     內容是否無法判定, 是否已依正文完整判定)。cd 為腳本執行時的目錄位移。
 
-    只採可判定的寫入目標（常數或 argv 展開）。磁碟上的腳本有目標不明的寫入（如狀態檔的
+    只採可判定的寫入目標（常數、argv 展開，以及已知前段的目錄；後者對磁碟上的腳本僅限
+    腳本不屬任何 checkout 時）。磁碟上的腳本有目標不明的寫入（如狀態檔的
     os.replace(tmp, path)）或解析失敗時，不套命令 token 線索、也不回報：既有腳本的參數常含
     .claude/ 路徑，套用線索會誤擋 run-with-timeout 等例行包裝。同命令建立的腳本沒有這種例行
     用途，目標不明或解析失敗即回報。
@@ -639,7 +934,8 @@ def _script_candidates(parts: tuple, argvs: Optional[List[List[str]]], env: dict
     out: List[str] = []
     unclear = False
     proven = not exposed
-    for text, from_command in [(t, True) for t in created] + [(t, False) for t in on_disk]:
+    for path, text in [(None, t) for t in created] + on_disk:
+        from_command = path is None
         for argv in (argvs if argvs is not None else [None]):
             analysis = _analyze_script(text, argv, from_command)
             if analysis is None:
@@ -647,6 +943,8 @@ def _script_candidates(parts: tuple, argvs: Optional[List[List[str]]], env: dict
                 continue
             targets, n_opaque, strings, spares_argv = analysis
             out.extend(targets)
+            if n_opaque and (from_command or _owning_checkout_root(path) is None):
+                n_opaque -= _add_partial_targets(text, argv, cd, cwd, out)
             if from_command and (n_opaque or any("$" in t or "`" in t for t in targets)):
                 unclear = unclear or not _temp_target_hint(strings + _clue_texts(parts[1], env), [text])
             if from_command:
@@ -1254,7 +1552,7 @@ def _is_git_mv(toks: List[str]) -> bool:
 
 
 def _scan_statement_tokens(toks: List[str], out: List[str]) -> None:
-    if _is_git_mv(toks):
+    if _is_git_mv(_compound_effect(toks)[2]):  # 迴圈／條件內的 do git mv、then git mv 同樣認得
         return  # git mv 是版本控制內的搬移（deny 訊息指定的正規做法），不是 shell 寫入
     cmd_word = _command_word_index(toks)  # 365.3 新增的命令只認命令字位置（避免 uv tool install 之類子命令誤判）
     j = 0
@@ -1547,6 +1845,263 @@ def _keeps_created_scripts(stmt, toks: List[str]) -> bool:
         _SED_PRINT.fullmatch("".join(toks[j + 2:j + 3]))) and not any(t[:1] == "-" for t in toks[j + 3:])
 
 
+# 引數文字含 python 字樣時不代表執行 python 的命令
+_NON_EXEC_COMMANDS = frozenset({"ticket", "doc", "git", "gh", "echo", "printf", "grep", "rg"})
+# git、gh 只有列出的子命令跳過分析，沒列到的照舊
+_GIT_NON_EXEC = frozenset({
+    "add", "blame", "branch", "cat-file", "commit", "describe", "diff", "grep", "log", "ls-files",
+    "ls-tree", "merge-base", "rev-list", "rev-parse", "shortlog", "show", "status", "tag",
+})
+_GIT_PLAIN_OPTS = frozenset({"--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs"})
+_GH_NON_EXEC = frozenset({"api", "issue", "label", "pr", "release", "run", "search", "workflow"})
+
+
+def _git_runs_no_argument(args: List[str]) -> bool:
+    """子命令在清單內，且全域選項只有不影響執行的幾種（-c、--exec-path 等照舊分析）。"""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] == "-C":
+            i += 2
+        elif args[i] in _GIT_PLAIN_OPTS:
+            i += 1
+        else:
+            return False
+    if i >= len(args) or args[i] not in _GIT_NON_EXEC:
+        return False
+    if args[i] != "grep":
+        return True
+    return not any(a.startswith("--open-files-in-pager") or (a[:1] == "-" and a[:2] != "--" and "O" in a)
+                   for a in args[i + 1:])
+
+
+def _runs_no_argument(toks: List[str]) -> bool:
+    """命令字不會執行引數：toks 為去除開頭複合命令字後的 token。"""
+    j = _command_word_index(toks)
+    if j is None:
+        return False
+    name, args = _basename(toks[j]), toks[j + 1:]
+    if name not in _NON_EXEC_COMMANDS:
+        return False
+    if name == "git":
+        return _git_runs_no_argument(args)
+    if name == "gh":
+        return bool(args) and args[0] in _GH_NON_EXEC
+    if name == "rg":
+        return not any(a == "--pre" or a.startswith("--pre=") for a in args)
+    return True
+
+
+# 由內建命令賦值的變數（值來自輸入）：名稱視為來源不明
+_INPUT_BINDERS = frozenset({"read", "mapfile", "readarray", "getopts"})
+_REFERENCE = re.compile(r"(?<!\\)\$(?:\{[!#]?)?([A-Za-z_][A-Za-z0-9_]*|[0-9@*])")
+
+
+def _shell_bindings(statements: list) -> tuple:
+    """整條命令的變數來源：(名稱 → [(token 清單, 值是否來自命令替換等不明來源)], 來源不明的名稱)。"""
+    bindings: dict = {}
+    unknown: set = set()
+    for stmt in statements:
+        toks = stmt.tokens
+        body = _compound_effect(toks)[2]
+        lead = toks[:len(toks) - len(body)]
+        loop = next((i for i, t in enumerate(toks[:len(lead)]) if t in ("for", "select")), None)
+        if loop is not None and body:
+            name, values = body[0], body[2:]
+            if body[1:2] != ["in"]:
+                unknown.add(name)  # for name; 走訪位置參數
+            opaque = any(_is_substitution(stmt, v) for v in values)
+            bindings.setdefault(name, []).append((values, opaque))
+            continue
+        j = _command_word_index(body)
+        word = None if j is None else _basename(body[j])
+        if word in _INPUT_BINDERS:
+            unknown.update(body[j + 1:])
+        elif word == "printf" and body[j + 1:j + 2] == ["-v"]:
+            unknown.update(body[j + 2:j + 3])
+        assigned = body if j is None or word in _DECLARE_WORDS else body[:j]
+        for tok in assigned:
+            m = _ASSIGN.match(tok)
+            if m:
+                bindings.setdefault(m.group(1), []).append(([tok], _is_substitution(stmt, m.group(2))))
+            elif "+=" in tok:
+                unknown.add(tok.split("+=", 1)[0])
+    return bindings, unknown
+
+
+def _is_substitution(stmt, text: str) -> bool:
+    """text 含命令替換或陣列字面（$(pwd) 除外），實際值無法由 token 得知。
+    不加引號的 `$(`、反引號、`=(` 會切開陳述，留下結尾的 $ 或空值。"""
+    rest = text.replace("$(pwd)", "").replace("`pwd`", "")
+    if "$(" in rest or "`" in rest:
+        return True
+    last = bool(stmt.tokens) and stmt.tokens[-1].endswith(text)
+    return last and stmt.after in ("(", "`") and (text == "" or text.endswith("$"))
+
+
+_BLOCK_CLOSERS = frozenset({"done", "fi", "esac", "}"})
+
+
+def _piped(stmt) -> bool:
+    """stmt 與前一陳述之間是管線（不含 ||）。"""
+    return "|" in stmt.before.replace("||", "")
+
+
+def _pipeline_of(stmt, statements: list) -> list:
+    lo = hi = statements.index(stmt)
+    while lo > 0 and _piped(statements[lo]):
+        lo -= 1
+    while hi + 1 < len(statements) and _piped(statements[hi + 1]):
+        hi += 1
+    return statements[lo:hi + 1]
+
+
+# 複合命令或子殼整段的 stdin 接 process substitution
+_GROUP_PROCSUB = re.compile(r"(?:\bdone|\bfi|\besac|\}|\))\s*<\s*<\(")
+
+
+def _reads_process_substitution(command: str, stmt) -> bool:
+    """stmt 之後緊接 `<(`（本陳述的引數或 stdin 來自 process substitution），或整段複合命令接上它。"""
+    if command[stmt.end:stmt.end + 1] == "(" and command[:stmt.end].rstrip().endswith("<"):
+        return True
+    return bool(_GROUP_PROCSUB.search(command))
+
+
+def _stdout_targets(command: str, stmt) -> list:
+    """stmt 的 stdout 重導向目標（2> 等其他 fd 不算）。"""
+    segment = command[stmt.start:stmt.end]
+    return [t for t in stmt.targets
+            if not re.search(r"(?<![\w/.-])[2-9]>>?\s*['\"]?%s" % re.escape(t), segment)]
+
+
+def _string_constants(sources: List[str]) -> List[str]:
+    """python 原始碼中的全部字串常數（含唯讀 open 的檔名）；無法解析者略過。"""
+    out: List[str] = []
+    for source in sources:
+        try:
+            nodes = list(ast.walk(ast.parse(source)))
+        except (SyntaxError, ValueError, RecursionError, MemoryError):  # 無法解析屬預期分支不記錄
+            continue
+        out.extend(n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str))
+    return out
+
+
+# `< F`、`0< F` 的運算元（不含 heredoc、here-string、process substitution）
+_INPUT_OPERAND = re.compile(r"""(?<!<)<(?![<(&>])[ \t]*(['"]?)([^\s'";|&()<>]+)\1""")
+
+
+def _file_mentions(command: str, stmt) -> list:
+    """stmt 以任何形式提到的文字：引數（含 `--opt=值` 的值）、輸入重導向運算元、python 字串常數。"""
+    values = [t.split("=", 1)[1] for t in stmt.tokens if "=" in t]
+    operands = [m.group(2) for m in _INPUT_OPERAND.finditer(command[stmt.start:stmt.end])]
+    return stmt.tokens + values + operands + _string_constants(stmt.tokens + stmt.bodies)
+
+
+def _reappears(text: str, targets: List[str], env: dict) -> bool:
+    """targets 任一路徑（原字串或展開後）是否出現在 text 的任何位置。"""
+    return any(path and path in text for path in targets + _clue_texts(targets, env))
+
+
+def _redirect_feeders(command: str, stmt, statements: list, mentioned: List[str], env: dict) -> Optional[list]:
+    """較早以 stdout 重導向寫出檔案、且該檔被 stmt（或其同管線陳述）提到，或其路徑在寫出者之後的
+    命令文字再次出現的陳述（含其管線，遞迴追來源）。寫出者是複合命令或子殼、無法得知內容來源時回 None。"""
+    def paths(texts: List[str]) -> set:
+        return {posixpath.normpath(p) for p in _clue_texts(texts, env) if p}
+
+    def mentions(members: list) -> set:
+        return paths([t for s in members for t in _file_mentions(command, s)])
+
+    wanted = paths(mentioned) | mentions(_pipeline_of(stmt, statements))
+    feeders: list = []
+    for earlier in reversed(statements[:statements.index(stmt)]):
+        targets = _stdout_targets(command, earlier)
+        if not (wanted & paths(targets) or _reappears(command[earlier.end:], targets, env)):
+            continue
+        if not earlier.tokens or earlier.tokens[0] in _BLOCK_CLOSERS or ")" in earlier.pre:
+            return None
+        pipeline = _pipeline_of(earlier, statements)
+        feeders.extend(pipeline)
+        wanted |= mentions(pipeline)
+    return feeders
+
+
+def _stdout_used(command: str, statements: list) -> set:
+    """輸出被管線下游、命令替換或 process substitution 取用的陳述（id）。
+    複合命令整段接管線時，之前的陳述一併計入。"""
+    used: set = set()
+    substitutions: List[bool] = []  # 每層括號是否為命令替換
+    ticks = 0
+    for i, stmt in enumerate(statements):
+        for ch in stmt.pre:
+            if ch == "(":
+                last = statements[i - 1].tokens[-1:] if i else []
+                substitutions.append(command[:stmt.start].rstrip().endswith("<(")
+                                     or bool(last) and last[0].endswith("$"))
+            elif substitutions:
+                substitutions.pop()
+        ticks += stmt.before.count("`")
+        piped_out = i + 1 < len(statements) and _piped(statements[i + 1])
+        if piped_out or any(substitutions) or ticks % 2:
+            used.add(id(stmt))
+        if piped_out and stmt.tokens[:1] and stmt.tokens[0] in _BLOCK_CLOSERS:
+            used.update(id(s) for s in statements[:i])
+    return used
+
+
+def _own_clue_tokens(command: str, stmt, statements: list, sources: List[str], env: dict) -> List[str]:
+    """目標不明時作為路徑線索的 token：本陳述與同一管線的 token，加上它用到的變數的賦值與迴圈清單。
+    本陳述展開的變數有來源不明者（read、位置參數、命令替換等），或管線含複合命令時，
+    退回整條命令的 token。"""
+    everything = [t for s in statements for t in s.tokens]
+    pipeline = _pipeline_of(stmt, statements)
+    if len(pipeline) > 1 and any(
+            s.tokens[:1] and s.tokens[0] in _BLOCK_CLOSERS or ")" in s.before for s in pipeline):
+        return everything
+    if _reads_process_substitution(command, stmt):
+        return everything
+    feeders = _redirect_feeders(command, stmt, statements, _string_constants(sources), env)
+    if feeders is None:
+        return everything
+    bindings, unknown = _shell_bindings(statements)
+    refs: List[str] = []
+    for source in [stmt] + feeders:
+        expanded = [t for t, flag in zip(source.tokens, source.expand) if flag]
+        expanded += [b for b, quoted in zip(source.bodies, source.quoted) if not quoted]
+        if any(_is_substitution(source, t) for t in expanded):
+            return everything
+        refs += [name for text in expanded for name in _REFERENCE.findall(text)]
+    words = "\n".join(t for s in [stmt] + feeders for t in s.tokens + s.bodies)
+    used = [n for n in bindings if re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(n), words)]
+    pending = refs + used
+    seen: set = set()
+    clues = [t for s in pipeline + feeders for t in s.tokens]
+    while pending:
+        name = pending.pop()
+        if name in seen or name in _SPECIAL_VARS:
+            continue
+        seen.add(name)
+        if name in unknown or name not in bindings:
+            return everything
+        for tokens, opaque in bindings[name]:
+            if opaque:
+                return everything
+            clues.extend(tokens)
+            pending.extend(ref for t in tokens for ref in _REFERENCE.findall(t))
+    return clues
+
+
+def _leave_subshell(saved: dict, inner: dict) -> dict:
+    """子殼結束：還原賦值；子殼內改過的值併入可能值集合（同非必然執行的賦值）。"""
+    env = dict(saved)
+    for name, values in inner.items():
+        if values == saved.get(name):
+            continue
+        merged = saved.get(name, frozenset({None})) | values
+        if len(merged) > _MAX_COMBINATIONS or _OVERFLOW_PATH in merged:
+            merged = frozenset({_OVERFLOW_PATH})
+        env[name] = merged
+    return env
+
+
 def _collect_candidates(command: str, depth: int, dirs: Optional[List[Optional[str]]] = None,
                         base_cd: Optional[str] = "",
                         opaque: Optional[List[str]] = None,
@@ -1567,10 +2122,11 @@ def _collect_candidates(command: str, depth: int, dirs: Optional[List[Optional[s
     command_tokens = [t for s in statements for t in s.tokens]
     if any(t.startswith(_IMPORT_PATH_VARS) for t in command_tokens):
         scripts.import_path_changed = True
+    stdout_used = _stdout_used(command, statements)
     env: dict = {}  # 同命令內先前語句的字面賦值
     cur_cd = base_cd
     compound_depth = 0  # 目前所在的複合命令（if／while／case／{ } 等）層數
-    cd_stack: List[Optional[str]] = []  # 子殼：( 保存當下位移，) 還原
+    subshells: list = []  # 子殼：( 保存當下位移與賦值，) 還原
 
     def sync() -> None:
         if dirs is not None:
@@ -1581,21 +2137,24 @@ def _collect_candidates(command: str, depth: int, dirs: Optional[List[Optional[s
         settled = False  # 此陳述是執行同命令建立的腳本，且寫入目標已依正文完整判定
         for ch in stmt.pre:
             if ch == "(":
-                cd_stack.append(cur_cd)
-            elif cd_stack:
-                cur_cd = cd_stack.pop()
+                subshells.append((cur_cd, dict(env)))
+            elif subshells:
+                cur_cd, saved_env = subshells.pop()
+                env = _leave_subshell(saved_env, env)
         cur_cd = _next_cd(cur_cd, stmt.tokens, env)
         opened, closed, body_toks = _compound_effect(stmt.tokens)
         compound_depth += opened
-        certain = compound_depth == 0 and _assignment_is_certain(stmt, len(cd_stack))
-        _record_assignments(body_toks, env, certain)
+        # 賦值的必然性相對於目前子殼；檔案寫入是全域效果，子殼本身可能不執行，仍視為不確定
+        certain_here = compound_depth == 0 and _assignment_is_certain(stmt, 0)
+        certain = certain_here and not subshells
+        _record_assignments(body_toks, env, certain_here)
         compound_depth = max(0, compound_depth - closed)
         shell_candidates = list(stmt.targets)
         _scan_statement_tokens(stmt.tokens, shell_candidates)
         for c in shell_candidates:
             candidates.extend(_expand_candidate(c, env))
         names = [_basename(t) for t in stmt.tokens]
-        if any(_PYTHON_NAME.fullmatch(name) for name in names):
+        if any(_PYTHON_NAME.fullmatch(name) for name in names) and not _runs_no_argument(body_toks):
             bodies, body_overflow = _heredoc_texts(stmt, env)
             if body_overflow:
                 candidates.append(_OVERFLOW_PATH)
@@ -1627,21 +2186,26 @@ def _collect_candidates(command: str, depth: int, dirs: Optional[List[Optional[s
             strings: List[str] = []
             for argv in (argvs if argvs is not None else [None]):
                 for source in sources:
-                    analysis = _ast_analyze(source, argv)
+                    analysis = _ast_analyze(source, argv, id(stmt) in stdout_used)
                     if analysis is None:
                         continue
                     targets, n_opaque, found = analysis
                     candidates.extend(targets)
+                    if n_opaque:
+                        n_opaque -= _add_partial_targets(source, argv, cur_cd, cwd, candidates)
                     # argv 未展開的 shell 變數（$f）同樣是目標不明，路徑範圍檢查會判 unresolvable
                     opaque_writes += n_opaque + sum(1 for t in targets if "$" in t or "`" in t)
                     strings.extend(found)
             if opaque_writes:
-                # 寫入呼叫的目標不明：以原始碼字串常數與整條命令的 token 找受限路徑線索
-                clues = strings + _clue_texts(command_tokens, env)
+                # 寫入呼叫的目標不明：以原始碼字串常數與本陳述用到的 token 找受限路徑線索
+                clues = strings + _clue_texts(_own_clue_tokens(command, stmt, statements, sources, env), env)
                 evidence = _scope_evidence(clues)
                 if evidence:
                     candidates.extend(dict.fromkeys(evidence))
-                elif opaque is not None and not _temp_target_hint(clues, sources):
+                elif opaque is not None and (
+                        not _temp_target_hint(clues, sources)
+                        # 命令別處有受限路徑時，暫存區路徑（可能只是讀取來源）不足以免除警告
+                        or _scope_evidence(_clue_texts(command_tokens, env) + _string_constants(sources))):
                     opaque.append(command[stmt.start:stmt.end][:120])
         sync()
         if cwd is not None:
@@ -1808,6 +2372,52 @@ def _unresolved_cd_restricted_literal(raw: str) -> Optional[str]:
     return rel if _scope_hit(rel) else None
 
 
+def _checkout_rel(abs_path: str, roots: List[str]) -> Optional[str]:
+    """abs_path 的 checkout 相對路徑（已剝 worktree 前綴）；不屬本 repo 任何 checkout 回傳 None。"""
+    rel = _relative_to_roots(abs_path, roots)
+    if rel is None:
+        owner = _owning_checkout_root(abs_path)
+        if owner is None or not _same_repo(owner, roots[0]):
+            return None
+        owner = _slash(owner)
+        rel = abs_path[len(owner) + 1:] if abs_path != owner else ""
+    return _strip_worktree_prefix(rel)
+
+
+_VARIABLE_MARK = re.compile(r"[$`]")
+_LEADING_VAR = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+# 前置斷言使比對只能從變數名開頭起算，不在字中間重試
+_MKTEMP_ASSIGN = re.compile(r"(?<![A-Za-z0-9_$])([A-Za-z_][A-Za-z0-9_]*)=\"?(?:\$\(|`)\s*mktemp\b")
+
+
+def _restricted_directory_target(raw: str, cd: Optional[str], base: str,
+                                 roots: List[str]) -> Optional[str]:
+    """含變數的候選：第一個未展開的 $／反引號之前的目錄落在受限範圍時，回傳該目錄下的
+    替身路徑（相對 checkout）。無已知目錄、相對目錄而 cd 位移不明、多行文字回傳 None。"""
+    if "\n" in raw:
+        return None  # 未閉合引號造成的多行文字，不是路徑
+    resolved = _RESOLVER_PREFIX.match(raw) or _PWD_PREFIX.match(raw)
+    mark = _VARIABLE_MARK.search(raw, resolved.end() if resolved else 0)
+    if mark is None or "/" not in raw[:mark.start()]:
+        return None
+    known = raw[:mark.start()].rsplit("/", 1)[0] + "/" + _UNKNOWN_LEAF
+    if cd is None and not (known.startswith("/") or _RESOLVER_PREFIX.match(known)):
+        return None
+    abs_path = _resolve_candidate(known, cd or "", base, roots[0])
+    rel = None if abs_path is None else _checkout_rel(abs_path, roots)
+    return rel if rel is not None and _scope_hit(rel) else None
+
+
+def _is_unknown_prefix(raw: str, temp_names: set) -> bool:
+    """變數在開頭且其後含 .claude/ 路徑段；同命令內以 mktemp 賦值的變數視為暫存路徑。"""
+    if "\n" in raw or raw[:1] not in ("$", "`") or "/.claude/" not in raw:
+        return False
+    if _RESOLVER_PREFIX.match(raw) or _PWD_PREFIX.match(raw):
+        return False
+    leading = _LEADING_VAR.match(raw)
+    return not (leading and leading.group(1) in temp_names)
+
+
 def iter_checkout_write_targets(command: str, cwd: str, opaque: Optional[List[str]] = None,
                                 unreadable: Optional[List[str]] = None):
     """逐候選寫入路徑產生 (raw, rel, why)。供本 hook 與 bash-edit-guard 共用。
@@ -1815,8 +2425,10 @@ def iter_checkout_write_targets(command: str, cwd: str, opaque: Optional[List[st
 
     rel 為 checkout 相對路徑（已剝 worktree 前綴）。候選相對於 cwd（含命令內 cd 位移）
     解析，換算成所在 checkout 根目錄（worktree 另加其主 checkout）的相對路徑；
-    目標落在同 repo 的其他 worktree 時以該 checkout 為根。無法靜態判定時 rel 為 None、
-    why 為 unresolvable；落在 checkout 之外時 rel 為 None、why 為 out_of_scope。
+    目標落在同 repo 的其他 worktree 時以該 checkout 為根。目標含變數或命令替換、而其前的
+    已知目錄在受限範圍時，rel 為該目錄下的替身路徑（檔名為 _UNKNOWN_LEAF）。其餘無法靜態
+    判定時 rel 為 None，why 為 unknown_prefix（開頭為未知變數而其後接 .claude/）或
+    unresolvable；落在 checkout 之外時 rel 為 None、why 為 out_of_scope。
     cwd 不在任何 checkout 內時，以 CLAUDE_PROJECT_DIR 所屬 checkout 為比對基準。
     """
     dirs: List[Optional[str]] = []
@@ -1827,6 +2439,7 @@ def iter_checkout_write_targets(command: str, cwd: str, opaque: Optional[List[st
         roots = _scope_roots(project_dir)
     else:
         roots = _scope_roots(cwd)
+    temp_names = set(_MKTEMP_ASSIGN.findall(command))
     for raw, cd in zip(candidates, dirs):
         abs_path = None if cd is None else _resolve_candidate(raw, cd, base, roots[0])
         if abs_path is None:
@@ -1836,15 +2449,12 @@ def iter_checkout_write_targets(command: str, cwd: str, opaque: Optional[List[st
                 # 都是寫進某個 checkout 的受限範圍，判命中（fail-closed 方向）
                 yield raw, literal, ""
                 continue
-            yield raw, None, "unresolvable"
-            continue
-        rel = _relative_to_roots(abs_path, roots)
-        if rel is None:
-            owner = _owning_checkout_root(abs_path)
-            if owner is None or not _same_repo(owner, roots[0]):
-                yield raw, None, "out_of_scope"
+            known = _restricted_directory_target(raw, cd, base, roots)
+            if known is not None:
+                yield raw, known, ""
                 continue
-            owner = _slash(owner)
-            rel = abs_path[len(owner) + 1:] if abs_path != owner else ""
-        yield raw, _strip_worktree_prefix(rel), ""
+            yield raw, None, "unknown_prefix" if _is_unknown_prefix(raw, temp_names) else "unresolvable"
+            continue
+        rel = _checkout_rel(abs_path, roots)
+        yield raw, rel, "out_of_scope" if rel is None else ""
 

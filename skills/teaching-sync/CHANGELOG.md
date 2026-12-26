@@ -2,6 +2,21 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 3.2.1（2026-12-26）— 本版變更：
+
+- **送件拒收同標題**：`tarrragon/blog` 已有同標題的 issue（含已 close）時不送出，結束碼 1，訊息附 issue 號與回寫來源票的命令；確實要另開一則時改標題。
+- **結束碼區分建立失敗**：清單讀不到、建標籤或建 issue 失敗改回 5；3 只代表 gh 不可用（未安裝、未登入、無網路）。
+- **既有公開標籤不再改寫**：只建立不存在的標籤。
+- **先回寫再查詢**：issue 建立後先回寫來源票，再查待回覆更正，查詢期間被中斷也留有紀錄。
+- **送出前關卡補漏檢**：材料含 `@claude`（不分大小寫）、frontmatter 欄位仍是範本佔位字、或任一條主張缺身分欄位時拒送；frontmatter 未閉合改為指出原因，值外層成對引號不再進標籤。`node@20.1.0` 這類套件版本不再被當成 email 擋下；IPv4 主機改歸 user@host 類。
+- **更正回覆的送出前關卡補漏檢**：回覆內容為空、核對來源解析後在 repo 外、`.md`／`.markdown`（不分大小寫）未附段名、段名不是標題全文時拒回覆；專案名判定改與送件相同，單一詞名稱或不在 git repo 時須指定 `--project-name`，指定後不再套用自動偵測到的單一詞。非 UTF-8 的來源檔改為印出原因；送出留言沒拿到結果時提示先查 issue 留言再重送。
+- **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
+- **直接寫入公開 blog issue 的守衛**：不經 teaching-sync 腳本而對 `tarrragon/blog` 開 issue（`gh issue create`、`gh api` POST、GitHub MCP）時 deny 並指向 `submit`；留言、編輯、label 與 graphql mutation 回 ask。ask 在 auto 模式 headless 下命令不執行；互動模式是否顯示提示未實測。session 自己的專案為 `tarrragon/blog` 時不介入（deny 與 ask 都不輸出）。射程外路徑見 teaching-sync SKILL.md〈直接寫入守衛與射程〉。
+- **待回覆清單不再計入 Action 往返**：觸發 Action 的留言（`@claude` 開頭）與 Action 回覆另列則數，不算待回覆。
+- **引述的回覆標記不再被當成自己的回覆**：最後一個非空行就是標記才算。
+- **讀取失敗不再印成沒有待回覆**：任一 issue 讀不到時結束碼 3、stderr 列出 issue 號，其他 issue 照常列出；留言、作者、內容為 null 時不再以 traceback 結束。
+- **重複的送件紀錄會提示**：同一 issue 號出現在不同票時列出兩張票號；stderr 前綴改為 `[teaching-sync]`。
+
 **Version**: 3.2.0（2026-12-23）— `submit` 送件成功後附帶列出本專案既有送件的待回覆更正（issue 號與則數），指向 `/teaching-sync correct`。判定沿用 `scripts/correction.py`；0 則時不輸出，留言讀取失敗時 stderr 印「待回覆更正：未查」。此段不改變 `submit` 的結束碼，也不擋住回寫來源票；`--dry-run`、拒送與 gh 不可用時不查。
 
 **Version**: 3.1.0（2026-12-23）— 修正 `correct list` 在兩端共用同一個 gh 帳號時回報 0 則：待回覆改以回覆標記判定，不再比對作者帳號，也不再讀取 gh 登入帳號。`correct reply` 在機械掃描通過後，於留言結尾附一行 `<!-- teaching-sync:reply -->`；`list` 列出最後一則帶標記的留言之後、不帶標記的全部留言。相容行為：改版前發出的回覆不帶標記，改版後會被列為待回覆，再以 `reply` 回覆一次即帶標記。

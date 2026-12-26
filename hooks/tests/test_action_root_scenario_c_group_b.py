@@ -189,7 +189,7 @@ class TestActiveDispatchTrackerScenarioC:
 
 _domain = _load("domain_import_lint_hook_c", HOOKS_DIR / "domain-import-lint-hook.py")
 
-_BAD = "import 'package:flutter_balance/data/x.dart';\n"
+_BAD = "import 'package:flutter/material.dart';\n"
 _OK = "import 'dart:core';\n"
 
 

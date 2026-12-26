@@ -475,6 +475,19 @@ class TestIsFileUnderDispatch:
         result = is_file_under_dispatch(project_root, "src/other.py")
         assert result is None
 
+    def test_turn_ended_entry_is_not_reported(self, project_root: Path):
+        """回合已結束的條目不算占用；同檔另有回合中條目時回報後者"""
+        record_dispatch(
+            project_root, "Ended", agent_handle="ended", files=["src/parser.py"]
+        )
+        assert is_file_under_dispatch(project_root, "src/parser.py") is not None
+        mark_turn_ended_by_handle(project_root, "aended-0123abc")
+        assert is_file_under_dispatch(project_root, "src/parser.py") is None
+
+        record_dispatch(project_root, "Running", files=["src/parser.py"])
+        result = is_file_under_dispatch(project_root, "src/parser.py")
+        assert result["agent_description"] == "Running"
+
 
 class TestCleanupExpired:
     def test_cleanup_expired(self, project_root: Path):

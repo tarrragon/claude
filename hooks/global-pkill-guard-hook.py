@@ -19,10 +19,17 @@ Consequence: 被擋的一方若不知替代做法會繞道，故訊息必含替�
 Action: 孤兒清理改用 `python3 .claude/scripts/orphan-test-procs.py`；
         已知目標改用 `kill <PID>` 或 `kill -- -<PGID>`。
 
-判準: 以 lib.git_command_parse.parse_command_statements 切語句，僅檢查
-      「命令位置 token」（跳過 sudo/nohup/time/xargs/env/KEY=VAL 前綴），
-      echo / grep 引數中的字面出現不命中。`bash|sh|zsh -c '<script>'` 遞迴
-      解析其腳本字串。無法 tokenize（未閉合引號）fail-open。
+判準: 以 lib.git_command_parse.parse_command_statements 切語句，掃描語句內
+      任何位置的 pkill/killall token。`bash|sh|zsh -c '<script>'` 遞迴解析
+      其腳本字串。無法 tokenize（未閉合引號）fail-open。以下放行：
+      - 閱讀類命令（echo/grep 等，帶執行類選項時除外）。
+      - 語句第一個字是裸名稱 git／gh／ticket／doc 時的引數（包裝命令、環境
+        變數賦值、帶路徑、`sh -c` 字串內都不算）。git 的全域選項只認
+        `-C <路徑>`，子命令限 _GIT_DATA_SUBCOMMANDS 與不帶 -O／
+        --open-files-in-pager 的 grep；gh 限 _GH_DATA_SUBCOMMANDS。
+      - `for NAME in …` 清單中的字樣；其後引用 NAME 的語句代入字樣後判定。
+      引號或反斜線跳脫改變切分結果（如引號內的分隔符）時整段不豁免。
+      豁免判定拋例外時整段命令改以完整掃描判定，並寫 stderr 與日誌。
 
 框架內既有用法盤點（2026-10-14，.claude 下 hooks/scripts/lib/skills/
 references/pm-rules/rules/methodologies/agents）:
@@ -41,17 +48,24 @@ references/pm-rules/rules/methodologies/agents）:
 """
 
 import json
+import logging
 import os
 import re
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from lib import setup_hook_logging, run_hook_safely, read_json_from_stdin
-from lib.git_command_parse import parse_command_statements, skip_prefix_wrapper_count
+from lib.git_command_parse import (
+    parse_command_statements,
+    skip_prefix_wrapper_count,
+    strip_heredoc_bodies,
+    strip_line_comments,
+)
+from lib.hook_io import BLOCK_REASON_FALLBACK, build_text_or_fallback
 
 _BANNED = frozenset({"pkill", "killall"})
 _SHELLS = frozenset({"bash", "sh", "zsh"})
@@ -62,6 +76,21 @@ _VIEW_PROGS = frozenset({
 })
 _ORPHAN_SCRIPT = "orphan-test-procs.py"
 _MAX_DEPTH = 3
+# 引數不被執行的命令；git 另依子命令判定
+_DATA_PROGS = frozenset({"ticket", "doc"})
+# 正面清單：清單外一律掃描（grep 另看是否開啟 pager）
+_GIT_DATA_SUBCOMMANDS = frozenset({
+    "log", "show", "diff", "status", "commit", "add", "tag", "notes", "blame",
+    "branch", "stash", "reflog", "shortlog", "rev-parse", "rev-list",
+    "ls-files", "cat-file",
+})
+_GH_DATA_SUBCOMMANDS = frozenset(
+    {"issue", "pr", "search", "api", "release", "run", "label"})
+_GREP_PAGER_SHORT_RE = re.compile(r"-[A-Za-z0-9]*O")
+# 由左至右取：反斜線跳脫、單引號片段、雙引號片段
+_QUOTING_RE = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*\"""", re.DOTALL)
+_SHELL_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "{", "!"})
+_CONTROL_TOKEN_RE = re.compile(r"[;&|]+")
 
 
 # 閱讀類命令中可執行外部命令的選項（exact 為整個 token，prefix 為字首比對）。
@@ -109,7 +138,7 @@ def _is_view_statement(prog: str, rest: List[str]) -> bool:
     return False
 
 
-def _scan_any_position(stmt: List[str], depth: int) -> Optional[str]:
+def _scan_any_position(stmt: List[str], depth: int, exempt: bool) -> Optional[str]:
     """語句內任何 token 的 basename 為 pkill/killall 即命中；shell -c 遞迴。"""
     for i, tok in enumerate(stmt):
         base = os.path.basename(tok)
@@ -119,31 +148,171 @@ def _scan_any_position(stmt: List[str], depth: int) -> Optional[str]:
             rest = stmt[i + 1:]
             for j, t in enumerate(rest[:-1]):
                 if t.startswith("-") and not t.startswith("--") and "c" in t:
-                    found = _find_violation(rest[j + 1], depth + 1)
+                    found = _judge(rest[j + 1], depth + 1, exempt)
                     if found:
                         return found
                     break
     return None
 
 
-def _find_violation(command: str, depth: int = 0) -> Optional[str]:
+def _opens_pager(token: str) -> bool:
+    """git grep 的 -O（含合併短選項）與 --open-files-in-pager（含縮寫）會執行其值。"""
+    if _GREP_PAGER_SHORT_RE.match(token):
+        return True
+    name = token.split("=", 1)[0]
+    return name.startswith("--op") and "--open-files-in-pager".startswith(name)
+
+
+def _is_non_exec_git(stmt: List[str]) -> bool:
+    """子命令在正面清單內且其前只有 `-C <路徑>` 時回 True。"""
+    i = 1
+    while i + 1 < len(stmt) and stmt[i] == "-C":
+        i += 2
+    if i >= len(stmt):
+        return False
+    if stmt[i] == "grep":
+        return not any(_opens_pager(t) for t in stmt[i + 1:])
+    return stmt[i] in _GIT_DATA_SUBCOMMANDS
+
+
+def _is_non_exec_statement(stmt: List[str]) -> bool:
+    """第一個 token 是裸名稱 git／gh／ticket／doc 且引數只是資料。
+
+    包裝命令、環境變數賦值、帶路徑的命令字都不符合此條件。
+    """
+    # `|&`、`;;` 等未被切開的控制運算子：後段是另一個命令，不得豁免
+    if any(_CONTROL_TOKEN_RE.fullmatch(t) for t in stmt):
+        return False
+    if stmt[0] == "git":
+        return _is_non_exec_git(stmt)
+    if stmt[0] == "gh":
+        return len(stmt) > 1 and stmt[1] in _GH_DATA_SUBCOMMANDS
+    return stmt[0] in _DATA_PROGS
+
+
+def _scan_statement(stmt: List[str], depth: int, exempt: bool) -> Optional[str]:
+    """單一語句的 pkill/killall 判定。"""
+    vidx = skip_prefix_wrapper_count(stmt, extended=True)
+    if vidx >= len(stmt):
+        vidx = skip_prefix_wrapper_count(stmt)
+    if vidx >= len(stmt):
+        return None
+    vprog = os.path.basename(stmt[vidx])
+    if _is_view_statement(vprog, stmt[vidx + 1:]):
+        return None
+    # `sh -c` 字串內的語句前面有包裝，不豁免
+    if exempt and depth == 0 and _is_non_exec_statement(stmt):
+        return None
+    found = _scan_any_position(stmt, depth, exempt)
+    if not found and vprog in _EXEC_OPTS:
+        found = _scan_any_position(_expand_tokens(stmt), depth, exempt)
+    return found
+
+
+def _strip_keywords(stmt: List[str]) -> List[str]:
+    """去掉語句開頭的 shell 關鍵字，讓命令位置回到第一個 token。"""
+    i = 0
+    while i < len(stmt) and stmt[i] in _SHELL_KEYWORDS:
+        i += 1
+    return stmt[i:]
+
+
+def _substitute(stmt: List[str], name: str, word: str) -> List[str]:
+    """把 `$name`、`${name...}`（含修飾寫法）代換成 word。"""
+    ref = re.compile(r"\$(?:\{[!#]?%s(?![A-Za-z0-9_])[^}]*\}|%s(?![A-Za-z0-9_]))" % (name, name))
+    return [ref.sub(lambda _: word, t) for t in stmt]
+
+
+def _expand_loop_vars(stmt: List[str], bindings: Dict[str, List[str]]) -> List[List[str]]:
+    """回傳代入迴圈變數後的語句（每個禁用字樣至多一份）；沒有代入時回空清單。"""
+    variants: List[List[str]] = []
+    for pick in sorted(_BANNED):
+        replaced = stmt
+        for name, words in bindings.items():
+            word = next((w for w in words if os.path.basename(w) == pick), words[0])
+            replaced = _substitute(replaced, name, word)
+        if replaced != stmt and replaced not in variants:
+            variants.append(replaced)
+    return variants
+
+
+def _bind_loop(stmt: List[str], bindings: Dict[str, List[str]]) -> bool:
+    """`for NAME in …` 清單含 pkill/killall 時記錄綁定並回 True（清單本身不判定）。"""
+    head = _strip_keywords(stmt)
+    if len(head) < 4 or head[0] != "for" or head[2] != "in" or not head[1].isidentifier():
+        return False
+    # zsh `for k in … { 主體 }` 不會被切開，主體不是清單
+    if any(t.startswith("{") for t in head[3:]):
+        return False
+    items = [t for v in (_expand_loop_vars(head[3:], bindings) or [head[3:]]) for t in v]
+    words = sorted({t for t in items if os.path.basename(t) in _BANNED})
+    if not words:
+        return False
+    bindings[head[1]] = words
+    return True
+
+
+def _scan_with_bindings(stmt: List[str], bindings: Dict[str, List[str]],
+                        depth: int, exempt: bool) -> Optional[str]:
+    """引用迴圈變數的語句以代入後的內容判定，其餘照原樣判定。"""
+    variants = _expand_loop_vars(stmt, bindings) if bindings else []
+    if not variants:
+        return _scan_statement(stmt, depth, exempt)
+    for variant in variants:
+        found = _scan_statement(_strip_keywords(variant), depth, exempt)
+        if found:
+            return found
+    return None
+
+
+def _split_shape(statements: List[List[str]]) -> List[tuple]:
+    """每條語句的（第一個字, 字數）。"""
+    return [(stmt[0], len(stmt)) for stmt in statements]
+
+
+def _quoting_keeps_split(command: str) -> bool:
+    """引號片段與反斜線跳脫換成佔位字後，語句切分不變時回 True。
+
+    切分端取到的是去引號後的字，引號內的分隔符與真正的分隔符同形；
+    切分因此改變時，「語句第一個字」不可信。判別不出時回 False。
+    """
+    # heredoc 本體與註解內的引號不成對，先剝除
+    code = strip_line_comments(strip_heredoc_bodies(command))
+    # `$'…'` 的跳脫規則與單引號不同，佔位替換無法對齊
+    if "$'" in code:
+        return False
+    masked = _QUOTING_RE.sub(lambda m: "" if m.group() == "\\\n" else "Q", code)
+    original = parse_command_statements(command)
+    blind = parse_command_statements(masked)
+    if original is None or blind is None:
+        return False
+    return _split_shape(original) == _split_shape(blind)
+
+
+def _find_violation(command: str) -> Optional[str]:
+    """套用豁免判定；判定過程拋例外時不豁免，整段命令改以完整掃描判定。"""
+    try:
+        return _judge(command, 0, True)
+    except Exception as exc:  # 任何例外都不得讓守衛以非阻擋的結束碼離開
+        notice = f"[global-pkill-guard] 豁免判定失敗，改為完整掃描：{exc!r}"
+        sys.stderr.write(notice + "\n")
+        logging.getLogger("global-pkill-guard").error(notice, exc_info=True)
+        return _judge(command, 0, False)
+
+
+def _judge(command: str, depth: int, exempt: bool) -> Optional[str]:
     """回傳違規類別（'pkill'／'killall'／'orphan-root'）或 None。"""
     statements = parse_command_statements(command)
     if not statements:
         return None
+    exempt = exempt and _quoting_keeps_split(command)
+    bindings: Dict[str, List[str]] = {}
     for stmt in statements:
         idx = skip_prefix_wrapper_count(stmt)
         if idx >= len(stmt):
             continue
-        prog = os.path.basename(stmt[idx])
-        vidx = skip_prefix_wrapper_count(stmt, extended=True)
-        if vidx >= len(stmt):
-            vidx = idx
-        vprog = os.path.basename(stmt[vidx])
-        if not _is_view_statement(vprog, stmt[vidx + 1:]):
-            found = _scan_any_position(stmt, depth)
-            if not found and vprog in _EXEC_OPTS:
-                found = _scan_any_position(_expand_tokens(stmt), depth)
+        if not (exempt and _bind_loop(stmt, bindings)):
+            found = _scan_with_bindings(stmt, bindings, depth, exempt)
             if found:
                 return found
         # 直接或經 python 直譯器呼叫孤兒清理腳本
@@ -176,7 +345,13 @@ def _message(kind: str, command: str) -> str:
         "  - 閱讀類命令（echo/printf/grep/rg/man/which/type/ls/cat/command -v）已放行，無須改寫。\n"
         "    例外：帶執行類選項（rg --pre、man -P/--pager/-H/--html=、less +）時，"
         "上述放行不適用，選項值會被當成執行器掃描。\n"
-        "  - 只是把字樣當參數（如 git log --grep pkill）：改寫成不含完整字樣的樣式，如 p[k]ill。\n"
+        "  - 語句第一個字是裸名稱 git、gh、ticket、doc 時引數放行：直接以裸名稱開頭執行，"
+        "不加 sudo／env／xargs／timeout 等包裝、環境變數賦值、路徑或 sh -c。\n"
+        "    git 只認 -C <路徑> 這一個全域選項，子命令限 log、show、diff、grep（不帶 -O／"
+        "--open-files-in-pager）、status、commit、add、tag、notes、blame、branch、stash、"
+        "reflog、shortlog、rev-parse、rev-list、ls-files、cat-file；\n"
+        "    gh 子命令限 issue、pr、search、api、release、run、label。\n"
+        "    命令字不加引號或反斜線，引號內避免單獨成字的分號等分隔符與反引號。\n"
         "  - 遠端或容器內執行（ssh/docker exec/kubectl exec）：改 `kill <PID>`，或在目標端另行處理。\n"
     )
     return "[全機 pkill/killall 被阻擋]\n\n" + head + why + alt
@@ -199,7 +374,9 @@ def main() -> int:
         logger.debug("無違規命令位置 token，放行")
         return 0
     logger.warning("全機終止命令被阻擋（%s）：%s", kind, command[:200])
-    print(_message(kind, command), file=sys.stderr)
+    text = build_text_or_fallback(
+        lambda: _message(kind, command), BLOCK_REASON_FALLBACK, "global-pkill-guard", logger)
+    print(text, file=sys.stderr)
     return 2
 
 

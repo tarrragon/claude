@@ -8,6 +8,8 @@ from __future__ import annotations
 import importlib.util
 import logging
 import subprocess
+import sys
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -93,27 +95,51 @@ def test_exception_is_logged_and_fails_open(hook, monkeypatch, capsys):
     assert "boom" in capsys.readouterr().err
 
 
+def _record_git_argv(hook, monkeypatch, repo: Path) -> list:
+    """執行一次 evaluate_staged，回傳期間所有子程序的引數串列。
+
+    subprocess.run 內部也走 Popen，替換 Popen 即涵蓋兩種啟動方式。
+    """
+    real_popen = subprocess.Popen
+    calls = []
+
+    class Recording(real_popen):
+        def __init__(self, cmd, *args, **kwargs):
+            calls.append(list(cmd))
+            super().__init__(cmd, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hook.subprocess, "Popen", Recording)
+        assert hook.evaluate_staged(str(repo), LOG) is None
+    return calls
+
+
+def _repo_with_plain_files(path: Path, total: int) -> Path:
+    path.mkdir()
+    _git(path, "init", "-q")
+    for i in range(total):
+        (path / f"f{i}.md").write_text(f"text {i}\n")
+    _git(path, "add", "-A")
+    return path
+
+
 def test_git_subprocess_count_independent_of_staged_files(hook, tmp_path, monkeypatch):
     """50 個 staged 檔與 1 個檔的 git 子程序數相同（tarrragon/claude#216）。"""
-    real_git = hook._git
-    counts = []
-    for total in (1, 50):
-        repo = tmp_path / f"r{total}"
-        repo.mkdir()
-        _git(repo, "init", "-q")
-        for i in range(total):
-            (repo / f"f{i}.md").write_text(f"text {i}\n")
-        _git(repo, "add", "-A")
-        calls = []
+    counts = [
+        len(_record_git_argv(hook, monkeypatch, _repo_with_plain_files(tmp_path / f"r{n}", n)))
+        for n in (1, 50)
+    ]
+    assert counts == [2, 2], counts
 
-        def counting(*args, **kwargs):
-            calls.append(args)
-            return real_git(*args, **kwargs)
 
-        monkeypatch.setattr(hook, "_git", counting)
-        assert hook.evaluate_staged(str(repo), LOG) is None
-        counts.append(len(calls))
-    assert counts[0] == counts[1], counts
+def test_git_argument_length_independent_of_staged_files(hook, tmp_path, monkeypatch):
+    """10 檔與 1000 檔的引數總長相同（兩個 repo 路徑等長）。"""
+    lengths = []
+    for name, total in (("ra", 10), ("rb", 1000)):
+        repo = _repo_with_plain_files(tmp_path / name, total)
+        calls = _record_git_argv(hook, monkeypatch, repo)
+        lengths.append(sum(len(arg) for cmd in calls for arg in cmd))
+    assert lengths[0] == lengths[1], lengths
 
 
 def _cache_entry(repo: Path, name: bytes, content: bytes, mode: str) -> None:
@@ -147,27 +173,106 @@ def test_mixed_staged_inputs_message_unchanged(hook, repo):
     ])
 
 
-@pytest.mark.parametrize("failure", ["nonzero", "short_output", "timeout"])
-def test_cat_file_failure_is_logged_and_fails_open(hook, repo, monkeypatch, capsys, caplog, failure):
-    """cat-file 結束碼非 0、輸出筆數不符或逾時：日誌 + stderr，回 0 放行。"""
-    _stage(repo, "a.py", "#!/bin/sh\n", "-x")
-    real_run = subprocess.run
+def _replace_cat_file(hook, monkeypatch, script: str) -> None:
+    """把 `git cat-file` 換成執行 script 的 Python 子程序；其他命令照常。"""
+    real_popen = subprocess.Popen
 
-    def fake_run(cmd, *args, **kwargs):
-        if "cat-file" not in cmd:
-            return real_run(cmd, *args, **kwargs)
-        if failure == "timeout":
-            raise subprocess.TimeoutExpired(cmd, 10)
-        rc = 128 if failure == "nonzero" else 0
-        return subprocess.CompletedProcess(cmd, rc, b"", b"boom")
+    class Replaced(real_popen):
+        def __init__(self, cmd, *args, **kwargs):
+            if "cat-file" in cmd:
+                cmd = [sys.executable, "-c", script]
+            super().__init__(cmd, *args, **kwargs)
 
-    monkeypatch.setattr(hook.subprocess, "run", fake_run)
+    monkeypatch.setattr(hook.subprocess, "Popen", Replaced)
+    monkeypatch.setattr(hook, "CAT_FILE_TIMEOUT_SECONDS", 2, raising=False)
+
+
+_FAILURE_SCRIPTS = {
+    "nonzero": "import sys; sys.exit(128)",
+    "short_output": "import sys; sys.stdin.buffer.read(); sys.stdout.write('boom')",
+    "timeout": "import time; time.sleep(30)",
+}
+
+
+def _run_main_on_commit(hook, monkeypatch, repo: Path) -> int:
     monkeypatch.setattr(hook, "setup_hook_logging", lambda name: LOG)
     monkeypatch.setattr(hook, "read_json_from_stdin", lambda logger: {
         "tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": "git commit -m x"},
     })
-    assert hook.main() == 0
+    return hook.main()
+
+
+@pytest.mark.parametrize("failure", ["nonzero", "short_output", "timeout"])
+def test_cat_file_failure_is_logged_and_fails_open(hook, repo, monkeypatch, capsys, caplog, failure):
+    """cat-file 結束碼非 0、輸出筆數不符或逾時：日誌 + stderr，回 0 放行。"""
+    _stage(repo, "secret_name.py", "#!/bin/sh\n", "-x")
+    _replace_cat_file(hook, monkeypatch, _FAILURE_SCRIPTS[failure])
+    assert _run_main_on_commit(hook, monkeypatch, repo) == 0
     captured = capsys.readouterr()
     assert "檢查失敗（不阻擋）" in captured.err
+    assert "secret_name" not in captured.err
     assert captured.out == ""
     assert "權限位一致性檢查失敗" in caplog.text
+    if failure == "timeout":
+        assert "timed out after 2 seconds" in captured.err
+
+
+def _bulk_cache_entries(repo: Path, entries: list) -> None:
+    """entries 為 (name, content, mode)；一次寫入 index，不建立檔案。"""
+    oids = {}
+    for _, content, _ in entries:
+        if content not in oids:
+            oids[content] = subprocess.run(
+                ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+                input=content, check=True, capture_output=True,
+            ).stdout.strip().decode()
+    subprocess.run(
+        ["git", "-C", str(repo), "update-index", "-z", "--index-info"],
+        input="".join(f"{mode} {oids[c]}\t{name}\0" for name, c, mode in entries).encode(),
+        check=True, capture_output=True,
+    )
+
+
+def test_paths_beyond_command_line_limit_still_prompt(hook, repo):
+    """路徑總長超過 1M 字元（3000 筆、每筆約 500 字元）仍有提示。"""
+    entries = [(f"{i:04d}_" + "p" * 495, b"text\n", "100644") for i in range(3000)]
+    entries.append(("zz_need.py", b"#!/bin/sh\n", "100644"))
+    _bulk_cache_entries(repo, entries)
+    assert sum(len(name) for name, _, _ in entries) > 1_000_000
+    msg = hook.evaluate_staged(str(repo), LOG)
+    assert msg is not None and "+x: zz_need.py" in msg
+
+
+def test_cwd_in_subdirectory_still_prompts(hook, repo):
+    """cwd 在子目錄：有提示，路徑相對 repo 根。"""
+    (repo / "sub").mkdir()
+    _stage(repo, "sub/a.py", "#!/bin/sh\n", "-x")
+    _stage(repo, "top.py", "#!/bin/sh\n", "-x")
+    msg = hook.evaluate_staged(str(repo / "sub"), LOG)
+    assert msg is not None and "+x: sub/a.py" in msg and "+x: top.py" in msg
+
+
+def test_pathspec_magic_filename_still_prompts(hook, repo):
+    """檔名以 :( 開頭不被當成 pathspec magic。"""
+    _cache_entry(repo, b":(weird", b"#!/bin/sh\n", "100644")
+    msg = hook.evaluate_staged(str(repo), LOG)
+    assert msg is not None and "+x: :(weird" in msg
+
+
+def test_large_blobs_are_not_held_in_memory(hook, repo):
+    """4 個 50MB 的 staged 檔，Python 配置峰值增加低於 20MB。"""
+    size = 50 * 1024 * 1024
+    for i in range(4):
+        with (repo / f"big{i}.bin").open("wb") as handle:
+            handle.write(b"#!")
+            handle.write(bytes([48 + i]) * size)
+    _git(repo, "add", "-A")
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        msg = hook.evaluate_staged(str(repo), LOG)
+        increase = tracemalloc.get_traced_memory()[1] - before
+    finally:
+        tracemalloc.stop()
+    assert msg is not None and "+x: big3.bin" in msg
+    assert increase < 20 * 1024 * 1024, increase

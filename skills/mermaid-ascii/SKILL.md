@@ -2,7 +2,7 @@
 name: mermaid-ascii
 description: "Mermaid 圖表 ASCII 渲染工具。Use for: (1) 將 Mermaid 圖表轉為純文字 ASCII, (2) 在不支援圖形的環境中顯示流程圖, (3) 文件中嵌入文字版圖表"
 metadata:
-  version: 1.1.3
+  version: 1.1.4
 ---
 
 # Mermaid ASCII Renderer
@@ -189,8 +189,8 @@ cat diagram.mmd | python -m mermaid_ascii --ascii
 **檢查 / 安裝指令**（SessionStart 會自動執行安裝）：
 
 ```bash
-python3 .claude/scripts/install-skill-clis.py          # 安裝 / 更新 shim
-python3 .claude/scripts/install-skill-clis.py --check  # 檢查是否已 shim 化（exit 0/1）
+uv run --no-project .claude/scripts/install-skill-clis.py          # 安裝 / 更新 shim
+uv run --no-project .claude/scripts/install-skill-clis.py --check  # 檢查是否已 shim 化（exit 0/1）
 ```
 
 ---

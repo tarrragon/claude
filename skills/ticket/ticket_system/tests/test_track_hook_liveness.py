@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import time
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -586,3 +587,191 @@ def test_shared_state_root_real_main_and_linked_worktree(monkeypatch, tmp_path):
         subprocess.run(["git", "-C", str(main), *args], check=True, capture_output=True)
     assert mod._shared_state_root(main) == main
     assert mod._shared_state_root(wt) == main
+
+
+# ---------------------------------------------------------------------------
+# uuid 去重與逾時紀錄
+# ---------------------------------------------------------------------------
+
+
+def _timeout(hook_file: str, uuid: str) -> dict:
+    record = _nb(hook_file, "SessionStart", "2026-11-14T10:00:00", "逾時（40000 毫秒）")
+    return dict(record, kind="timeout", uuid=uuid)
+
+
+def test_scan_nonblocking_errors_dedupes_and_separates_timeouts(tmp_path):
+    from ticket_system.commands.track_hook_liveness import scan_nonblocking_errors
+
+    first = dict(_nb("crash-hook.py", "PreToolUse", "2026-11-13T10:00:00"), uuid="u1")
+    second = dict(first, uuid="u2", kind="error")
+    no_uuid = _nb("crash-hook.py", "PreToolUse", "2026-11-13T11:00:00")
+    del no_uuid["uuid"]
+    _write_nonblocking(
+        tmp_path,
+        "s1",
+        [first, first, second, second, no_uuid, no_uuid,
+         _timeout("crash-hook.py", "t1"), _timeout("crash-hook.py", "t1"),
+         _timeout("command hook 12", "t2"), _timeout("other-hook.py", "t3")],
+    )
+    result = scan_nonblocking_errors(
+        "crash-hook.py", tmp_path / ".claude" / "hook-logs" / "_nonblocking_errors"
+    )
+    assert result["total"] == 4
+    assert result["timeouts"] == 1
+    assert result["unattributed_timeouts"] == 1
+
+
+def test_execute_table_shows_timeout_lines(fake_project_root):
+    _write_nonblocking(
+        fake_project_root,
+        "s1",
+        [_timeout("crash-hook.py", "t1"), _timeout("command hook 12", "t2")],
+    )
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        execute_hook_liveness(_args(hook="crash-hook"))
+    out = buf.getvalue()
+    assert "runtime 非阻擋錯誤: 0 筆" in out
+    assert "runtime 逾時: 1 筆" in out
+    assert "另有 1 筆逾時紀錄沒有 hook 檔名，無法歸屬到特定 hook" in out
+
+
+def test_execute_table_without_timeouts_is_unchanged(fake_project_root):
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        execute_hook_liveness(_args(hook="crash-hook"))
+    assert buf.getvalue().rstrip("\n").endswith("不計入上方筆數）")
+    assert "逾時" not in buf.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# skill 內 hook 的名稱解析
+# ---------------------------------------------------------------------------
+
+
+def _write_hook(path: Path, source: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(source, encoding="utf-8")
+    return path
+
+
+def test_resolve_hook_name_finds_skill_hook_by_stem(tmp_path):
+    hook_file = _write_hook(
+        tmp_path / ".claude" / "skills" / "s1" / "hooks" / "only-hook.py",
+        'run_hook_safely(main, "only")\n',
+    )
+
+    result = resolve_hook_name("only-hook", search_root=tmp_path)
+
+    assert result["name"] == "only"
+    assert result["source"] == "run_hook_safely_literal"
+    assert result["resolved_from_path"] == str(hook_file)
+
+
+def test_execute_same_name_in_two_skills_lists_both_paths(fake_project_root):
+    paths = [
+        _write_hook(
+            fake_project_root / ".claude" / "skills" / skill / "hooks" / "dup-hook.py",
+            'run_hook_safely(main, "%s")\n' % skill,
+        )
+        for skill in ("s1", "s2")
+    ]
+
+    result = resolve_hook_name("dup-hook", search_root=fake_project_root)
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = execute_hook_liveness(_args(hook="dup-hook"))
+
+    assert result["name"] == "dup-hook"
+    assert result["source"] == "literal"
+    assert result["resolved_from_path"] is None
+    assert rc == 0
+    assert all(str(p) in buf.getvalue() for p in paths)
+
+
+@pytest.mark.parametrize(
+    "module_path, import_line",
+    [
+        (".claude/lib/shared_const.py", "from lib.shared_const import HOOK_NAME\n"),
+        (".claude/lib/shared_const.py", "from shared_const import (\n    HOOK_NAME,\n)\n"),
+        (".claude/skills/s1/hooks/pkg/config.py", "from pkg.config import HOOK_NAME\n"),
+    ],
+)
+def test_resolve_hook_name_follows_imported_hook_name(tmp_path, module_path, import_line):
+    _write_hook(tmp_path / module_path, 'HOOK_NAME ="imported-name"\n')
+    hook_file = _write_hook(
+        tmp_path / ".claude" / "skills" / "s1" / "hooks" / "x-hook.py",
+        import_line + "run_hook_safely(main, HOOK_NAME)\n",
+    )
+
+    result = resolve_hook_name(str(hook_file))
+
+    assert result["name"] == "imported-name"
+    assert result["source"] == "hook_name_const"
+
+
+def test_resolve_hook_name_unfindable_import_stays_unconfirmed(tmp_path):
+    hook_file = _write_hook(
+        tmp_path / ".claude" / "hooks" / "x-hook.py",
+        "from nowhere import HOOK_NAME\nrun_hook_safely(main, HOOK_NAME)\n",
+    )
+
+    result = resolve_hook_name(str(hook_file))
+
+    assert result["name"] == "x-hook"
+    assert result["source"] == "filename_stem"
+
+
+# ---------------------------------------------------------------------------
+# --since：時區與未來時間
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def taipei_tz(monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Taipei")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.parametrize(
+    "since",
+    ["2026-08-21T10:00:00+08:00", "2026-08-21T02:00:00Z", "2026-08-21T10:00:00"],
+)
+def test_execute_since_timezone_forms_filter_identically(fake_project_root, taipei_tz, since):
+    _write_liveness(
+        fake_project_root,
+        "session-b",
+        [{"hook": "foo-guard", "session_id": "session-b", "pid": 2, "ts": "2026-08-21T09:59:59"}],
+    )
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = execute_hook_liveness(_args(hook="foo-guard", since=since))
+
+    assert rc == 0
+    assert "總筆數: 1" in buf.getvalue()
+
+
+def test_execute_future_since_warns_without_untriggered_claim(fake_project_root, capsys):
+    hook_file = _write_hook(
+        fake_project_root / "f-hook.py", 'run_hook_safely(main, "foo-guard")\n'
+    )
+
+    rc = execute_hook_liveness(_args(hook=str(hook_file), since="2099-01-01"))
+
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "[hook-liveness] 警告：--since 晚於現在，沒有可比對的時段" in captured.err
+    assert "[無記錄] --since 晚於現在，沒有可比對的時段。" in captured.out
+    assert "可能代表 hook 確實未觸發" not in captured.out
+
+
+def test_execute_past_since_has_no_warning(fake_project_root, capsys):
+    rc = execute_hook_liveness(_args(hook="foo-guard", since="2026-08-22"))
+
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert captured.err == ""
+    assert "晚於現在" not in captured.out

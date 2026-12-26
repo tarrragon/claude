@@ -1284,6 +1284,23 @@ class TestDomainImport:
         assert self._findings(scratch_repo) == []
         assert self._findings(scratch_repo, commit_message="x") == [("warn", "domain-import-lint")]
 
+    @pytest.mark.parametrize("pubspec,expected", [
+        ("name: other_app\n", [("warn", "domain-import-lint")]),
+        (None, []),
+        ("name: third\n", []),
+    ], ids=["own-package", "no-pubspec", "other-name"])
+    def test_own_package_import_warns_when_pubspec_names_it(self, tmp_path, pubspec, expected):
+        from lib import commit_content_guards as ccg
+
+        if pubspec is not None:
+            (tmp_path / "pubspec.yaml").write_text(pubspec, encoding="utf-8")
+        added = "import 'package:other_app/data/repo.dart';\n"
+        found = ccg._run_all_checks(
+            [ccg.StagedFile(_ENTITY, "", added, added)], tmp_path, _Logger(),
+            branch="feature/x", commit_message="x")
+
+        assert [(f.severity, f.source) for f in found if "domain" in f.source] == expected
+
     @pytest.mark.parametrize("failure", ["load", "check"])
     def test_check_failure_fails_open_with_warn(self, scratch_repo, monkeypatch, failure):
         from lib import commit_content_guards as ccg
@@ -1297,7 +1314,7 @@ class TestDomainImport:
                 return None
             module = real_load(name, path)
 
-            def _boom(_line):
+            def _boom(_line, _package_name=None):
                 raise RuntimeError("boom")
             module.match_forbidden_import = _boom
             return module

@@ -27,7 +27,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Optional
 
-from lib.hook_base import get_project_root, get_shared_state_root, ENV_PROJECT_DIR, CLAUDE_MD_SEARCH_DEPTH  # re-export for backward compatibility
+from lib import denial_hint
+from lib.hook_base import get_project_root,get_shared_state_root, ENV_PROJECT_DIR, CLAUDE_MD_SEARCH_DEPTH  # re-export for backward compatibility
 
 # ============================================================================
 # 常數定義
@@ -554,6 +555,7 @@ def run_hook_safely(
     mark_hook_entry(hook_name, logger, project_root=project_root)
     start_time = time.time()
 
+    blocked = False
     try:
         exit_code = main_func()
         # 驗證返回值是整數
@@ -566,8 +568,12 @@ def run_hook_safely(
         # 記錄執行時間
         elapsed_time = time.time() - start_time
         logger.debug("Hook execution time: {:.2f}s".format(elapsed_time))
+        blocked = exit_code == EXIT_DENY
         return exit_code
-    except (KeyboardInterrupt, SystemExit):
+    except SystemExit as exc:
+        blocked = exc.code == EXIT_DENY
+        raise
+    except KeyboardInterrupt:
         raise
     except Exception:
         elapsed_time = time.time() - start_time
@@ -575,6 +581,15 @@ def run_hook_safely(
         logger.debug("Hook execution time before failure: {:.2f}s".format(elapsed_time))
         _log_exception(logger, hook_name, tb_str)
         return EXIT_DENY if fail_closed else EXIT_ERROR
+    finally:
+        # 只在守衛判定阻擋時附提醒；例外路徑的 2 是 hook 故障，blocked 維持 False
+        if blocked and hook_name != denial_hint.DISPATCHER_HOOK_NAME:
+            try:
+                hint = denial_hint.take_hint("stderr")
+                if hint:
+                    sys.stderr.write(hint + "\n")
+            except Exception as exc:  # 不可改變判定；critical 會寫 stderr 與日誌且不外拋
+                logger.critical("附加阻擋提醒失敗: {}: {}".format(type(exc).__name__, exc))
 
 
 def get_hook_log_dir(hook_name: str) -> Path:

@@ -72,6 +72,16 @@ class TestHookRegistry:
         assert settings == _settings()
         assert "讀取分派 registry 失敗" in caplog.text
 
+    def test_merge_group_without_colon_has_empty_matcher(self, tmp_path):
+        d = tmp_path / ".claude" / "hooks"
+        d.mkdir(parents=True)
+        (d / "hook-dispatch-registry.json").write_text(json.dumps(
+            {"groups": {"UserPromptSubmit": {"hooks": [{"path": ".claude/hooks/a-hook.py"}]}}}),
+            encoding="utf-8")
+        merged = hook_registry.merge_dispatch_registry({"hooks": {}}, tmp_path)["hooks"]
+        assert list(merged) == ["UserPromptSubmit"]
+        assert merged["UserPromptSubmit"][0]["matcher"] == ""
+
     def test_corrupt_registry_warns_on_both_channels_and_returns_original(self, tmp_path, caplog, capsys):
         d = tmp_path / ".claude" / "hooks"
         d.mkdir(parents=True)

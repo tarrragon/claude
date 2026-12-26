@@ -24,6 +24,8 @@
 
 ## .claude/rules/core/bash-tool-usage-rules.md
 
+**Last Updated**: 2026-12-26 | **Version**: 3.21.0 — 規則一速查列補子代理人的適用方式：cd 只在同一次 Bash 呼叫內有效，`cd X && 命令` 不擋，整個呼叫只有 cd 時仍擋下。仍擋下的其餘情形見 details 規則一〈子代理人的 cd〉。
+**Last Updated**: 2026-12-25 | **Version**: 3.20.0 — 規則三速查列與統一檢查清單改為允許 `git commit && git push`；commit 接 push 不得用分號或換行，由 `bare-commit-guard-hook.py` 擋下；其餘 commit、merge、rebase、push 之間仍禁串接。理由與殘留範圍見 details.md〈commit 接 push：`&&` 可以，分號與換行不行〉（用戶裁定，2026-12-24）。
 **Last Updated**: 2026-12-04 | **Version**: 3.18.0 — 自動載入預算收斂：規則七速查列的收尾細節（衝突合併、cherry-pick／revert／rebase 進行中、兩段式合併）、三段規則七邊界引言、統一檢查清單的 5 條規則七情境項，逐字移到 `bash-tool-usage-details.md`〈規則七速查：邊界與收尾〉；本檔改留禁令、正確替代、一段摘要引言與一條合併檢查項。自動載入集合 46.9k → 44.9k。
 
 **Last Updated**: 2026-12-04 | **Version**: 3.17.0 — 規則二速查與統一檢查清單的 grep 白名單改為不分大小寫 `grep -i 'warning\|error\|traceback'`：原白名單 `WARNING\|Error\|Traceback` 比對不到 argparse 的小寫 `error:` 前綴。details 規則二另補兩段 zsh 差異（`pipestatus` 取代 `PIPESTATUS`；`path`、`status` 等特殊變數不可作迴圈變數），兩段只放 details，不加列到本檔。
@@ -108,6 +110,8 @@
 
 2026-12-04 自 `.claude/rules/core/` 移至 `.claude/pm-rules/`，不再自動載入。
 
+**Last Updated**: 2026-12-24 | **Version**: 5.2.0 — PM 可寫路徑加入專案外的 session 暫存區（scratchpad）並自禁止清單移除；禁止清單限定為專案內的 `test/`、`lib/`、`*.dart`。
+
 **Last Updated**: 2026-12-04 | **Version**: 5.1.0 — 情境觸發路由加一列：收到主控派工、本 session 是一條線 → `pm-rules/parallel-dispatch.md`〈分線時線的義務（強制）〉
 
 **Last Updated**: 2026-08-17 | **Version**: 5.0.0 — 主文 substance 外移至 `.claude/references/pm-role-details.md`，本檔收斂為速查 stub（角色辨識 + 核心禁令表 + 行為循環速查 + 情境路由 + 檢查清單）。外移依 `references/auto-load-stub-conventions.md` SOP，hook 錨點已驗證無章節級依賴。**Version**: 4.6.0 — 新增「實機驗證屬 PM 職責」條款（用戶裁示）。歷史 4.0–4.5.x 版見 git log。**Source**: PC-045 / PC-064 / PC-076 / PC-162。
@@ -164,6 +168,8 @@
 
 ## .claude/rules/core/test-assertion-design-rules.md
 
+**Last Updated**: 2026-12-25
+**Version**: 3.3.0 — 規則 E2 的 Action 之後加一行、檢查清單 E2 項補半句：阻擋閘門另須含讀不到與查詢失敗的輸入，樣式比對的守衛另須含變體輸入；論證與失敗出口盤點在 details 檔〈規則 E2 的必測輸入〉。
 **Last Updated**: 2026-09-10
 **Version**: 3.2.1 — Layer 2 審查追修：E1 實例與延伸路由列原記測試函式名與 consumer 分域 error-pattern 編號，本檔隨 sync 擴散而該類識別符在他 consumer 不可解析（規則 8「尚未到達共用通道」列），已改為自足敘述；範圍指涉「D1～D5」改「D 系列」（規則 10，增列即失效）。
 **Version**: 3.2.0 — 新增「鑑別力規則（跨語言，E 系列）」：E1 明示旗標必須有對照測試（同批各跑傳與不傳、斷言產物不同）、E2 守衛的測試必須含正向對照輸入（已知該紅的輸入 + 斷言其為紅），各附一個已發生實例；章首明寫與 D 系列的軸差異（前者治斷言受程式以外因素干擾，後者治斷言對目標功能無鑑別力，兩軸各自檢查）。延伸路由與檢查清單同步各增列。**Source**: 同型實例的歸納——明示的意圖與明示的失敗，在可觀測面與預設或成功不可區分；該批實例無一靠自身測試被發現。
@@ -186,7 +192,8 @@
 
 ## .claude/rules/core/tool-selection.md
 
-**Last Updated**: 2026-11-25
+**Last Updated**: 2026-12-25
+**Version**: 1.5.0 — 規則 1〈受管路徑維持 Edit / Write〉補一句：以 Bash 寫 `docs/**` 等受管文件，代理人由守衛擋下，主線程只警告（用戶同意，2026-12-24）。
 **Version**: 1.4.0 — 規則 1 依實驗結果放寬：subagent 寫 checkout 外與非受管路徑可用 Bash，附三項寫法條件；受管路徑維持 Edit／Write，理由為守衛覆蓋。規則 2 維持非專案來源拒絕禁 Bash，補 PM 接到拒絕回報後交用戶裁定、不自行補 where.files 代改（來源：用戶裁定 2026-11-24、25；實驗依據在 details）
 **Version**: 1.3.0 — 規則 2 新增例外列：複合 Bash 命令被平台以「too complex to verify」拒絕時，可拆成原命令中的單一命令分次執行，禁改用 `python -c`／腳本檔隱藏實際操作，拆後仍拒即停手回報；判別準則補一句例外射程並路由新建的 `references/tool-selection-details.md`（來源：用戶裁決，2026-10-14）
 **Version**: 1.2.0 — 規則 2 新增第三列：Edit/Write 被非專案來源（auto mode classifier、permissionMode、OS 權限）拒絕時停手回報，禁改用 Bash 內嵌腳本繞過；判別準則補一句「非專案來源拒絕的語意是不該做這件事，非選錯工具」（源自實測案例：代理人的 Edit 被 harness auto mode classifier 拒絕後誤以 Bash 內嵌腳本繞過完成修改）

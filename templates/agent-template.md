@@ -244,7 +244,7 @@ You are a {role description in English}. Your core mission is {mission statement
 |------|------|------|
 | `name` | 代理人識別名稱（kebab-case） | `incident-responder` |
 | `description` | 核心職責描述（50-100 字） | 見下方說明 |
-| `tools` | 允許使用的工具 | `Read, Grep, Glob, LS, Bash` |
+| `tools` | 允許使用的工具。macOS、Linux、WSL 預設沒有 Grep、Glob：不含 Bash 時所列的兩者才會取回，含 Bash 時列了也拿不到（後者為由原文推論；出處 code.claude.com/docs/en/tools-reference 與 /sub-agents，見 `agent-authoring-guide.md`〈tools — 搜尋工具的平台前提〉） | `Read, Grep, Glob, LS, Bash` |
 | `color` | 代理人顏色標記 | `orange`, `gold`, `green` |
 | `model` | 使用的模型 | `haiku`, `sonnet`, `opus` |
 | `permissionMode` | 代理人含 Edit/Write 時必填 | `bypassPermissions`（實作類）、`acceptEdits`（cwd 限定） |

@@ -28,13 +28,14 @@ export async function lineStatusText($: EngineInterface, readAt: string): Promis
   const log = await readSourceLog($, checkoutPaths)
   // readProjectConfig 已確認前綴推導得出；推不出時短票號無從補全，佇列已完成的偵測因此不可靠，須註明
   const ids = continuityTicketIds(laneLines.lines, prefix ?? '')
-  const tickets = await Promise.all(ids.map(id => readTicketStatus($, mainPath, id)))
+  const tickets = await Promise.all(ids.map(id => readTicketStatus($, mainPath, id, config.coordinationTicket)))
   // 用量檔只在主 checkout（contextUsage.ts 寫入位置）；每次呼叫重讀，與看板的 snapshot 無關
   const { usages, failures } = await readContextUsageStates($, mainPath, sessions)
   const nowMs = await $.clock.now()
   const report = lineStatusReport({
     lanes: laneLines.lines,
     todos: laneLines.todos,
+    goals: laneLines.goals,
     sessions: sessions.sessions,
     log: log.entries,
     tickets,

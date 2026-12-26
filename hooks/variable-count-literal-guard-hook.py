@@ -41,15 +41,15 @@ Variable Count Literal Guard Hook - PostToolUse Bash Matcher
 
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from lib.git_command_parse import match_git_commit
+from lib.git_utils import commit_added_lines_diff, list_commit_files
 from lib import (
     setup_hook_logging,
     run_hook_safely,
@@ -151,24 +151,12 @@ def is_in_scope(file_path: str) -> bool:
     return bool(SKILL_MD_PATTERN.match(file_path))
 
 
-def get_commit_files(project_root: Path, logger) -> List[str]:
-    """執行 git show --name-only HEAD 取得 commit file list"""
-    try:
-        result = subprocess.run(
-            ["git", "show", "--name-only", "-z", "--pretty=format:", "HEAD"],
-            cwd=str(project_root),
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if result.returncode != 0:
-            logger.debug("git show 非零退出: %s", result.stderr.strip())
-            return []
-        # -z：以 NUL 分隔原始路徑，不受 quotepath 加引號/跳脫影響
-        return [path for path in result.stdout.split("\0") if path]
-    except Exception as e:
-        logger.warning("取得 commit file list 失敗: %s", e)
-        return []
+def get_commit_files(project_root: Path, logger) -> Optional[List[str]]:
+    """取得 HEAD commit 的 file list（合併 commit 取相對第一親代者）；git 失敗回 None"""
+    files = list_commit_files(project_root)
+    if files is None:
+        logger.warning("取得 commit file list 失敗（git show HEAD, root=%s）", project_root)
+    return files
 
 
 def get_added_lines(project_root: Path, file_path: str, logger) -> List[Tuple[int, str]]:
@@ -179,26 +167,16 @@ def get_added_lines(project_root: Path, file_path: str, logger) -> List[Tuple[in
         list[(line_number, line_content)] - 僅含新增行（diff 中以單一 '+' 開頭，
         排除 '+++' 檔頭），失敗時回傳空 list。
     """
-    try:
-        result = subprocess.run(
-            ["git", "show", "--unified=0", "--pretty=format:", "HEAD", "--", file_path],
-            cwd=str(project_root),
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if result.returncode != 0:
-            logger.debug("git show diff 非零退出 (%s): %s", file_path, result.stderr.strip())
-            return []
-    except Exception as e:
-        logger.warning("取得 %s 的新增行失敗: %s", file_path, e)
+    diff = commit_added_lines_diff(project_root, file_path)
+    if diff is None:
+        logger.warning("取得 %s 的新增行失敗（git show HEAD）", file_path)
         return []
 
     added: List[Tuple[int, str]] = []
     current_new_line = 0
     hunk_header = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
-    for raw_line in result.stdout.splitlines():
+    for raw_line in diff.splitlines():
         hunk_match = hunk_header.match(raw_line)
         if hunk_match:
             current_new_line = int(hunk_match.group(1))
